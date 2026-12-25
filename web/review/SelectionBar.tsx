@@ -33,14 +33,14 @@ export function SelectionBar() {
   if (!actions.length) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center">
-      <div className="pop pointer-events-auto flex h-9 items-center gap-0.5 rounded-full bg-overlay py-1 pr-1 pl-3.5 shadow-pop">
+      <div className="pop pointer-events-auto starting:scale-97 starting:opacity-0 flex h-8 items-center gap-0.5 rounded-card bg-overlay py-1 pr-1 pl-3 shadow-pop">
         <span className="mr-1.5 text-caption text-ink-3 tabular-nums">{lines} lines</span>
         {actions.map(({ action, word }) => (
           <Tooltip key={action.id} label={action.label} keys={action.keys[0]} side="top">
             <button
               type="button"
               onClick={() => action.run(services)}
-              className="flex h-7 items-center gap-1.5 rounded-full px-2.5 text-caption font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink active:scale-97 [&_svg]:size-3.5"
+              className="flex h-6 items-center gap-1.5 rounded-control px-2 text-caption font-medium text-ink-2 hover:bg-hover hover:text-ink active:scale-97 [&_svg]:size-3.5"
             >
               {action.icon}
               {word}

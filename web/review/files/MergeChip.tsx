@@ -7,6 +7,7 @@ import { getState } from "../../platform/state";
 import { useService } from "../../platform/useService";
 import { GitMerge } from "../../ui/icons";
 import { POPUP } from "../../ui/Menu";
+import { statusItem } from "../../ui/statusItem";
 import { Tooltip } from "../../ui/Tooltip";
 import { openConflicts } from "../conflicts/session";
 
@@ -39,17 +40,15 @@ export function MergeChip() {
     const left = stopped.files.filter((f) => !f.resolved).length;
     const label = left ? `${plural(left, "file")} in conflict. Resolve` : "Conflicts resolved. Open";
     return (
-      <Tooltip label={label}>
+      <Tooltip label={label} side="top">
         <button
           type="button"
           aria-label={label}
           onClick={() => openConflicts()}
-          className={`flex h-5 shrink-0 items-center gap-1 rounded-chip px-1.5 text-micro font-medium tabular-nums transition active:scale-97 ${
-            left ? "bg-red-tint text-red-ink" : "bg-green-tint text-green-ink"
-          }`}
+          className={statusItem(left ? "text-red-ink" : "text-green-ink")}
         >
-          <GitMerge width={12} height={12} />
-          {left || ""}
+          <GitMerge width={14} height={14} />
+          {left ? plural(left, "conflict") : "Resolved"}
         </button>
       </Tooltip>
     );
@@ -69,20 +68,20 @@ export function MergeChip() {
     .join(", ");
   return (
     <Menu.Root>
-      <Tooltip label={`Merging ${merge.base}: ${label}`}>
+      <Tooltip side="top" label={`Merging ${merge.base}: ${label}`}>
         <Menu.Trigger
           aria-label={`Merging ${merge.base}: ${label}`}
-          className={`flex h-5 shrink-0 items-center gap-1 rounded-chip px-1.5 text-micro font-medium tabular-nums transition active:scale-97 ${
-            conflicts.length ? "bg-red-tint text-red-ink" : "bg-orange-tint text-orange-ink"
-          }`}
+          className={statusItem(conflicts.length ? "text-red-ink" : "text-orange-ink")}
         >
-          <GitMerge width={12} height={12} />
-          {conflicts.length || breaks.length}
+          <GitMerge width={14} height={14} />
+          {conflicts.length ? plural(conflicts.length, "conflict") : `${plural(breaks.length, "name")} may break`}
         </Menu.Trigger>
       </Tooltip>
       <Menu.Portal>
-        <Menu.Positioner className="z-50 outline-none" sideOffset={4} align="start">
-          <Menu.Popup className={`${POPUP} max-h-[60vh] max-w-[420px] min-w-[260px] overflow-y-auto p-1`}>
+        <Menu.Positioner className="z-50 outline-none" side="top" sideOffset={6} align="start">
+          <Menu.Popup
+            className={`${POPUP} max-h-[60vh] max-w-[420px] min-w-[260px] overflow-y-auto overscroll-y-none p-1`}
+          >
             {conflicts.length ? (
               <>
                 <Menu.Item className={`${ROW} text-ink`} onClick={() => void startMerge()}>

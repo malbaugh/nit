@@ -416,7 +416,77 @@ impl Daemon {
         Some(self.open(spec).await)
     }
 
+    /// Reads a remembered review's change again, as its folder has it now: how much there is to
+    /// read and its rating, for the Launchpad. It isn't opened, and one that is open is left as
+    /// its page has it. False when there is nothing to read: its folder is gone, or has another
+    /// branch checked out, whose review is another one.
+    ///
+    /// # Errors
+    /// Explained, as for [`Self::open`].
+    pub(super) async fn read_again(&self, spec: Spec) -> anyhow::Result<bool> {
+        if !spec.root.is_dir() {
+            return Ok(false);
+        }
+        let was = spec.branch.clone();
+        let (state, _) = self.read(spec).await?;
+        if !was.is_empty() && state.branch != was {
+            return Ok(false);
+        }
+        server::read_again(&state).await;
+        Ok(true)
+    }
+
     async fn load(&self, spec: Spec) -> anyhow::Result<Open> {
+        let (state, mut spec) = self.read(spec).await?;
+        let root = spec.root.clone();
+        state.github.warm();
+        crate::watch::watch_local(&state);
+        server::watch_settings(Arc::downgrade(&state));
+        let remote = git::origin(&root).await;
+        let _ = state.repo.set(remote.as_ref().map_or_else(
+            || root.display().to_string(),
+            |r| format!("{}/{}/{}", r.host, r.owner, r.name).to_lowercase(),
+        ));
+        state.migrate_intel();
+        // The page asks what the change can break as soon as it shows a file, and an agent
+        // asks first of all: worked out now, the answer is there (or under way) when they do.
+        let warm = Arc::clone(&state);
+        tokio::spawn(async move {
+            let patch = warm.patch(false).await;
+            warm.nav.impact(&patch).await;
+            // And its rating, kept for the Launchpad.
+            server::rated(&warm).await;
+        });
+        spec.key.clone_from(&state.review);
+        spec.branch.clone_from(&state.branch);
+        spec.repo = remote.as_ref().map(|r| format!("{}/{}", r.owner, r.name));
+        spec.host = remote.map(|r| r.host);
+        spec.opened_at = now_ms();
+        spec.archived_at = None; // opened again: back on the Launchpad
+        spec::remember(&spec);
+        let (branch, base) = spec.shown();
+        term::log(
+            &format!(
+                "{} Opened {} {}",
+                term::color::green("●"),
+                folder(&root),
+                term::color::dim(&format!("{branch} → {base} · /r/{}/", spec.id))
+            ),
+            &[],
+        );
+        let open = Open {
+            router: server::router(Arc::clone(&state)),
+            state,
+            spec,
+        };
+        lock(&self.reviews).insert(open.spec.id.clone(), open.clone());
+        Self::notify_ai_of(&open);
+        Ok(open)
+    }
+
+    /// What a review is read with, from its folder as it is now. Nothing watches it yet, and no
+    /// request reaches it.
+    async fn read(&self, spec: Spec) -> anyhow::Result<(Arc<AppState>, Spec)> {
         let root = spec.root.clone();
         if !root.is_dir() {
             return Err(term::explained(
@@ -426,7 +496,7 @@ impl Daemon {
             ));
         }
         let branch = git::current_branch(&root).await;
-        let mut spec = spec.on_branch(&branch);
+        let spec = spec.on_branch(&branch);
         let Some(merge_base) = git::merge_base(&root, &spec.base).await else {
             return Err(term::explained(
                 format!("{branch} and {} share no history", spec.base),
@@ -440,7 +510,6 @@ impl Daemon {
         let (live, _) = broadcast::channel(1024);
         let nav = Navigator::open(&root, &merge_base).await?;
         let github = github::GitHub::new(&root, &branch, spec.pr);
-        github.warm();
         let agent = jobs::Agent::new(
             &root,
             &project,
@@ -470,48 +539,7 @@ impl Daemon {
             std::sync::atomic::Ordering::SeqCst,
         );
         *lock(&state.opened_head) = git::out(&root, ["rev-parse", "HEAD"]).await;
-        crate::watch::watch_local(&state);
-        server::watch_settings(Arc::downgrade(&state));
-        let remote = git::origin(&root).await;
-        let _ = state.repo.set(remote.as_ref().map_or_else(
-            || root.display().to_string(),
-            |r| format!("{}/{}/{}", r.host, r.owner, r.name).to_lowercase(),
-        ));
-        state.migrate_intel();
-        // The page asks what the change can break as soon as it shows a file, and an agent
-        // asks first of all: worked out now, the answer is there (or under way) when they do.
-        let warm = Arc::clone(&state);
-        tokio::spawn(async move {
-            let patch = warm.patch(false).await;
-            warm.nav.impact(&patch).await;
-            // And its rating, kept for the Launchpad.
-            server::rated(&warm).await;
-        });
-        spec.key = key;
-        spec.branch = branch;
-        spec.repo = remote.as_ref().map(|r| format!("{}/{}", r.owner, r.name));
-        spec.host = remote.map(|r| r.host);
-        spec.opened_at = now_ms();
-        spec.archived_at = None; // opened again: back on the Launchpad
-        spec::remember(&spec);
-        let (branch, base) = spec.shown();
-        term::log(
-            &format!(
-                "{} Opened {} {}",
-                term::color::green("●"),
-                folder(&root),
-                term::color::dim(&format!("{branch} → {base} · /r/{}/", spec.id))
-            ),
-            &[],
-        );
-        let open = Open {
-            router: server::router(Arc::clone(&state)),
-            state,
-            spec,
-        };
-        lock(&self.reviews).insert(open.spec.id.clone(), open.clone());
-        Self::notify_ai_of(&open);
-        Ok(open)
+        Ok((state, spec))
     }
 
     /// Notifies you when an AI job or apply run of this review ends: its live events, heard for

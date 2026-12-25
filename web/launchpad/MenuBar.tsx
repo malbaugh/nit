@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import icon from "../assets/icon.svg";
 import { disposableTimeout } from "../base/async";
 import { onDom } from "../base/event";
@@ -44,7 +44,7 @@ const WAITING = 4;
 const REVIEWS = 6;
 
 const ROW =
-  "flex h-8 w-full items-center gap-2 rounded-control px-2 text-left outline-none transition-colors hover:bg-hover focus-visible:bg-selected";
+  "flex h-8 w-full items-center gap-2 rounded-control px-2 text-left outline-none hover:bg-hover focus-visible:bg-selected";
 
 /** One figure of the summary line: quiet while there is nothing to count. */
 function Count({ n, label }: { n: number; label: string }) {
@@ -75,8 +75,18 @@ const More = ({ n }: { n: number }) =>
   ) : null;
 
 function ReviewRow({ r }: { r: RecentReview }) {
+  // Its folder is gone: checked out again. Where that fails, its own page says why.
+  const reopen = r.reopen;
+  const open = (e: MouseEvent) => {
+    if (!reopen) return;
+    e.preventDefault();
+    void api.openReview(reopen, String(r.pr)).then(
+      ({ id }) => location.assign(`/r/${id}/`),
+      () => location.assign(`/r/${r.id}/`),
+    );
+  };
   return (
-    <a href={`/r/${r.id}/`} data-row className={ROW}>
+    <a href={`/r/${r.id}/`} onClick={open} data-row className={ROW}>
       <Mark pr={!!r.pr} live={r.open} />
       <span className="min-w-0 truncate text-body text-ink">{r.title ?? r.branch}</span>
       {r.pr ? <span className="shrink-0 text-caption text-ink-3 tabular-nums">#{r.pr}</span> : null}
@@ -333,7 +343,7 @@ export function MenuBar() {
   const counts = [prs.length, all.filter((r) => r.running).length, all.reduce((n, r) => n + r.drafts, 0)] as const;
 
   return (
-    <main className="h-full overflow-y-auto bg-page select-none">
+    <main className="h-full overflow-y-auto overscroll-y-none bg-page select-none">
       <div ref={content}>
         <header className="flex h-12 items-center gap-2.5 px-4">
           <img src={icon} alt="" width={24} height={24} className="size-6 shrink-0 rounded-control" />
@@ -394,7 +404,7 @@ export function MenuBar() {
         <footer className="flex h-11 items-center gap-0.5 pr-2.5 pl-4 shadow-hairline-t">
           <a
             href="/"
-            className="inline-flex h-6 items-center rounded-control bg-surface px-2 text-caption font-medium text-ink shadow-raised transition hover:wash-hover active:scale-97"
+            className="inline-flex h-6 items-center rounded-control bg-surface px-2 text-caption font-medium text-ink shadow-raised hover:wash-hover active:scale-97"
           >
             Open nit
           </a>
@@ -404,7 +414,7 @@ export function MenuBar() {
             href="/settings"
             aria-label="Settings"
             title="Settings"
-            className="flex size-7 items-center justify-center rounded-control text-ink-2 transition hover:bg-hover hover:text-ink"
+            className="flex size-7 items-center justify-center rounded-control text-ink-2 hover:bg-hover hover:text-ink"
           >
             <Settings width={16} height={16} />
           </a>

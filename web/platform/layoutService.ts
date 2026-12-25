@@ -16,10 +16,10 @@ export type LayoutSlice = Pick<
 export type SavedLayout = Widths & { style: Style; imageDiff: boolean; sidebar: boolean; outlineOpen: boolean };
 type Panel = "files" | "outline";
 
-export const DEFAULT_WIDTHS: Widths = { files: 272, outline: 248 };
+export const DEFAULT_WIDTHS: Widths = { files: 272, outline: 320 };
 /** Below this window width the file tree and the outline open over the code instead of beside it. */
 export const NARROW_WINDOW_QUERY = "(max-width: 1099px)";
-const MIN_PANEL_WIDTH_PX = 200;
+const MIN_PANEL_WIDTH_PX = 240;
 const MAX_PANEL_WIDTH_PX = 640;
 /** The diff between the panels never drops below this. */
 const MIN_CODE_WIDTH_PX = 480;

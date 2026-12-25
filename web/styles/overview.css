@@ -1,0 +1,64 @@
+/* Where there is to read (review/files/Breakdown.tsx). A bar's fill says how much its files ask of a reader. */
+[data-fill] {
+  background: color-mix(in oklch, var(--ink) 46%, var(--page));
+}
+[data-fill="aside"] {
+  background: color-mix(in oklch, var(--ink) 20%, var(--page));
+}
+[data-fill="risk"] {
+  background: var(--orange);
+}
+/* Read: only its place is left, so what stands out is what is left. */
+[data-fill="viewed"] {
+  background: color-mix(in oklch, var(--ink) 9%, var(--page));
+}
+/* What AI read (ai/ReadMap.tsx): a bar fills as it goes, brightest at the file it is on. */
+[data-fill="seen"] {
+  background: color-mix(in oklch, var(--accent) 78%, var(--page));
+}
+[data-fill="now"] {
+  background: var(--accent-ink);
+}
+[data-fill="unseen"] {
+  background: color-mix(in oklch, var(--ink) 12%, var(--page));
+}
+button[data-fill]:hover {
+  background: var(--ink);
+}
+
+/* A file's icon outside the file list (ui/FileIcon.tsx), in the colour it has there. */
+[data-file-hue="blue"] {
+  color: #1a85d4;
+}
+[data-file-hue="cyan"] {
+  color: #1ca1c7;
+}
+[data-file-hue="green"] {
+  color: #199f43;
+}
+[data-file-hue="indigo"] {
+  color: #693acf;
+}
+[data-file-hue="orange"] {
+  color: #d47628;
+}
+[data-file-hue="pink"] {
+  color: #d32a61;
+}
+[data-file-hue="purple"] {
+  color: #a631be;
+}
+[data-file-hue="red"] {
+  color: #d52c36;
+}
+[data-file-hue="teal"] {
+  color: #17a5af;
+}
+[data-file-hue="yellow"] {
+  color: #d5a910;
+}
+
+/* The ruler beside a diff (review/ChangeRuler.tsx) stands in for its scrollbar. */
+[data-ruled] {
+  scrollbar-width: none;
+}

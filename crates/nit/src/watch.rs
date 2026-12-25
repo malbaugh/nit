@@ -2,7 +2,7 @@
 //! the pull request is polled only while a page of the review is visible, and the working tree
 //! is watched through the OS's file events (`watch::local`, below).
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -259,6 +259,22 @@ impl Filter {
             .is_ignore()
     }
 
+    /// Whether a file event is git stopping on, or ending, a merge, a rebase, a cherry-pick or a
+    /// revert. One that stops on a file a side deleted, or on a binary one, may touch nothing else.
+    fn operation(&self, path: &std::path::Path) -> bool {
+        const MARKS: [&str; 5] = [
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+        ];
+        path.parent() == Some(self.git.own.as_path())
+            && path
+                .file_name()
+                .is_some_and(|n| MARKS.iter().any(|mark| n == *mark))
+    }
+
     fn matters(&self, path: &std::path::Path) -> bool {
         // In an ordinary repository the two git dirs are one folder.
         if path.parent() == Some(self.git.own.as_path())
@@ -459,6 +475,8 @@ pub fn watch_local(s: &Shared) {
         let watch_root = root.clone();
         let watching = Arc::clone(&filter);
         let counted = Arc::clone(&tree);
+        let operation = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&operation);
         // Setting up a recursive watch walks the tree on inotify: off the async threads.
         let setup = tokio::task::spawn_blocking(move || {
             use notify::Watcher;
@@ -470,7 +488,11 @@ pub fn watch_local(s: &Shared) {
                     if sees.changes_patch(&path) {
                         counted.changed();
                     }
-                    if sees.matters(&path) {
+                    let is_operation = sees.operation(&path);
+                    if is_operation {
+                        stopped.store(true, Ordering::SeqCst);
+                    }
+                    if is_operation || sees.matters(&path) {
                         // The review went away: nobody to tell.
                         let _ = tx.send(path);
                     }
@@ -506,7 +528,9 @@ pub fn watch_local(s: &Shared) {
                 "No file events for this review: nit checks it every 30 seconds while it's open",
             );
         }
-        let mut pending = false;
+        // A page that read the code before the watcher was up may have missed a change since: no
+        // event will come for it, so it is looked for once.
+        let mut pending = review.upgrade().is_some_and(|s| lock(&s.served).is_some());
         let mut slow = tokio::time::interval(if watcher.is_some() {
             Duration::from_secs(60)
         } else {
@@ -536,6 +560,9 @@ pub fn watch_local(s: &Shared) {
                 }
             }
             let Some(s) = review.upgrade() else { return };
+            if operation.swap(false, Ordering::SeqCst) {
+                s.publish(&LiveEvent::Conflicts);
+            }
             if pending && s.visible.load(Ordering::SeqCst) > 0 {
                 pending = !check_local(&s).await;
             }
@@ -715,6 +742,10 @@ mod local_tests {
         );
         assert!(filter.changes_patch(&root.join("a.rs")));
         assert!(!filter.changes_patch(&root.join("target/debug/nit")));
+        assert!(filter.operation(&root.join(".git/MERGE_HEAD")));
+        assert!(filter.operation(&root.join(".git/rebase-merge")));
+        assert!(!filter.operation(&root.join(".git/index")));
+        assert!(!filter.operation(&root.join("MERGE_HEAD")));
         assert!(!filter.matters(&root.join(".git/objects/ab/cdef")));
         assert!(!filter.matters(&root.join(".git/logs/HEAD")));
     }

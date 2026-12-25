@@ -251,6 +251,34 @@ export type Thread = {
   comments: ThreadComment[];
 };
 
+/** A commit, `at` in milliseconds, with the lines it added and removed (none for a merge). */
+export type CommitFile = { path: string; add: number; del: number };
+/** A branch or a tag on a commit: a branch of this checkout, one on a remote, or a tag. */
+export type CommitRef = { name: string; at: "here" | "remote" | "tag" };
+
+/** The commit that last changed each line of a file: a line's place in `commits`, null when it isn't committed. */
+export type Blame = {
+  commits: { sha: string; subject: string; author: string; at: number }[];
+  lines: (number | null)[];
+};
+
+export type Commit = {
+  sha: string;
+  subject: string;
+  /** What its message says after the subject. */
+  body: string;
+  author: string;
+  email: string;
+  at: number;
+  /** The commits it was made on: two or more for a merge. */
+  parents: string[];
+  /** The branches and tags that point at it. */
+  refs: CommitRef[];
+  add: number;
+  del: number;
+  files: CommitFile[];
+};
+
 export type PullRequest = {
   number: number;
   title: string;
@@ -263,6 +291,9 @@ export type PullRequest = {
   mergeBase?: string | null;
 };
 
+/** A branch, what its last commit says and when that was made. `merged`: the one checked out has all of it. */
+export type Branch = { name: string; subject: string; at: number; merged: boolean };
+
 /** What a review can be compared with (`/api/bases`). */
 export type Bases = {
   base: string;
@@ -271,8 +302,8 @@ export type Bases = {
   default: string | null;
   /** What this folder was compared with before, the latest first. */
   used: string[];
-  /** Its branches and its remotes', the latest first. */
-  branches: string[];
+  /** Its branches and its remotes', the latest first, each with its last commit. */
+  branches: Branch[];
 };
 
 /** A CI check on the PR's head commit, as GitHub's checks box shows it. */
@@ -297,8 +328,11 @@ export type CheckAnnotation = {
 };
 
 export type GitHubState =
-  /** `signedOut`: the reason is a missing sign-in, the one case a sign-in puts right. */
-  | { status: "unavailable"; reason: string; signedOut?: boolean }
+  /**
+   * `signedOut`: the reason is a missing sign-in, the one case a sign-in puts right. `unanswered`:
+   * GitHub was asked and didn't answer, so whether the branch has a pull request isn't known.
+   */
+  | { status: "unavailable"; reason: string; signedOut?: boolean; unanswered?: boolean }
   | {
       status: "ready";
       pr: PullRequest;
@@ -361,7 +395,7 @@ export type SearchMatch = {
   after: string[];
 };
 /** A line of the base the change removed: its path and line there. */
-export type RemovedMatch = { path: string; line: number; text: string };
+export type RemovedMatch = { path: string; line: number; text: string; ranges: [number, number][] };
 export type SearchResult = {
   matches: SearchMatch[];
   /** More files are left to search; pass `next` back for the next page. */
@@ -565,8 +599,8 @@ export type Job = {
   guidelines: { inline: string[]; indexed: number };
   /** review: what it covered, once it is done. */
   report: CoReview | null;
-  /** review: how far it is while it runs: parts finished, changed files read. */
-  progress?: { parts: number; done: number; read: number; files: number } | null;
+  /** review: how far it is while it runs: parts finished, changed files read and which, in that order. */
+  progress?: { parts: number; done: number; read: number; seen?: string[]; files: number } | null;
 };
 
 /** The live stream while the agent works. */
@@ -606,6 +640,7 @@ export type AgentEvent =
   | ({ type: "stale" } & CodeChange)
   /** config.toml was read again with a different result: Settings asks for its listing again. */
   | { type: "config" }
+  | { type: "conflicts" }
   /** Files marked viewed or not, in this page, another of the same review, or on GitHub. */
   | { type: "viewed"; paths: string[]; viewed: boolean }
   /** GitHub refused your viewed marks, and why. */
@@ -763,6 +798,15 @@ export type ConflictChunk =
       rule: { name: string; text: string } | null;
     };
 
+/** A side of a path taken whole. */
+export type ConflictVersion = {
+  /** In bytes; null when the side doesn't have the file. */
+  size: number | null;
+  shown: "lines" | "same" | "binary" | "big";
+  /** Its change to the base, for "lines". */
+  patch: string | null;
+};
+
 /** `/api/conflicts/file`: one unmerged path. `chunks` is null when a side is missing or binary. */
 export type ConflictFile = {
   path: string;
@@ -776,11 +820,19 @@ export type ConflictFile = {
    * side had. A guess, for the reader to confirm.
    */
   remade: { merges: number; novel: number } | null;
+  /** Without `chunks`, what each side has instead: ours, theirs. */
+  versions: [ConflictVersion, ConflictVersion] | null;
   /** The working file as read: sent back with a write, which is refused if it changed. */
   seen: string;
   /** The last commit that changed the path on each side: ours, theirs. */
   last: [ConflictSide | null, ConflictSide | null];
 };
+
+/**
+ * `/api/conflicts/staged`: a resolved path as the index has it (`id`, empty when deleted), and
+ * what that changes on each side: ours, theirs.
+ */
+export type StagedFile = { id: string; versions: [ConflictVersion, ConflictVersion] };
 
 /** `/api/conflicts/check`: what code can tell is wrong with a result. */
 export type ConflictChecks = { syntax: number | null; duplicates: string[] };

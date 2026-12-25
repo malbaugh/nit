@@ -139,3 +139,60 @@ test("lines added above what you read leave it where it was on screen, though th
   await expect(screen.getByText("+100").first()).toBeVisible();
   await expect.poll(() => placeOf(reading)).toBe(before);
 });
+
+/** The composer's place on screen, with the code it is in. */
+async function composerInView(browser: Browser, screen: Screen) {
+  const composer = screen.getByRole("textbox", { name: "Comment" });
+  await expect(composer).toBeVisible();
+  const box = (await composer.boundingBox())!;
+  const view = await scroller(browser);
+  return box.y > view.from && box.y + box.height < view.to;
+}
+
+test("after scrolling with the mouse, c comments on the line under the pointer, not one far above", async ({
+  shop,
+  screen,
+  browser,
+}) => {
+  await onSecondFile(shop, screen, browser);
+  const top = async () => (await scroller(browser)).top;
+  const { height, from } = await scroller(browser);
+  await browser.mouse.move(900, from + height / 2);
+  await browser.mouse.wheel(0, 2000);
+  await expect.poll(top).toBe(2000);
+  const under = await browser.evaluate(
+    ([x, y]) => {
+      const rows = document.querySelector("diffs-container")!.shadowRoot!.querySelectorAll<HTMLElement>("[data-line]");
+      const row = [...rows].find((r) => {
+        const box = r.getBoundingClientRect();
+        return x! >= box.left && x! <= box.right && y! >= box.top && y! < box.bottom;
+      });
+      return row?.dataset.line ?? null;
+    },
+    [900, from + height / 2],
+  );
+  await browser.keyboard.press("c");
+  expect(await composerInView(browser, screen)).toBe(true);
+  await expect(screen.getByText(`Line ${under}`, { exact: true })).toBeVisible();
+});
+
+test("a click on code is where c comments, and a line you picked by its number comes back into view for it", async ({
+  shop,
+  screen,
+  browser,
+}) => {
+  await onSecondFile(shop, screen, browser);
+  await newLine(browser, 12).click();
+  await browser.keyboard.press("c");
+  await expect(screen.getByText("Line 12", { exact: true })).toBeVisible();
+  await browser.keyboard.press("Escape");
+
+  await newLine(browser, 8, "number").click();
+  const { height, from } = await scroller(browser);
+  await browser.mouse.move(900, from + height / 2);
+  await browser.mouse.wheel(0, 2000);
+  await expect.poll(async () => (await scroller(browser)).top).toBeGreaterThan(1500);
+  await browser.keyboard.press("c");
+  await expect(screen.getByText("Line 8", { exact: true })).toBeVisible();
+  expect(await composerInView(browser, screen)).toBe(true);
+});

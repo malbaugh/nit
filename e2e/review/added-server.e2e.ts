@@ -82,7 +82,7 @@ test("a server added in config.toml answers for a language nit doesn't read, and
     await ask(3, "plain", /^Go to definition of plain/);
     await expect(screen.getByText(/^No definition of plain/)).toBeVisible();
     await ask(3, "plain", /^Find references/);
-    const found = screen.getByRole("listbox", { name: "References" });
+    const found = screen.getByRole("region", { name: "References" });
     await expect(found.getByRole("button", { name: /^Show 1 text match/ })).toBeVisible();
     await expect(found).not.toContainText("tools.ts");
 

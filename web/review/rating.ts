@@ -73,6 +73,9 @@ export function readLine(r: Rating): string {
   return `${plural(r.read, "line")} to read in ${plural(r.files, "file")}`;
 }
 
+/** How much there is to it, in one line: "Heavy review · 47,500 lines to read in 1,501 files". */
+export const levelLine = (r: Rating) => `${LEVEL[r.level]} review · ${readLine(r)}`;
+
 /** The parts of the codebase the code is in: "payments, invoicing and 2 more". */
 export function areasLine(areas: string[]): string | null {
   if (areas.length < 2) return null;

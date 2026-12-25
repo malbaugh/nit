@@ -148,7 +148,9 @@ export const conflictKeysNow = () => `${canMoveFile()}${canMoveConflict()}${canT
 /** The conflict list or a conflict file was read, written or dropped. */
 export const onDidChangeConflictData: Event<void> = (listener) =>
   toDisposable(
-    queryClient.getQueryCache().subscribe(({ query }) => {
+    queryClient.getQueryCache().subscribe(({ type, query }) => {
+      // The rest is a component starting to read one, said while it renders.
+      if (type !== "updated" && type !== "removed") return;
       const [key] = query.queryKey;
       if (key === conflictsQuery.queryKey[0] || key === conflictFileQuery("").queryKey[0]) listener();
     }),

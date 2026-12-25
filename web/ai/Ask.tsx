@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { retryEachFrame, scheduleAtNextFrame } from "../base/async";
 import { Markdown } from "../conversation/Markdown";
-import { Mark, MESSAGE_WIDTH, MessageLine, MessageSlot } from "../conversation/Message";
+import { Mark, MessageLine, MessageSlot } from "../conversation/Message";
 import { IAgentService } from "../platform/agentService";
 import { IJobService } from "../platform/jobService";
 import { INavigationService } from "../platform/navigationService";
@@ -72,7 +72,7 @@ function Sources({ reads }: { reads: string[] }) {
             type="button"
             title={r}
             onClick={() => navigation.openLocation({ path, line: Number(line ?? 1) })}
-            className="flex h-5 items-center gap-1 rounded-chip bg-selected px-1.5 font-mono text-micro text-ink-2 transition-colors hover:text-ink"
+            className="flex h-5 items-center gap-1 rounded-chip bg-selected px-1.5 font-mono text-micro text-ink-2 hover:text-ink"
           >
             <Page width={12} height={12} className="text-ink-3" />
             {basename(path)}
@@ -204,10 +204,7 @@ export function AskAnnotation() {
 
   return (
     <MessageSlot>
-      <section
-        aria-label={`Ask AI about ${where}`}
-        className={`${MESSAGE_WIDTH} overflow-hidden rounded-card bg-surface shadow-raised-accent`}
-      >
+      <section aria-label={`Ask AI about ${where}`} className="border-y border-accent/45 bg-canvas">
         <header className="flex h-9 items-center gap-2.5 pr-2 pl-3 text-caption">
           {Mark.ai}
           <span className="shrink-0 font-medium whitespace-nowrap text-ink">Ask AI</span>
@@ -232,7 +229,7 @@ export function AskAnnotation() {
         </header>
 
         {talked ? (
-          <div className="max-h-[60vh] overflow-y-auto px-3 pb-2.5">
+          <div className="max-h-[60vh] scrolls px-3 pb-2.5">
             {thread?.outdated ? (
               <p className="mb-2 flex items-baseline gap-1.5 rounded-control bg-orange-tint px-2.5 py-1.5 text-caption">
                 <span className="shrink-0 font-medium text-orange-ink">Outdated</span>
@@ -305,7 +302,7 @@ export function AskAnnotation() {
                     key={q}
                     type="button"
                     onClick={() => send(q)}
-                    className="flex h-8 w-full items-center gap-2 rounded-control px-1 text-left text-body text-ink-2 transition-colors not-last:shadow-hairline-b hover:text-ink"
+                    className="flex h-8 w-full items-center gap-2 rounded-control px-1 text-left text-body text-ink-2 not-last:shadow-hairline-b hover:text-ink"
                   >
                     <ReturnArrow width={14} height={14} className="shrink-0 text-ink-3" />
                     <span className="min-w-0 truncate">{q}</span>
@@ -321,7 +318,7 @@ export function AskAnnotation() {
                 key={q}
                 type="button"
                 onClick={() => send(q)}
-                className="h-6 rounded-chip bg-hover px-2 text-caption text-ink-2 transition-colors hover:bg-selected hover:text-ink"
+                className="h-6 rounded-chip bg-hover px-2 text-caption text-ink-2 hover:bg-selected hover:text-ink"
               >
                 {q}
               </button>
@@ -428,7 +425,7 @@ export function AskAnnotation() {
                   <button
                     type="button"
                     onClick={() => setState({ settingsOpen: true, settingsSection: "reviewer" })}
-                    className="mb-0.5 flex h-6 max-w-32 shrink-0 items-center rounded-chip px-1.5 text-caption text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                    className="mb-0.5 flex h-6 max-w-32 shrink-0 items-center rounded-chip px-1.5 text-caption text-ink-3 hover:bg-hover hover:text-ink"
                   >
                     <span className="truncate">{model}</span>
                   </button>

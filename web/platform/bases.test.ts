@@ -8,7 +8,12 @@ const bases: Bases = {
   pullRequest: null,
   default: "origin/main",
   used: ["origin/release", "HEAD", "origin/main"],
-  branches: ["feature/a", "origin/release", "origin/main"],
+  branches: ["feature/a", "origin/release", "origin/main"].map((name) => ({
+    name,
+    subject: `Last on ${name}`,
+    at: 1,
+    merged: false,
+  })),
 };
 const github = (base: string, mergeBase: string | null) =>
   ({ status: "ready", pr: { number: 7, base, mergeBase } }) as unknown as GitHubState;

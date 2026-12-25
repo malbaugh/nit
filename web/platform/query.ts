@@ -1,9 +1,10 @@
 import { experimental_createQueryPersister } from "@tanstack/query-persist-client-core";
-import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { type DataTag, keepPreviousData, QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
-import { runWhenIdle } from "../base/async";
-import { type At, api } from "./api";
+import { runWhenIdle, settledWithin } from "../base/async";
+import { type At, api, type Waiting } from "./api";
 import { idbStorage } from "./idb";
+import { lastSeen } from "./lastSeen";
 import { type State, useStore } from "./state";
 import type { Draft, ImpactSymbol, Symbol as Sym } from "./types";
 
@@ -38,21 +39,71 @@ export const aiRunsQuery = queryOptions({ queryKey: ["ai-runs"], queryFn: api.ai
 
 /** The reviews nit remembers and its version, for the Launchpad, the menu bar and Settings' repositories. */
 export const launchpadQuery = queryOptions({ queryKey: ["launchpad"], queryFn: api.launchpad, ...LIVE });
+/** The files of one of them, for the Launchpad to draw. */
+export const reviewMapQuery = (id: string) =>
+  queryOptions({ queryKey: ["launchpad", "map", id], queryFn: () => api.reviewMap(id), ...LIVE });
+
+// What the world outside the review says (GitHub, a package registry): the same for every review and
+// slow to ask, so it is kept in IndexedDB for a week and read from there by the next page, which
+// asks again behind it. Entries past their week are removed when the page is idle.
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const outsidePersister = experimental_createQueryPersister({
+  storage: idbStorage("nit", "queries"),
+  maxAge: 7 * ONE_DAY_MS,
+  prefix: "nit",
+});
+if (typeof window !== "undefined") runWhenIdle(() => void outsidePersister.persisterGc());
 
 /**
  * The pull requests that ask for your review. Asked again every minute while its screen is in
- * view, so a new request shows by itself; the server keeps GitHub's answer for half of that.
+ * view, so a new request shows by itself; the server keeps GitHub's answer for half of that. The
+ * last answer shows meanwhile, after a reload too: a late one would push the list down.
  */
 export const waitingQuery = queryOptions({
   queryKey: ["waiting"],
   queryFn: () => api.waiting(),
   staleTime: 30_000,
   refetchInterval: 60_000,
+  persister: outsidePersister.persisterFn,
 });
+
+/** The pull requests as just read past what nit keeps: here, and in the browser for the next page. */
+export async function setWaiting(found: Waiting) {
+  queryClient.setQueryData(waitingQuery.queryKey, found);
+  await outsidePersister.persistQueryByKey(waitingQuery.queryKey, queryClient);
+}
 
 /** Both sides of a file's text at this version of the review. */
 export const fileQuery = (rev: string, path: string, prev?: string) =>
   queryOptions({ queryKey: ["file", rev, path, prev ?? ""], queryFn: () => api.file(path, prev), ...FIXED });
+
+export const fileSizesQuery = (rev: string, path: string, prev?: string) =>
+  queryOptions({ queryKey: ["sizes", rev, path, prev ?? ""], queryFn: () => api.fileSizes(path, prev), ...FIXED });
+
+/** Every file of the repository, at one version of the review. */
+export const allFilesQuery = (rev: string) =>
+  queryOptions({ queryKey: ["all-files", rev], queryFn: () => api.allFiles(), ...FIXED });
+
+/** What this repository has to compare with, or to review. */
+export const basesQuery = queryOptions({ queryKey: ["bases"], queryFn: () => api.bases(), ...LIVE });
+
+/**
+ * The review's commits, the newest first; with none of its own, the branch's latest. Live: a push
+ * moves the branches on them and changes nothing of the review.
+ */
+export const commitsQuery = (rev: string) =>
+  queryOptions({ queryKey: ["commits", rev], queryFn: () => api.commits(), ...LIVE });
+
+/** What one commit changed, as a patch. A commit never changes. */
+export const commitPatchQuery = (sha: string) =>
+  queryOptions({ queryKey: ["commit-patch", sha], queryFn: () => api.commitPatch(sha), ...FIXED });
+
+/**
+ * The commit that last changed each line of a file. A failure means nothing to show, not an
+ * error. Not fixed by the review's version: committing what you have changes no line of it.
+ */
+export const blameQuery = (rev: string, path: string) =>
+  queryOptions({ queryKey: ["blame", rev, path], queryFn: () => api.blame(path).catch(() => null) });
 
 /** A file's outline; the old side only when the diff needs it. */
 export const symbolsQuery = (rev: string, path: string, prev: string | undefined, withOld: boolean) =>
@@ -117,6 +168,15 @@ export const conflictFileQuery = (path: string) =>
     retry: false,
   });
 
+/** A resolved path as staged. Under the list's key: what changes the list can change this too. */
+export const stagedFileQuery = (path: string) =>
+  queryOptions({
+    queryKey: [...conflictsQuery.queryKey, "staged", path],
+    queryFn: () => api.stagedFile(path),
+    ...LIVE,
+    retry: false,
+  });
+
 /** The identifiers on one line, for ⌘-hover links. A failure means none, not an error. */
 export const identifiersQuery = (rev: string, at: At) =>
   queryOptions({
@@ -143,17 +203,6 @@ export const hoverQuery = (rev: string, at: At, col: number) =>
     retry: false,
   });
 
-// What the world outside the review says (a package registry): the same for every review, slow
-// to ask and slow to change, so it is kept in IndexedDB for a day and read from there after a
-// reload. Entries past their day are removed when the page is idle.
-const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-const registryPersister = experimental_createQueryPersister({
-  storage: idbStorage("nit", "queries"),
-  maxAge: ONE_DAY_MS,
-  prefix: "nit",
-});
-if (typeof window !== "undefined") runWhenIdle(() => void registryPersister.persisterGc());
-
 /** A package's card from its registry. A failure isn't kept: the next ask goes out again. */
 export const packageQuery = (eco: string, name: string, spec = "") =>
   queryOptions({
@@ -162,7 +211,7 @@ export const packageQuery = (eco: string, name: string, spec = "") =>
     staleTime: ONE_DAY_MS,
     gcTime: ONE_DAY_MS,
     retry: false, // the registry said no, or is away: say so now
-    persister: registryPersister.persisterFn,
+    persister: outsidePersister.persisterFn,
   });
 
 // Asked of GitHub each time: opening or reloading About never shows an hour-old "Up to date".
@@ -232,12 +281,62 @@ export const compatibleKeyQuery = queryOptions({
 export const commandsQuery = (review: string | null) =>
   queryOptions({ queryKey: ["commands", review ?? ""], queryFn: () => api.commands(review), ...LIVE });
 
+/** The settings file as nit lists it. An older nit has no such list: it isn't asked twice. */
+export const configQuery = queryOptions({ queryKey: ["config"], queryFn: api.configListing, retry: false, ...LIVE });
+
+/** How a notification reaches you, asked while it is on screen: you may be allowing it in the system's own settings. */
+export const notificationsQuery = queryOptions({
+  queryKey: ["notifications"],
+  queryFn: api.notifications,
+  refetchInterval: 3000,
+});
+
+/** What co-review has learned in `review`'s repository. */
+export const learnedQuery = (review: string | null) =>
+  queryOptions({ queryKey: ["learned", review ?? ""], queryFn: () => api.learned(review), ...LIVE });
+
+/** Every language nit reads, and how the server of each stands; with no repository, nit's own reading alone. */
+export const languagesQuery = (review: string | null) =>
+  queryOptions({
+    queryKey: ["intel-status", review ?? "", "all"],
+    queryFn: () => api.intelStatus(undefined, true, review),
+    ...LIVE,
+  });
+
+/** How long Settings waits for its answers. They take nit milliseconds; GitHub, asked who you are, may not. */
+const SETTINGS_MS = 500;
+
+/**
+ * What Settings shows from its first draw, for `review`'s repository. It is one long page: an answer
+ * that came in after it would move everything below.
+ */
+export const askForSettings = (review: string | null) =>
+  settledWithin(
+    [
+      queryClient.prefetchQuery(configQuery),
+      queryClient.prefetchQuery(aboutQuery),
+      queryClient.prefetchQuery(notificationsQuery),
+      queryClient.prefetchQuery(commandsQuery(review)),
+      queryClient.prefetchQuery(githubAccountQuery(review)),
+      queryClient.prefetchQuery(claudeAuthQuery),
+      queryClient.prefetchQuery(codexAuthQuery),
+      queryClient.prefetchQuery(agentsQuery),
+      queryClient.prefetchQuery(languagesQuery(review)),
+      ...(review ? [queryClient.prefetchQuery(learnedQuery(review))] : []),
+    ],
+    SETTINGS_MS,
+  );
+
+/** What answers go to definition and hover in a file, and how each server stands. */
+export const intelStatusQuery = (path: string | undefined) =>
+  queryOptions({ queryKey: ["intel-status", path ?? ""], queryFn: () => api.intelStatus(path), ...LIVE });
+
 export type Outline = { new: Sym[] | null; old: Sym[] | null };
 const NONE: Outline = { new: null, old: null };
 
 /**
  * A file's outline, or undefined while it loads. One that can't be read is an empty outline
- * ("No outline for this file type"), not a wait that never ends.
+ * ("No outline for this file"), not a wait that never ends.
  */
 export function useOutline(path: string | undefined, prev?: string, withOld = true): Outline | undefined {
   const rev = useStore((s) => s.rev);
@@ -261,12 +360,18 @@ export const proposalsKey = (drafts: readonly Draft[]) =>
     .map((d) => `${d.id}${d.proposal?.dismissed ? "-" : ""}`)
     .join();
 
-/** How much the change asks of its reviewer; undefined until it is known. */
-export function useRating() {
+/**
+ * How much the change asks of its reviewer: undefined while it is being worked out, null when it
+ * can't be. When the code moves, the last answer stands until the new one is in.
+ */
+export function useRatingAnswer() {
   const rev = useStore((s) => s.rev);
   const proposals = useStore((s) => proposalsKey(s.drafts));
-  return useQuery(ratingQuery(rev, proposals)).data ?? undefined;
+  return useQuery({ ...ratingQuery(rev, proposals), placeholderData: keepPreviousData }).data;
 }
+
+/** The same, for what has nothing to say until it is known. */
+export const useRating = () => useRatingAnswer() ?? undefined;
 
 /**
  * Whether the base may still be merged in: not for a pull request that was merged or closed. Not
@@ -280,13 +385,29 @@ const takesBase = ({ github }: Pick<State, "github">) =>
 export function useMergeCheck() {
   const rev = useStore((s) => s.rev);
   const takes = useStore(takesBase);
-  const merge = useQuery(mergeQuery(rev)).data ?? undefined;
+  const isLoading = useStore((s) => s.data === null);
+  const { data } = useQuery({ ...mergeQuery(rev), enabled: !isLoading, placeholderData: keepPreviousData });
+  const merge = (isLoading ? lastSeen?.merge : data) ?? undefined;
   return takes ? merge : undefined;
 }
 
 /** The same as `useMergeCheck`, for the file list's marks, which read the store when drawn. */
 export const mergeCheck = (s: Pick<State, "github" | "rev">) =>
-  takesBase(s) ? (queryClient.getQueryData(mergeQuery(s.rev).queryKey) ?? undefined) : undefined;
+  takesBase(s) ? (latestAnswer(mergeQuery(s.rev).queryKey) ?? undefined) : undefined;
+
+/** The rating as `useRating` has it, for what is drawn outside React. */
+export const ratingNow = (s: Pick<State, "rev" | "drafts">) =>
+  latestAnswer(ratingQuery(s.rev, proposalsKey(s.drafts)).queryKey) ?? undefined;
+
+/** The answer to `queryKey` or, until it is in, the last one to the same question of an earlier version. */
+function latestAnswer<T>(queryKey: DataTag<string[], T, Error>): T | undefined {
+  const now = queryClient.getQueryState<T>(queryKey);
+  if (now?.data !== undefined) return now.data;
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: queryKey.slice(0, 1) })
+    .toSorted((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0]?.state.data as T | undefined;
+}
 
 /** The declarations of `path` that lines outside the change still use, by name. */
 export function useImpact(path: string | undefined): Map<string, ImpactSymbol> | undefined {
@@ -297,3 +418,10 @@ export function useImpact(path: string | undefined): Map<string, ImpactSymbol> |
     return here?.length ? new Map(here.map((s) => [s.name, s])) : undefined;
   }, [q.data, path]);
 }
+
+/** What the review's window shows beside its files, which comes in an answer of its own each. */
+export const besideTheFiles = (rev: string, drafts: readonly Draft[]) => [
+  ratingQuery(rev, proposalsKey(drafts)),
+  mergeQuery(rev),
+  commitsQuery(rev),
+];

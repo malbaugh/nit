@@ -1,16 +1,12 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Outlet } from "@tanstack/react-router";
+import { Stopped } from "./app/Stopped";
+import { settledWithin } from "./base/async";
 import { loadWords } from "./conversation/words";
+import { isQueue, type Place } from "./launchpad/entries";
 import { isUnreachable, reasonOf } from "./platform/errors";
-import {
-  claudeAuthQuery,
-  codexAuthQuery,
-  commandsQuery,
-  githubAccountQuery,
-  launchpadQuery,
-  queryClient,
-  waitingQuery,
-} from "./platform/query";
+import { askForSettings, launchpadQuery, queryClient, waitingQuery } from "./platform/query";
 import { picked, repositories } from "./settings/repositories";
+import { loadSettings } from "./settings/SettingsEntry";
 import { AllReviews, EmptyState, Reload } from "./ui/EmptyState";
 import { Search, WarningCircle } from "./ui/icons";
 
@@ -21,13 +17,21 @@ import { Search, WarningCircle } from "./ui/icons";
  */
 const root = createRootRoute({ component: Outlet, loader: loadWords });
 
+/** How long the Launchpad's first draw waits for GitHub. */
+const WAITING_MS = 500;
+
 const launchpad = createRoute({
   getParentRoute: () => root,
   path: "/",
-  loader: () => {
-    // GitHub is slow: its pull requests come in after the page shows the reviews.
-    void queryClient.prefetchQuery(waitingQuery);
-    return queryClient.ensureQueryData(launchpadQuery);
+  // What the list is narrowed to, so Back, Forward and a reload keep it.
+  validateSearch: (search: Record<string, unknown>): Place =>
+    isQueue(search.show) ? { show: search.show } : typeof search.repo === "string" ? { repo: search.repo } : {},
+  loader: async () => {
+    // Over your reviews in the list, so the page is drawn with them: the last answer at once, a
+    // first one if GitHub gives it soon enough. After that they come in on their own.
+    const waiting = settledWithin([queryClient.prefetchQuery(waitingQuery)], WAITING_MS);
+    await queryClient.ensureQueryData(launchpadQuery);
+    await waiting;
   },
   component: lazyRouteComponent(() => import("./launchpad/Launchpad"), "Launchpad"),
 });
@@ -50,11 +54,7 @@ export const settings = createRoute({
     const repos = repositories(reviews);
     const repo = picked(reviews, repos, deps.repo);
     // Every page's answers before Settings shows, so none arrives late.
-    await Promise.allSettled(
-      [commandsQuery(repo), githubAccountQuery(repo), claudeAuthQuery, codexAuthQuery].map((q) =>
-        queryClient.ensureQueryData(q as Parameters<typeof queryClient.ensureQueryData>[0]),
-      ),
-    );
+    await askForSettings(repo);
     return { repos, repo };
   },
   component: lazyRouteComponent(() => import("./settings/SettingsPage"), "SettingsPage"),
@@ -67,9 +67,20 @@ const pull = createRoute({
   component: lazyRouteComponent(() => import("./launchpad/OpenPull"), "OpenPull"),
 });
 
+/**
+ * A review. Its first draw is of the place in its address: `state.ts` opens the panel named there, the
+ * review itself comes in under it (`main.tsx`), and what Settings needs is loaded here. Once, as the
+ * page opens: from then on the address follows what you do, and Settings asks for its own.
+ */
 const review = createRoute({
   getParentRoute: () => root,
   path: "/r/$id",
+  validateSearch: (search: Record<string, unknown>): Record<string, unknown> & { panel?: unknown } => search,
+  loader: async ({ params, location }) => {
+    if ((location.search as { panel?: unknown }).panel !== "settings") return;
+    await Promise.all([loadSettings(), askForSettings(params.id)]);
+  },
+  staleTime: Number.POSITIVE_INFINITY,
   component: lazyRouteComponent(() => import("./app/App"), "App"),
 });
 
@@ -85,14 +96,14 @@ export const router = createRouter({
     />
   ),
   // A page whose code didn't load (nit stopped, or restarting), or one that broke: two things to do about.
-  defaultErrorComponent: ({ error }) => (
-    // A tab that couldn't reach nit loads again by itself once nit is back (main.tsx).
-    <div className="contents" data-unreachable={isUnreachable(error) || undefined}>
+  defaultErrorComponent: ({ error }) =>
+    isUnreachable(error) ? (
+      <Stopped />
+    ) : (
       <EmptyState
         icon={<WarningCircle />}
-        {...(isUnreachable(error)
-          ? { title: "nit didn't answer", body: "Run nit in a terminal if it stopped: this tab loads again by itself." }
-          : { title: "Something broke on this page", body: `Your comments are saved. (${reasonOf(error)})` })}
+        title="Something broke on this page"
+        body={`Your comments are saved. (${reasonOf(error)})`}
         actions={
           <>
             <Reload />
@@ -100,8 +111,7 @@ export const router = createRouter({
           </>
         }
       />
-    </div>
-  ),
+    ),
 });
 
 declare module "@tanstack/react-router" {

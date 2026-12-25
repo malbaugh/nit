@@ -1,6 +1,6 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useHotkeyRecorder } from "@tanstack/react-hotkeys";
-import { useState } from "react";
+import { type KeyboardEvent, useState } from "react";
 import { type Action, useActions } from "../platform/actionRegistry";
 import {
   type CustomKeys,
@@ -15,8 +15,10 @@ import { Field } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 import { Search, Undo, Xmark } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
-import { fromHotkey, keyLabel } from "../ui/keys";
+import { fromHotkey, keyLabel, mac } from "../ui/keys";
+import { KeyMap, type Use } from "./KeyMap";
 import { ALWAYS } from "./keyboard";
+import { MODIFIERS, type Modifier } from "./keyPlaces";
 
 /** Keys nit keeps for itself outside the action list. */
 const RESERVED: Record<string, string> = { Escape: "Esc", "?": "the palette" };
@@ -32,7 +34,15 @@ function takenBy(key: string, id: string, custom: CustomKeys, actions: readonly 
  * One action's keys. A click records a new key: Esc cancels, and a key another action uses is
  * refused, saying which. The keys that work everywhere (⌘K, ⌘⇧F…) can't be changed.
  */
-function Binding({ action }: { action: Action }) {
+function Binding({
+  action,
+  isLit,
+  onPoint,
+}: {
+  action: Action;
+  isLit: boolean;
+  onPoint: (keys: readonly string[]) => void;
+}) {
   const keybindings = useService(IKeybindingService);
   const actions = useActions();
   const custom = useCustomKeys();
@@ -56,7 +66,13 @@ function Binding({ action }: { action: Action }) {
     onCancel: () => setError(null),
   });
   return (
-    <div className="flex min-h-7 items-center gap-2" data-recording={recorder.isRecording || undefined}>
+    <div
+      data-recording={recorder.isRecording || undefined}
+      data-lit={isLit || undefined}
+      onPointerEnter={() => onPoint(keys)}
+      onPointerLeave={() => onPoint([])}
+      className="group/row -mx-2 flex min-h-7 break-inside-avoid items-center gap-2 rounded-control pr-1 pl-2 hover:bg-hover data-lit:bg-selected"
+    >
       <span className="min-w-0 flex-1 truncate text-body text-ink-2">{action.label}</span>
       {error ? (
         <span title={error} className="max-w-[45%] truncate text-caption text-red">
@@ -96,18 +112,34 @@ function Binding({ action }: { action: Action }) {
         ) : keys.length ? (
           keys.map((k) => <Kbd key={k} k={k} />)
         ) : (
-          <span className="px-1 text-caption text-ink-3">None</span>
+          <span className="px-1 text-caption text-ink-3 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100">
+            Add a key
+          </span>
         )}
       </button>
     </div>
   );
 }
 
+/** What nit's own keys do, which are no action's. */
+const OWN: Use[] = [
+  { id: "nit-search", label: "Search files and commands", key: "Mod+k" },
+  { id: "nit-commands", label: "List every command", key: "?" },
+];
+
+/** The modifiers down in a key event, as nit names them. */
+function heldIn(e: KeyboardEvent): Modifier[] {
+  const down = { Control: mac && e.ctrlKey, Alt: e.altKey, Mod: mac ? e.metaKey : e.ctrlKey, Shift: e.shiftKey };
+  return MODIFIERS.filter((m) => down[m]);
+}
+
 const GROUPS = ["Review", "Navigate", "View", "Merge conflicts"] as const;
 
+const COLUMNS = "columns-2 gap-10 max-md:columns-1";
+
 /**
- * Every shortcut in one list, by group, each changeable where it stands: the cheat sheet and the
- * place to rebind (⌘/, or "Keyboard shortcuts" in the palette).
+ * The keyboard with what each key does, over every shortcut by group, each changeable where it
+ * stands: the cheat sheet and the place to rebind (⌘/, or "Keyboard shortcuts" in the palette).
  */
 export function ShortcutsSheet() {
   const keybindings = useService(IKeybindingService);
@@ -115,13 +147,33 @@ export function ShortcutsSheet() {
   const actions = useActions();
   const [filter, setFilter] = useState("");
   const errors = useKeyErrors();
+  const custom = useCustomKeys();
+  const [held, setHeld] = useState<Modifier[]>([]);
+  const [clicked, setClicked] = useState<Modifier[]>([]);
+  const [prefix, setPrefix] = useState("");
+  // Pointing at a key lights its rows, and at a row its keys.
+  const [pointed, setPointed] = useState<readonly Use[]>([]);
+  const [lit, setLit] = useState<readonly string[]>([]);
   if (!open) return null;
   // A binding for an id no action has (renamed, or mistyped in config.toml) has no row of its own.
   const stray = Object.entries(errors).filter(([id]) => !actions.some((a) => a.id === id));
   const q = filter.trim().toLowerCase();
   const shown = actions.filter(
-    (a) => !q || a.label.toLowerCase().includes(q) || a.keys.some((k) => k.toLowerCase() === q),
+    (a) =>
+      !q ||
+      a.label.toLowerCase().includes(q) ||
+      keysWith(a, custom).some((k) => k.toLowerCase() === q || keyLabel(k).toLowerCase() === q),
   );
+  const keyless = shown.filter((a) => !keysWith(a, custom).length);
+  const row = (a: Action) => (
+    <Binding key={a.id} action={a} isLit={pointed.some((u) => u.id === a.id)} onPoint={setLit} />
+  );
+  const uses: Use[] = [
+    ...actions.flatMap((a) =>
+      keysWith(a, custom).map((key) => ({ id: a.id, label: a.label, key, merging: a.group === "Merge conflicts" })),
+    ),
+    ...OWN,
+  ];
   return (
     <Dialog.Root
       open
@@ -133,10 +185,13 @@ export function ShortcutsSheet() {
       }}
     >
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.28)]" />
+        <Dialog.Backdrop className="veil fixed inset-0 z-50" />
         <Dialog.Popup
           data-modal
-          className="fixed top-[10vh] inset-x-0 mx-auto z-50 flex max-h-[80vh] w-[min(560px,calc(100vw-32px))] flex-col overflow-hidden rounded-window bg-overlay shadow-modal outline-none"
+          onKeyDown={(e) => setHeld(heldIn(e))}
+          onKeyUp={(e) => setHeld(heldIn(e))}
+          onBlur={() => setHeld([])}
+          className="fixed top-[6vh] inset-x-0 mx-auto z-50 flex max-h-[88vh] w-[min(840px,calc(100vw-32px))] flex-col overflow-hidden rounded-window bg-overlay shadow-modal outline-none pop"
         >
           <header className="flex shrink-0 items-center gap-2 px-4 pt-3 pb-2">
             <Dialog.Title className="shrink-0 text-title font-medium text-ink">Keyboard shortcuts</Dialog.Title>
@@ -159,18 +214,59 @@ export function ShortcutsSheet() {
               }
             />
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+          {/* The board keeps its place over the list, which scrolls; a window too narrow for it has the list. */}
+          <div className="shrink-0 px-4 pt-1 shadow-hairline-b max-md:hidden">
+            <KeyMap
+              uses={uses}
+              held={held.length ? held : clicked}
+              prefix={held.length ? "" : prefix}
+              lit={lit}
+              onHold={(m) => {
+                setPrefix("");
+                setClicked((was) => (was.includes(m) ? was.filter((x) => x !== m) : [...was, m]));
+              }}
+              onPrefix={(next) => {
+                setClicked([]);
+                setPrefix(next);
+              }}
+              onPoint={setPointed}
+              onPick={(key) => setFilter((was) => (was === keyLabel(key) ? "" : keyLabel(key)))}
+            />
+            <p className="flex h-9 min-w-0 items-center gap-2 text-caption text-ink-3">
+              {pointed.length ? (
+                <>
+                  <Kbd k={pointed[0].key} />
+                  <span className="truncate">
+                    {pointed.map((u, i) => (
+                      <span key={u.id}>
+                        {i ? " · " : ""}
+                        {u.merging ? "In a merge: " : ""}
+                        <span className="text-ink">{u.label}</span>
+                      </span>
+                    ))}
+                  </span>
+                </>
+              ) : (
+                `Hold ${keyLabel("Shift+F1").replace(/\+?F1$/, "")} or ${keyLabel("Mod+F1").replace(/\+?F1$/, "")} to see what they add`
+              )}
+            </p>
+          </div>
+          <div className="min-h-0 flex-1 scrolls px-4 pb-4">
             {GROUPS.map((g) => {
-              const rows = shown.filter((a) => a.group === g);
+              const rows = shown.filter((a) => a.group === g && !keyless.includes(a));
               return rows.length ? (
                 <section key={g} className="pt-3">
                   <h3 className="pb-1 text-caption font-medium text-ink-3">{g}</h3>
-                  {rows.map((a) => (
-                    <Binding key={a.id} action={a} />
-                  ))}
+                  <div className={COLUMNS}>{rows.map(row)}</div>
                 </section>
               ) : null;
             })}
+            {keyless.length ? (
+              <section className="pt-3">
+                <h3 className="pb-1 text-caption font-medium text-ink-3">No key yet</h3>
+                <div className={COLUMNS}>{keyless.map(row)}</div>
+              </section>
+            ) : null}
             {shown.length ? null : <p className="py-8 text-center text-body text-ink-3">No shortcut matches.</p>}
             {stray.map(([id, why]) => (
               <p key={id} className="pt-3 text-caption text-red">

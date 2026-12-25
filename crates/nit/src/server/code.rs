@@ -37,6 +37,38 @@ pub(super) async fn files(State(s): State<Shared>, Query(query): Q) -> ApiResult
     ok(s.nav.files(query).await)
 }
 
+/// Every file git tracks, for the file list's "All files".
+pub(super) async fn all_files(State(s): State<Shared>) -> ApiResult {
+    ok(json!(git::ls_files(&s.root).await))
+}
+
+/// The commits this review is made of; with nothing changed, the branch's latest ones.
+pub(super) async fn commits(State(s): State<Shared>) -> ApiResult {
+    let own = git::commits(&s.root, &format!("{}..HEAD", s.base), 200).await;
+    if !own.is_empty() {
+        return ok(json!({ "own": true, "commits": own }));
+    }
+    ok(json!({ "own": false, "commits": git::commits(&s.root, "HEAD", 50).await }))
+}
+
+/// What one commit changed, as a patch.
+pub(super) async fn commit_patch(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    let sha = q(&query, "sha");
+    if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(fail(400, "invalid commit"));
+    }
+    ok(json!(git::commit_patch(&s.root, sha).await))
+}
+
+/// The commit that last changed each line of a file.
+pub(super) async fn blame(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    let path = q(&query, "path");
+    if !s.valid_path(path) {
+        return Err(fail(400, "invalid path"));
+    }
+    ok(git::blame(&s.root, path).await)
+}
+
 pub(super) async fn token_diff(State(s): State<Shared>, Query(query): Q) -> ApiResult {
     let path = q(&query, "path");
     if !s.valid_path(path) {
@@ -883,26 +915,39 @@ pub(super) struct Removed {
     path: String,
     line: u32,
     text: String,
+    ranges: Vec<[usize; 2]>,
 }
 
-/// The lines of `patch` the change removes that hold `text`, at most `limit`. The search reads
+/// What a search looks for in the lines the change removed, read as the search of the folder reads
+/// it: capitals make it exact, and a pattern that is not a valid expression is plain text.
+fn matcher(text: &str, regex: bool, case_sensitive: bool) -> Option<regex::Regex> {
+    let exact = case_sensitive || text.chars().any(char::is_uppercase);
+    let build = |pattern: &str| {
+        regex::RegexBuilder::new(pattern)
+            .case_insensitive(!exact)
+            .build()
+            .ok()
+    };
+    regex
+        .then(|| build(text))
+        .flatten()
+        .or_else(|| build(&regex::escape(text)))
+}
+
+/// Where `wanted` is in `line`, in UTF-16 units, as the page counts.
+fn ranges(line: &str, wanted: &regex::Regex) -> Vec<[usize; 2]> {
+    let units = |to: usize| line[..to].encode_utf16().count();
+    wanted
+        .find_iter(line)
+        .filter(|m| !m.is_empty())
+        .map(|m| [units(m.start()), units(m.end())])
+        .collect()
+}
+
+/// The lines of `patch` the change removes that `wanted` is in, at most `limit`. The search reads
 /// the folder as it is on disk, so these are the one part of the base it can't find: everything
-/// else the base had at the branch's start is still on disk. Capitals in `text` make the match
-/// exact, as in the search itself; without them case doesn't count.
-fn removed_lines(patch: &str, text: &str, limit: usize) -> Vec<Removed> {
-    let exact = text.chars().any(char::is_uppercase);
-    let needle = if exact {
-        text.to_owned()
-    } else {
-        text.to_lowercase()
-    };
-    let holds = |line: &str| {
-        if exact {
-            line.contains(&needle)
-        } else {
-            line.to_lowercase().contains(&needle)
-        }
-    };
+/// else the base had at the branch's start is still on disk.
+fn removed_lines(patch: &str, wanted: &regex::Regex, limit: usize) -> Vec<Removed> {
     let (mut file, mut old, mut found) = (None::<&str>, 0u32, Vec::new());
     for line in patch.lines() {
         if line.starts_with("diff --git ") {
@@ -919,11 +964,14 @@ fn removed_lines(patch: &str, text: &str, limit: usize) -> Vec<Removed> {
         } else if old == 0 {
             // Before a file's first hunk: its header lines.
         } else if let Some(gone) = line.strip_prefix('-') {
-            if let Some(path) = file.filter(|_| holds(gone)) {
+            let text: String = gone.chars().take(400).collect();
+            let ranges = ranges(&text, wanted);
+            if let Some(path) = file.filter(|_| !ranges.is_empty()) {
                 found.push(Removed {
                     path: path.to_owned(),
                     line: old,
-                    text: gone.chars().take(400).collect(),
+                    text,
+                    ranges,
                 });
                 if found.len() == limit {
                     break;
@@ -944,8 +992,11 @@ pub(super) async fn search_removed(State(s): State<Shared>, Query(query): Q) -> 
     if text.len() < 3 || text.len() > 500 {
         return ok(json!([]));
     }
+    let Some(wanted) = matcher(text, q(&query, "regex") == "1", q(&query, "case") == "1") else {
+        return ok(json!([]));
+    };
     let patch = s.patch(false).await;
-    ok(json!(removed_lines(&patch, text, 20)))
+    ok(json!(removed_lines(&patch, &wanted, 200)))
 }
 
 #[cfg(test)]
@@ -957,23 +1008,34 @@ mod removed_tests {
         let patch = "diff --git a/a.rs b/a.rs\nindex 1..2 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -10,4 +10,3 @@ fn x() {\n keep\n-let oldName = 1;\n-other\n+let newName = 1;\n keep\n\
 diff --git a/new.rs b/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1 @@\n+oldName here is added, not removed\n\
 diff --git a/b.rs b/c.rs\nsimilarity index 90%\nrename from b.rs\nrename to c.rs\n--- a/b.rs\n+++ b/c.rs\n@@ -3 +3 @@\n-use OLDNAME;\n+use x;\n";
+        let find =
+            |text: &str, limit| removed_lines(patch, &matcher(text, false, false).unwrap(), limit);
         let at = |found: &[Removed]| -> Vec<(String, u32)> {
             found.iter().map(|r| (r.path.clone(), r.line)).collect()
         };
         // No capitals: case doesn't count. A renamed file's line is at its old path.
         assert_eq!(
-            at(&removed_lines(patch, "oldname", 20)),
+            at(&find("oldname", 20)),
             [("a.rs".to_owned(), 11), ("b.rs".to_owned(), 3)]
         );
         // Capitals make it exact, and an added line never counts.
-        assert_eq!(
-            at(&removed_lines(patch, "oldName", 20)),
-            [("a.rs".to_owned(), 11)]
-        );
-        assert_eq!(removed_lines(patch, "oldname", 1).len(), 1);
-        assert_eq!(removed_lines(patch, "newName", 20), []);
+        assert_eq!(at(&find("oldName", 20)), [("a.rs".to_owned(), 11)]);
+        assert_eq!(find("oldname", 1).len(), 1);
+        assert_eq!(find("newName", 20), []);
         // A header line that starts with - is not a removed line.
-        assert_eq!(removed_lines(patch, "a/a.rs", 20), []);
+        assert_eq!(find("a/a.rs", 20), []);
+        // The search's own choices: the case as typed, and an expression.
+        let with = |text: &str, regex, case| {
+            at(&removed_lines(
+                patch,
+                &matcher(text, regex, case).unwrap(),
+                20,
+            ))
+        };
+        assert_eq!(with("oldname", false, true), []);
+        assert_eq!(with("^use old", true, false), [("b.rs".to_owned(), 3)]);
+        assert_eq!(with("oldName =(", true, false), []);
+        assert_eq!(find("oldName", 20)[0].ranges, [[4, 11]]);
     }
 }
 

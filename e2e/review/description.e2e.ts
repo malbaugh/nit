@@ -25,8 +25,8 @@ test("a description's diff block is coloured like the diff, and a wide block scr
   const repo = shop.repo({ "total.ts": "total\n" }, { "total.ts": "total in cents\n" });
   github.description = DESCRIPTION;
   await shop.review(repo);
-  await screen.getByRole("button", { name: /^Pull request #7/ }).click();
-  const panel = screen.getByRole("dialog", { name: "Totals round to cents" });
+  await screen.getByRole("tab", { name: "Overview" }).click();
+  const panel = screen.getByRole("region", { name: "Overview" });
   await expect(panel).toContainText("Totals round to cents once, at the end.");
 
   const added = browser.locator('pre.diff .line[data-kind="add"]');
@@ -40,7 +40,8 @@ test("a description's diff block is coloured like the diff, and a wide block scr
   // Nothing in the panel runs past its edge: only a diagram scrolls, inside itself.
   expect(
     await browser.evaluate(() => {
-      const body = document.querySelector(".doc")?.closest(".overflow-y-auto");
+      let body = document.querySelector(".doc")?.parentElement;
+      while (body && getComputedStyle(body).overflowY !== "auto") body = body.parentElement;
       return body ? body.scrollWidth - body.clientWidth : -1;
     }),
   ).toBe(0);
@@ -71,7 +72,7 @@ test("a description is formatted the first time it's drawn, its code coloured", 
     const states: string[] = [];
     Object.assign(window, { states });
     const look = () => {
-      const panel = document.querySelector('[role="dialog"]');
+      const panel = document.querySelector('section[aria-label="Overview"]');
       const state =
         panel &&
         `${panel.textContent?.includes("**Totals**") ? "as written" : "formatted"}, ${
@@ -83,9 +84,30 @@ test("a description is formatted the first time it's drawn, its code coloured", 
     look();
     return null;
   });
-  await screen.getByRole("button", { name: /^Pull request #7/ }).click();
-  await expect(browser.locator('[role="dialog"] [data-code]')).toBeVisible();
+  await screen.getByRole("tab", { name: "Overview" }).click();
+  await expect(browser.locator('section[aria-label="Overview"] [data-code]')).toBeVisible();
   expect(await browser.evaluate(() => (window as unknown as { states: string[] }).states)).toEqual([
     "formatted, coloured",
   ]);
+});
+
+test("the line between two panes runs their whole height, beside a pinned header too", async ({
+  shop,
+  github,
+  browser,
+  screen,
+}) => {
+  const repo = shop.repo({ "total.ts": "total\n" }, { "total.ts": "total in cents\n" });
+  github.description = DESCRIPTION;
+  await shop.review(repo);
+  await screen.getByRole("tab", { name: "Overview" }).click();
+  await expect(screen.getByRole("region", { name: "Overview" })).toBeVisible();
+
+  // The pane's edge is what you drag: wherever a header lay over it, it couldn't be.
+  const covered = await browser.evaluate(() => {
+    const pane = document.querySelector('aside[aria-label="Files"]')!.getBoundingClientRect();
+    const at = Array.from({ length: Math.floor(pane.height / 8) }, (_, i) => pane.top + 4 + i * 8);
+    return at.filter((y) => !document.elementFromPoint(pane.right + 1, y)?.closest('[role="separator"]'));
+  });
+  expect(covered).toEqual([]);
 });

@@ -10,7 +10,7 @@ Select lines and press `key:ask`. The AI reads the code around them with the sam
 
 Co-review the diff, in `kbd:Mod+k`, reviews the whole change. Three reviewers read each part from a different angle, and each finding is checked against the code before you see it.
 
-Findings show as proposed comments. `key:accept-proposal` keeps one, and you can edit or drop it. `key:next-finding` and `key:prev-finding` move between findings, and `key:coreview-summary` goes to the co-review's summary. `key:agent-panel` opens the AI panel, with everything the AI is doing.
+Findings show as proposed comments. `key:accept-proposal` keeps one, and you can edit or drop it. `key:next-finding` and `key:prev-finding` move between findings, and `key:coreview-summary` goes to the co-review's summary. `key:agent-panel` opens the AI panel, with everything the AI is doing. During a co-review it shows how much of each part of the change has been read. Open a part to see its files, and click one to open it.
 
 ## Learn from past reviews
 

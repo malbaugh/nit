@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { isWaiting } from "../platform/draftsService";
 import { useStore } from "../platform/state";
-import { NavArrowRight, Sparks } from "../ui/icons";
+import { Disclosure } from "../ui/Disclosure";
+import { Sparks } from "../ui/icons";
 import { Note } from "./AgentPanel";
 import { ago, CoReviewCard, headline, readLine } from "./CoReviewCard";
 
@@ -16,12 +17,12 @@ export function CoReviewLine() {
   const [open, setOpen] = useState(false);
   if (!report) return null;
   return (
-    <section className="rounded-card ring ring-line">
+    <section className="border-b border-line px-3 py-2.5">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="group/line flex w-full items-start gap-2.5 rounded-card px-3 py-2.5 text-left outline-none focus-visible:shadow-focus-field"
+        className="group/line flex w-full items-start gap-2.5 rounded-control text-left outline-none focus-visible:shadow-focus-field"
       >
         <Sparks width={14} height={14} className="mt-[3px] shrink-0 text-accent-ink" aria-hidden />
         <span className="min-w-0 flex-1">
@@ -33,14 +34,10 @@ export function CoReviewLine() {
             {readLine(report)} · {ago(report.at)}
           </span>
         </span>
-        <NavArrowRight
-          width={12}
-          height={12}
-          className={`mt-1 shrink-0 text-ink-3 transition-transform group-hover/line:text-ink-2 ${open ? "rotate-90" : ""}`}
-        />
+        <Disclosure open={open} className="mt-1 text-ink-3 group-hover/line:text-ink-2" />
       </button>
       {open ? (
-        <div className="px-1.5 pb-2">
+        <div className="pt-2 pl-6">
           <CoReviewCard report={report} bare />
         </div>
       ) : null}

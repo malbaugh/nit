@@ -1,16 +1,17 @@
-import { preloadHighlighter, type SupportedLanguages } from "@pierre/diffs";
+import type { FileDiffMetadata } from "@pierre/diffs";
 import { EditProvider, useWorkerPool, WorkerPoolContextProvider, type WorkerPoolOptions } from "@pierre/diffs/react";
 // Pierre's worker from source, bundled by Vite, so nit's patch to Pierre reaches it too.
 import DiffWorker from "@pierre/diffs/worker/worker.js?worker";
-import { type ReactNode, useEffect } from "react";
-import { HIGHLIGHT_AT_ONCE, withTokenDiff } from "../platform/lines";
+import { type ReactNode, useEffect, useState } from "react";
+import { settledWithin } from "../base/async";
+import { HIGHLIGHT_AT_ONCE, lineDiffOf, withTokenDiff } from "../platform/lines";
 import { queryClient, tokenDiffQuery } from "../platform/query";
 import { getState, useStore } from "../platform/state";
 import { ISuggestionService } from "../platform/suggestionService";
 import { useTheme } from "../platform/themeService";
 import { useService } from "../platform/useService";
 import { neighboursOf } from "../platform/viewedService";
-import { HIGHLIGHTER, langFor } from "./Code";
+import { HIGHLIGHTER, langFor, loadHighlighting } from "./Code";
 
 /**
  * Highlighting for every diff and file view. Pierre's recommended setup: Highlights on the
@@ -25,31 +26,28 @@ const POOL: WorkerPoolOptions = {
   ...(HIGHLIGHTER === "highlights" ? { mainThreadMaxCharacters: HIGHLIGHT_AT_ONCE } : {}),
 };
 
-/** The pool owns theme and token options; this keeps it on the chosen theme. */
+/** The pool owns the theme and how changed words are marked; this keeps it on what you chose. */
 function ThemeSync() {
   const pool = useWorkerPool();
   const { darkThemeName: dark, lightThemeName: light } = useTheme();
+  const lineDiffType = useStore((s) => lineDiffOf(s.prefs.inlineChanges));
   useEffect(() => {
-    void pool?.setRenderOptions({ theme: { dark, light } });
-  }, [pool, dark, light]);
+    void pool?.setRenderOptions({ theme: { dark, light }, lineDiffType });
+  }, [pool, dark, light, lineDiffType]);
   // The review's languages load up front, so a file highlights on its first paint instead of
   // showing plain text while its language loads.
   const files = useStore((s) => s.files);
   const langs = [...new Set(files.map((f) => langFor(f.name)).filter(Boolean))].sort().join(",");
   useEffect(() => {
     if (!langs) return;
-    void preloadHighlighter({
-      themes: [dark, light],
-      langs: langs.split(",") as SupportedLanguages[],
-      preferredHighlighter: HIGHLIGHTER,
-    }).catch(() => {}); // a language it can't load just stays plain, as before
+    void loadHighlighting(langs.split(","), { dark, light });
   }, [langs, dark, light]);
   return null;
 }
 
 /**
- * The big files j, k and v open next, highlighted ahead in a worker: opened before that, one is
- * plain text until its worker answers.
+ * The open file, when it is under another page, and those j, k and v open next, highlighted ahead
+ * where they are big enough for a worker: opened before that, one is plain text until it answers.
  */
 function HighlightAhead() {
   const pool = useWorkerPool();
@@ -61,9 +59,9 @@ function HighlightAhead() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new theme's colours are highlighted ahead too
   useEffect(() => {
     if (!pool) return;
-    for (const i of neighboursOf(current, getState())) {
+    for (const i of [current, ...neighboursOf(current, getState())]) {
       const file = files[i];
-      if (file.isPartial || pool.shouldHighlightOnMainThread(file)) continue;
+      if (!file || file.isPartial || pool.shouldHighlightOnMainThread(file)) continue;
       const drawn = async () => {
         const tokens = syntax ? await queryClient.ensureQueryData(tokenDiffQuery(rev, file.name)) : null;
         await pool.primeDiffHighlightCache(tokens ? withTokenDiff(file, tokens) : file);
@@ -74,6 +72,36 @@ function HighlightAhead() {
   return null;
 }
 
+/** The longest a big file's colours hold it back. */
+const COLOURS_WAIT_MS = 150;
+
+/**
+ * Whether to show the file just opened: a big one, coloured in a worker, would be plain text for a
+ * few frames first. Once it has shown it stays, whatever is highlighted anew.
+ */
+export function useIsColoured(diff: FileDiffMetadata | null): boolean {
+  const pool = useWorkerPool();
+  const name = diff?.name ?? null;
+  const [shown, setShown] = useState<string | null>(null);
+  const isAwaited =
+    shown !== name &&
+    !!pool &&
+    !!diff?.cacheKey &&
+    !diff.isPartial &&
+    !pool.shouldHighlightOnMainThread(diff) &&
+    !pool.getDiffResultCache(diff);
+  if (!isAwaited && shown !== name) setShown(name);
+  useEffect(() => {
+    if (!isAwaited || !pool || !diff) return;
+    let isStill = true;
+    void settledWithin([pool.primeDiffHighlightCache(diff)], COLOURS_WAIT_MS).then(() => isStill && setShown(name));
+    return () => {
+      isStill = false;
+    };
+  }, [isAwaited, pool, diff, name]);
+  return !isAwaited;
+}
+
 export function HighlightPool({ children }: { children: ReactNode }) {
   const { darkThemeName: dark, lightThemeName: light } = useTheme();
   return (
@@ -82,7 +110,7 @@ export function HighlightPool({ children }: { children: ReactNode }) {
       highlighterOptions={{
         theme: { dark, light },
         preferredHighlighter: HIGHLIGHTER,
-        lineDiffType: "word-alt",
+        lineDiffType: lineDiffOf(getState().prefs.inlineChanges),
         // ⌘-click and link hover need per-token elements.
         useTokenTransformer: true,
       }}

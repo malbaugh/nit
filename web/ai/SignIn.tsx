@@ -8,7 +8,7 @@ import { setState, useStore } from "../platform/state";
 import { useService } from "../platform/useService";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
-import { Copy, Sparks } from "../ui/icons";
+import { Copy } from "../ui/icons";
 import { Waiting } from "../ui/Working";
 
 /** Says Claude needs signing in; `retry` runs again once it is. */
@@ -59,21 +59,18 @@ function SignIn({ retry }: { retry: (() => void) | null }) {
   return (
     <Dialog.Root open onOpenChange={(o) => !o && close()}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.28)] transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <Dialog.Backdrop className="veil fixed inset-0 z-50" />
         <Dialog.Popup
           data-modal
           className="fixed top-[22vh] inset-x-0 mx-auto z-50 w-[min(440px,calc(100vw-32px))] rounded-window bg-overlay p-5 shadow-modal outline-none pop"
         >
-          <div className="mb-3 flex size-8 items-center justify-center rounded-control bg-accent-tint text-accent-ink">
-            <Sparks width={16} height={16} />
-          </div>
           <Dialog.Title className="text-title font-medium text-ink">Claude needs signing in</Dialog.Title>
           <Dialog.Description className="mt-1.5 text-body text-ink-2">
             nit runs Claude with Claude Code's login, and it has expired. Sign in to Claude Code
             {retry ? " and nit picks up where you left off." : "."}
           </Dialog.Description>
 
-          <ol className="mt-4 space-y-2 rounded-card bg-inset p-3 text-body text-ink-2 inset-ring inset-ring-line">
+          <ol className="mt-3 space-y-1 border-y border-line py-2 text-body text-ink-2">
             <li className="flex items-center gap-2">
               <span className="w-4 shrink-0 text-ink-3 tabular-nums">1</span>
               In a terminal, run

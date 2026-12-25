@@ -1,10 +1,14 @@
-import { lazy, Suspense, useState } from "react";
+import { lazyRouteComponent } from "@tanstack/react-router";
+import { Suspense, useState } from "react";
 import { setState, useStore } from "../platform/state";
 import { IconButton } from "../ui/IconButton";
 import { Settings as SettingsIcon } from "../ui/icons";
 
 /** Settings' code, fetched the first time it opens: a review that never opens it never loads it. */
-const Dialog = lazy(() => import("./Settings").then((m) => ({ default: m.SettingsDialog })));
+const Dialog = lazyRouteComponent(() => import("./Settings"), "SettingsDialog");
+
+/** That code now, for a review whose address opens at Settings: it is then drawn at once, with no step between. */
+export const loadSettings = () => Dialog.preload?.();
 
 /** The gear in the sidebar footer; ⌘, works from anywhere. */
 export function SettingsButton() {

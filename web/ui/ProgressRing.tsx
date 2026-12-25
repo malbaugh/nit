@@ -15,7 +15,7 @@ export function ProgressRing({ value, size = 14 }: { value: number; size?: numbe
         strokeLinecap="round"
         strokeDasharray={c}
         strokeDashoffset={c * (1 - Math.min(1, value))}
-        className="transition-[stroke-dashoffset] duration-240"
+        className="transition-[stroke-dashoffset] duration-240 ease-in-out"
       />
     </svg>
   );

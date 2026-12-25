@@ -10,8 +10,7 @@ import { MENU_ITEM, POPUP } from "../ui/Menu";
 import { Tooltip } from "../ui/Tooltip";
 import { ProChip, useProGate } from "./ProChip";
 
-const CARET =
-  "flex h-7 w-6 items-center justify-center rounded-r-control bg-surface text-ink-2 shadow-raised transition";
+const CARET = "flex size-6 items-center justify-center rounded-r-control bg-surface text-ink-2 shadow-raised";
 
 /**
  * Claude reads the whole diff and proposes comments; nothing posts until you accept it. The
@@ -39,6 +38,7 @@ export function CoReviewButton() {
       <Tooltip label={why ?? "AI reviews the diff and proposes comments for you to accept"} side="top">
         <Button
           tone="secondary"
+          size="sm"
           disabled={busy}
           explained
           loading={starting}

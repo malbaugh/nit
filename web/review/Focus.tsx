@@ -6,6 +6,7 @@ import { useStore } from "../platform/state";
 import { useService } from "../platform/useService";
 import { fileOrderOf, isFileSetAside, listedOf } from "../platform/viewedService";
 import { Kbd } from "../ui/Kbd";
+import { count } from "../ui/size";
 import { Tooltip } from "../ui/Tooltip";
 
 /**
@@ -48,7 +49,7 @@ export function FocusRail() {
   return (
     <nav
       aria-label="Files"
-      className="flex w-10 shrink-0 flex-col gap-[3px] overflow-y-auto bg-canvas px-1 py-3 shadow-hairline-r"
+      className="flex w-10 shrink-0 flex-col gap-[3px] overflow-y-auto overscroll-y-none bg-canvas px-1 py-3 shadow-hairline-r"
     >
       {bars.map((b) => {
         const open = b.index === current;
@@ -70,7 +71,7 @@ export function FocusRail() {
               style={{ flexGrow: Math.max(1, b.add + b.del), flexBasis: 0, minHeight: MIN_BAR_PX }}
             >
               <span
-                className={`rounded-full transition-[width,opacity] group-hover/bar:opacity-80 ${tone} ${open ? "w-2" : "w-1 group-hover/bar:w-1.5"}`}
+                className={`w-2 group-hover/bar:opacity-80 ${tone} ${open ? "" : "scale-x-50 group-hover/bar:scale-x-75"}`}
               />
             </button>
           </Tooltip>
@@ -106,7 +107,7 @@ export function FocusBar() {
   return (
     <footer className="flex h-8 shrink-0 items-center gap-4 px-4 text-caption text-ink-3 shadow-hairline-t">
       <span className="tabular-nums">
-        File <span className="text-ink-2">{position === "0" ? "–" : position}</span> of {shown}
+        File <span className="text-ink-2">{position === "0" ? "–" : position}</span> of {count(shown)}
       </span>
       <span className="flex min-w-0 items-center gap-3 overflow-hidden @max-2xl/pane:hidden">
         {HINTS.map(([k, what]) => (
@@ -118,11 +119,11 @@ export function FocusBar() {
       </span>
       <span className="ml-auto flex shrink-0 items-center gap-2 tabular-nums">
         <span>
-          <span className="text-ink-2">{done}</span> of {files.length} viewed
+          <span className="text-ink-2">{count(done)}</span> of {count(files.length)} viewed
         </span>
-        <span aria-hidden="true" className="h-1 w-16 overflow-hidden rounded-full bg-line">
+        <span aria-hidden="true" className="h-1 w-16 overflow-hidden bg-line">
           <span
-            className="block h-full origin-left rounded-full bg-ink-2"
+            className="block h-full origin-left bg-ink-2"
             style={{ transform: `scaleX(${files.length ? done / files.length : 0})` }}
           />
         </span>
@@ -130,7 +131,7 @@ export function FocusBar() {
       <button
         type="button"
         onClick={() => layout.setFocusMode(false)}
-        className="flex h-6 shrink-0 items-center gap-1.5 rounded-control px-1.5 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+        className="flex h-6 shrink-0 items-center gap-1.5 rounded-control px-1.5 text-ink-2 hover:bg-hover hover:text-ink"
       >
         Leave focus
         <Kbd k="z" quiet />

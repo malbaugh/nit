@@ -1,27 +1,65 @@
-import { getState, setState } from "../platform/state";
+import { getState, type State, setState } from "../platform/state";
 
-type Side = "review" | "pr";
-const OPEN = { review: "reviewOpen", pr: "prOpen" } as const;
+/** What the right pane shows, one at a time. */
+export type Pane = "outline" | "comments" | "ai";
+/** What the middle of the window shows. */
+export type Page = "overview" | "files" | "commits";
 
-/** Opens the review sheet or the pull request panel, in place of the other one. */
-export function openSheet(side: Side) {
-  setState({ [OPEN[side]]: true, [OPEN[side === "review" ? "pr" : "review"]]: false });
+type Panes = Pick<State, "reviewOpen" | "agentOpen">;
+export const paneOf = (s: Panes): Pane => (s.reviewOpen ? "comments" : s.agentOpen ? "ai" : "outline");
+export const pageOf = (s: Pick<State, "prOpen" | "commitsOpen">): Page =>
+  s.prOpen ? "overview" : s.commitsOpen ? "commits" : "files";
+
+/** Whether the right pane is on screen. The outline is a file's, so it is there only beside one. */
+export const isRightPaneShown = (s: State) =>
+  !s.focusMode &&
+  (s.reviewOpen ||
+    s.agentOpen ||
+    ((s.narrow ? s.overlay === "outline" : s.outlineOpen) &&
+      pageOf(s) === "files" &&
+      (s.files.length > 0 || s.browse !== null)));
+
+/** Shows one of the right pane's tabs, and the pane with it. */
+export function showPane(pane: Pane) {
+  setState((s) => ({
+    reviewOpen: pane === "comments",
+    agentOpen: pane === "ai",
+    focusMode: false,
+    overlay: s.narrow && pane === "outline" ? "outline" : null,
+    ...(pane === "outline" && !s.narrow ? { outlineOpen: true } : {}),
+  }));
 }
 
-/** Opens it, or closes it when it is open. */
-export function toggleSheet(side: Side) {
-  if (getState()[OPEN[side]]) setState({ [OPEN[side]]: false });
-  else openSheet(side);
+/** Shows the right pane, or puts it away with whatever it shows. */
+export function toggleRightPane() {
+  if (!isRightPaneShown(getState())) return showPane(pageOf(getState()) === "files" ? "outline" : "comments");
+  setState((s) => ({
+    reviewOpen: false,
+    agentOpen: false,
+    overlay: null,
+    ...(s.narrow ? {} : { outlineOpen: false }),
+  }));
+}
+
+/** Goes to a page of the review. */
+export const showPage = (page: Page) =>
+  setState({ prOpen: page === "overview", commitsOpen: page === "commits", focusMode: false, overlay: null });
+
+/** Your comments in the right pane, or the pull request's page. */
+export const openSheet = (side: "review" | "pr") => (side === "review" ? showPane("comments") : showPage("overview"));
+
+const canSubmit = () => getState().github?.status === "ready";
+
+/** ⌘⇧↵: the box that submits your review; without a pull request to submit to, your comments. */
+export function toggleReview() {
+  const s = getState();
+  if (canSubmit()) setState({ submitOpen: !s.submitOpen });
+  else if (s.reviewOpen) toggleRightPane();
+  else showPane("comments");
 }
 
 /**
- * Opens the pull request panel at your review, its verdict in view and focused: for a verdict
- * picked elsewhere (the palette's Approve…). A pull request nit can't read has no review to
- * show; its panel says why.
+ * Opens the box that submits your review, for a verdict picked elsewhere (the palette's Approve…).
+ * A pull request nit can't read has no review to submit; its page says why.
  */
-export function openAtYourReview() {
-  if (getState().github?.status === "ready") {
-    setState({ prAtReview: true });
-  }
-  openSheet("pr");
-}
+export const openAtYourReview = () => (canSubmit() ? setState({ submitOpen: true }) : showPage("overview"));

@@ -57,7 +57,7 @@ export function FileCoReview({ said }: { said: FileCoReviewSaid }) {
   const open = useOpen();
   const { waiting, dismissed, read, cleared, built, followed, unchecked, untested, unread } = said;
   return (
-    <section aria-label="Co-review of this file" className="min-h-0 flex-1 overflow-y-auto px-1 pb-3">
+    <section aria-label="Co-review of this file" className="min-h-0 flex-1 scrolls px-1 pb-3">
       {waiting.length ? (
         <Group title="To answer">
           {waiting.map((d) => (

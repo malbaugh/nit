@@ -1,5 +1,4 @@
 import { Popover } from "@base-ui/react/popover";
-import { Select as BaseSelect } from "@base-ui/react/select";
 import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
 import { createContext, type ReactNode, use, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -7,26 +6,26 @@ import { disposableTimeout } from "../base/async";
 import { api } from "../platform/api";
 import { IClipboardService } from "../platform/clipboardService";
 import { isUnreachable, reasonOf } from "../platform/errors";
-import { type Refusal, usePreferenceRefusal } from "../platform/preferencesService";
+import { INotificationService } from "../platform/notificationService";
 import { IReviewService } from "../platform/reviewService";
 import { useStore } from "../platform/state";
 import { useService, useServices } from "../platform/useService";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
-import { Check, InfoCircle, NavArrowDown, Refresh, Undo, WarningTriangle } from "../ui/icons";
+import { InfoCircle, Refresh, Undo, WarningTriangle } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
-import { MENU_ITEM, POPUP } from "../ui/Menu";
+import { POPUP } from "../ui/Menu";
+import { type Option, Select } from "../ui/Select";
 import { Skeleton } from "../ui/Spinner";
 import { Switch } from "../ui/Switch";
 import { refreshConfig, resetKey, useEntry } from "./SettingsConfig";
-import type { Def, Option, Value } from "./SettingsDefs";
+import type { Def, Value } from "./SettingsDefs";
 
 /**
  * What Settings is built from: the page, section, card and row it is laid out in, and the controls
- * a row holds. A page's title and a section's heading start at the left edge of the cards under
- * them, and what sits at their right ends at the cards' right edge. The column is
- * 640px wide, with 13px/500 names and a 12px line under each saying what the setting does;
- * controls and radii are the page's own scale.
+ * a row holds. A page is one column under its title, and its rows sit in cards, a hairline between
+ * them. Names are 13px/500, with a 12px line under each saying what the setting does; controls and
+ * radii are the page's own scale.
  */
 
 /** What's typed in the search, lower-cased; and where a row sits, which a search matches too. */
@@ -34,7 +33,7 @@ export const Find = createContext("");
 const Where = createContext("");
 
 const FIELD =
-  "h-7 min-w-0 rounded-control bg-field px-2.5 text-body text-ink inset-ring inset-ring-line outline-none transition placeholder:text-ink-3 focus:bg-transparent focus:shadow-focus-field";
+  "h-7 min-w-0 rounded-control bg-field px-2.5 text-body text-ink inset-ring inset-ring-line outline-none placeholder:text-ink-3 focus:bg-transparent focus:shadow-focus-field";
 
 // ---------- layout
 
@@ -54,22 +53,18 @@ export function Page({
   action?: ReactNode;
   children: ReactNode;
 }) {
-  const find = use(Find);
   return (
-    <div data-page className="flex flex-col gap-10 [&:not(:has([data-row]))]:hidden">
-      {find ? (
-        <h2 className="-mb-7 text-caption font-medium text-ink-3">{title}</h2>
-      ) : (
-        // The action drops under the words where the window leaves them less than a line's room.
-        <header className="-mb-2 flex min-w-0 flex-wrap items-end gap-x-3 gap-y-2">
-          {mark ? <span className="shrink-0 self-center">{mark}</span> : null}
-          <div className="min-w-[min(100%,18rem)] flex-1">
-            <h1 className="truncate text-display font-semibold text-ink">{title}</h1>
-            {about ? <p className="text-body text-pretty text-ink-2">{about}</p> : null}
+    <div data-page className="mx-auto max-w-216 px-6 pt-10 pb-4 [&:not(:has([data-row]))]:hidden">
+      <header className="flex items-center gap-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2.5">
+            {mark}
+            <h2 className="text-display font-semibold text-ink">{title}</h2>
           </div>
-          {action}
-        </header>
-      )}
+          {about ? <p className="mt-1 text-body text-pretty text-ink-3">{about}</p> : null}
+        </div>
+        {action}
+      </header>
       <Where value={title}>{children}</Where>
     </div>
   );
@@ -92,12 +87,12 @@ export function Section({
 }) {
   const where = use(Where);
   return (
-    <section className="flex flex-col gap-2 [&:not(:has([data-row]))]:hidden">
+    <section className="mt-6 [&:not(:has([data-row]))]:hidden">
       {title || about ? (
-        <header className="flex min-h-7 items-end gap-3 pb-1">
-          <div className="min-w-0 flex-1">
-            {title ? <h3 className="truncate text-body font-semibold text-ink">{title}</h3> : null}
-            {about ? <p className="truncate text-caption text-ink-2">{about}</p> : null}
+        <header className="flex min-h-9 items-center gap-3 pb-1">
+          <div className="flex min-w-0 flex-1 items-baseline gap-2">
+            {title ? <h3 className="shrink-0 text-body font-medium text-ink">{title}</h3> : null}
+            {about ? <p className="truncate text-caption text-ink-3">{about}</p> : null}
           </div>
           {action}
         </header>
@@ -107,10 +102,10 @@ export function Section({
   );
 }
 
-/** Rows on one surface, a hairline between them. */
+/** Rows that belong together, on a surface of their own with a hairline between them. */
 export function Card({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded-card bg-surface shadow-raised [&:not(:has([data-row]))]:hidden [&>[data-row]+[data-row]]:before:block">
+    <div className="divide-y divide-line-soft rounded-card bg-surface px-4 inset-ring inset-ring-line-soft [&:not(:has([data-row]))]:hidden">
       {children}
     </div>
   );
@@ -192,8 +187,8 @@ export function Row({
   /** What config.toml has wrong for this setting: a red mark by the name, the words in its popover. */
   error?: string;
   /**
-   * A change nit didn't save: said in red where the line under the name is, with Try again,
-   * until a save goes through.
+   * What stays wrong until it is dealt with (a command you typed that nit won't take, an update that
+   * failed): in red where the line under the name is, with Try again. A click that failed is a toast.
    */
   failed?: { said: string; retry: () => void };
   find?: string;
@@ -212,7 +207,7 @@ export function Row({
   return (
     <div
       data-row
-      className={`group/row relative flex min-h-12 items-center gap-4 px-4 py-2.5 before:absolute before:inset-x-4 before:top-0 before:hidden before:h-px before:bg-line ${
+      className={`group/row flex min-h-12 items-center gap-4 py-2.5 ${
         // In a phone's width a field goes under its name, at the row's full width.
         wide ? "@max-[520px]/settings:flex-col @max-[520px]/settings:items-stretch @max-[520px]/settings:gap-2" : ""
       }`}
@@ -332,7 +327,7 @@ export function Patterns({ label, configKey }: { label: string; configKey: strin
     >
       <Popover.Trigger
         aria-label={`Your patterns for ${label.toLowerCase()}: ${saved.length}`}
-        className={`mr-1 flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-chip px-1.5 font-mono text-caption tabular-nums transition-colors data-popup-open:bg-selected data-popup-open:text-ink hover:bg-hover hover:text-ink ${
+        className={`mr-1 flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-chip px-1.5 font-mono text-caption tabular-nums data-popup-open:bg-selected data-popup-open:text-ink hover:bg-hover hover:text-ink ${
           saved.length ? "text-ink-2" : "text-ink-3"
         }`}
       >
@@ -370,20 +365,6 @@ export function Patterns({ label, configKey }: { label: string; configKey: strin
   );
 }
 
-/** How a value reads in words: an option's label, On or Off, a size with its unit. */
-function sayValue(def: Def, v: Value): string {
-  const c = def.control;
-  if (c.type === "segmented" || c.type === "select")
-    return c.options.find((o) => o.value === v)?.label ?? def.say?.(v) ?? String(v);
-  if (c.type === "switch") return v ? "On" : "Off";
-  if (c.type === "stepper") return `${v} ${c.unit}`;
-  return def.say?.(v) ?? (String(v) || "Empty");
-}
-
-/** A refused save, in a line: "High wasn't saved: config.toml is read-only." */
-const notSaved = (def: Def, { reason, sent }: Refusal) =>
-  `${sayValue(def, sent as Value)} wasn't saved: ${reason.replace(/\.?$/, ".")}`;
-
 /** A setting drawn from its definition. */
 export function Setting({ def, example, before }: { def: Def; example?: ReactNode; before?: ReactNode }) {
   const services = useServices();
@@ -391,25 +372,18 @@ export function Setting({ def, example, before }: { def: Def; example?: ReactNod
   // Changed and reset follow the file when the server lists it: changed is what the file says
   // (or the value just set here, before the file is read again), and reset takes the key out.
   const entry = useEntry(def.configKey);
-  const refused = usePreferenceRefusal(def.pref);
-  const [resetRefused, setResetRefused] = useState<string | null>(null);
+  const notifications = useService(INotificationService);
   const reset = async () => {
     if (!entry || !def.configKey) return def.set(def.default, services);
     try {
       await resetKey(def.configKey);
-      setResetRefused(null);
       // The default applies here through the definition, whatever kind it is: the server's push
       // carries preferences and the theme only, and a default it is sent isn't written to the file.
       def.set(def.default, services);
     } catch (e) {
-      setResetRefused(e instanceof Error ? e.message : "nit didn't answer.");
+      notifications.error(`Couldn't reset ${def.label}`, { why: reasonOf(e), again: () => void reset() });
     }
   };
-  const failed = refused
-    ? { said: notSaved(def, refused), retry: () => def.set(refused.sent as Value, services) }
-    : resetRefused
-      ? { said: `Not reset: ${resetRefused.replace(/\.?$/, ".")}`, retry: () => void reset() }
-      : undefined;
   return (
     <Row
       label={def.label}
@@ -419,7 +393,6 @@ export function Setting({ def, example, before }: { def: Def; example?: ReactNod
       keys={def.keys}
       configKey={def.configKey}
       error={entry?.error}
-      failed={failed}
       find={def.find}
       changed={value !== def.default || !!entry?.changed}
       onReset={() => void reset()}
@@ -455,7 +428,7 @@ function Control({ def, value }: { def: Def; value: Value }) {
  * edges as their names and controls. Not drawn while searching.
  */
 export function Example({ children }: { children: ReactNode }) {
-  return use(Find) ? null : <div className="px-4 pt-1 pb-4">{children}</div>;
+  return use(Find) ? null : <div className="py-4">{children}</div>;
 }
 
 /** Rows whose answer isn't in yet, drawn at the size they will have. */
@@ -474,68 +447,6 @@ export function Pending({ labels }: { labels: string[] }) {
 }
 
 // ---------- controls
-
-/** A dropdown, drawn as a field like every other control in a row. `bare` leaves the field to a group it sits in. */
-export function Select<T extends string>({
-  value,
-  options,
-  onChange,
-  label,
-  width = "",
-  prefix,
-  bare = false,
-}: {
-  value: T;
-  options: readonly Option[];
-  onChange: (v: T) => void;
-  label: string;
-  width?: string;
-  /** A word before the value, where no row names the dropdown. */
-  prefix?: string;
-  bare?: boolean;
-}) {
-  const shown = options.find((o) => o.value === value)?.label ?? value;
-  return (
-    <BaseSelect.Root items={options} value={value} onValueChange={(v) => v && onChange(v as T)}>
-      <BaseSelect.Trigger
-        aria-label={label}
-        className={`flex h-7 ${width} min-w-0 items-center gap-1.5 rounded-control pr-2 pl-2.5 text-left text-body text-ink transition-colors data-popup-open:bg-selected hover:bg-hover ${
-          bare ? "" : "bg-field inset-ring inset-ring-line"
-        }`}
-      >
-        {prefix ? <span className="shrink-0 text-ink-3">{prefix}</span> : null}
-        <BaseSelect.Value className="min-w-0 flex-1 truncate">{() => shown}</BaseSelect.Value>
-        <BaseSelect.Icon className="shrink-0 text-ink-3">
-          <NavArrowDown width={14} height={14} />
-        </BaseSelect.Icon>
-      </BaseSelect.Trigger>
-      <BaseSelect.Portal>
-        <BaseSelect.Positioner
-          align="end"
-          sideOffset={4}
-          collisionPadding={8}
-          className="z-[60] outline-none"
-          alignItemWithTrigger={false}
-        >
-          <BaseSelect.Popup
-            className={`[view-transition-name:nit-select] max-h-[min(340px,var(--available-height))] min-w-[max(140px,var(--anchor-width))] overflow-y-auto p-1 ${POPUP}`}
-          >
-            <BaseSelect.List>
-              {options.map((o) => (
-                <BaseSelect.Item key={o.value} value={o.value} className={`${MENU_ITEM} data-selected:text-ink`}>
-                  <BaseSelect.ItemText className="min-w-0 flex-1 truncate">{o.label}</BaseSelect.ItemText>
-                  <BaseSelect.ItemIndicator className="shrink-0 text-ink-2">
-                    <Check width={14} height={14} weight="bold" />
-                  </BaseSelect.ItemIndicator>
-                </BaseSelect.Item>
-              ))}
-            </BaseSelect.List>
-          </BaseSelect.Popup>
-        </BaseSelect.Positioner>
-      </BaseSelect.Portal>
-    </BaseSelect.Root>
-  );
-}
 
 /** One of two or three choices, side by side: one click, and every choice in view. */
 export function Segmented<T extends string>({
@@ -562,7 +473,7 @@ export function Segmented<T extends string>({
         <Toggle
           key={o.value}
           value={o.value}
-          className="h-6 rounded-chip px-2.5 text-caption font-medium whitespace-nowrap text-ink-3 transition hover:text-ink data-pressed:bg-overlay data-pressed:text-ink data-pressed:shadow-raised"
+          className="h-6 rounded-chip px-2.5 text-caption font-medium whitespace-nowrap text-ink-3 hover:text-ink data-pressed:bg-overlay data-pressed:text-ink data-pressed:shadow-raised"
         >
           {o.label}
         </Toggle>
@@ -580,7 +491,7 @@ function Stepper(o: {
   step: number;
   unit: string;
 }) {
-  const btn = `flex size-6 items-center justify-center rounded-chip text-reading text-ink-2 transition-transform active:scale-97 hover:bg-hover hover:text-ink`;
+  const btn = `flex size-6 items-center justify-center rounded-chip text-reading text-ink-2 active:scale-97 hover:bg-hover hover:text-ink`;
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset draws its own border and legend
     <div
@@ -825,7 +736,7 @@ export function CheckAgain({ onCheck }: { onCheck: () => unknown }) {
         <Refresh
           width={14}
           height={14}
-          className="transition-transform duration-240 motion-reduce:transition-none"
+          className="transition-transform duration-240 ease-out motion-reduce:transition-none"
           style={{ transform: `rotate(${turns * 360}deg)` }}
         />
       </IconButton>

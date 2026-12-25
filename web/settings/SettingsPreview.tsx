@@ -1,6 +1,6 @@
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
-import { withTokenDiff } from "../platform/lines";
+import { lineDiffOf, withTokenDiff } from "../platform/lines";
 import { useStore } from "../platform/state";
 import { useTheme } from "../platform/themeService";
 import type { TokenDiff } from "../platform/types";
@@ -87,14 +87,13 @@ function useDiffOptions(): Options {
   const prefs = useStore((s) => s.prefs);
   const style = useStore((s) => s.style);
   const { darkThemeName: dark, lightThemeName: light, resolvedColorScheme: scheme } = useTheme();
-  const inline = prefs.inlineChanges;
   return {
     theme: { dark, light },
     themeType: scheme,
     diffStyle: style,
     preferredHighlighter: HIGHLIGHTER,
     diffIndicators: prefs.indicators,
-    lineDiffType: inline === "word" || inline === "syntax" ? "word-alt" : inline,
+    lineDiffType: lineDiffOf(prefs.inlineChanges),
     overflow: prefs.wrap ? "wrap" : "scroll",
     disableFileHeader: true,
     unsafeCSS: DIFF_CSS,

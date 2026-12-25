@@ -117,7 +117,7 @@ export class JobService implements IJobService {
     try {
       const { job } = await this._api.coreview(lens, scope);
       // Its progress is in the AI panel: shown in place of whatever panel the click came from.
-      this._started(job, { ...NO_PANEL, agentOpen: true });
+      this._started(job, { ...NO_PANEL, reviewOpen: false, agentOpen: true });
     } catch (error) {
       this._sayNotStarted(error, "Couldn't start the co-review.");
     }
@@ -226,7 +226,7 @@ export class JobService implements IJobService {
   openCoReview() {
     const s = this._state.get();
     const waiting = orderFindings(s);
-    if (!waiting.length) return this._openPanel({ agentOpen: true });
+    if (!waiting.length) return this._openPanel({ agentOpen: true, reviewOpen: false });
     // From anywhere else it starts at the first; on the last it comes round again.
     const at = waiting.findIndex((d) => d.id === s.focused);
     this._drafts.focusDraft(waiting[(at + 1) % waiting.length].id);
@@ -237,7 +237,9 @@ export class JobService implements IJobService {
     const kept = this._state.get().drafts.filter((d) => !d.proposal).length;
     this._notifications.notify(
       "All findings answered",
-      kept ? { label: `Review ${kept}`, run: () => this._openPanel({ reviewOpen: true, prOpen: false }) } : undefined,
+      kept
+        ? { label: `Review ${kept}`, run: () => this._openPanel({ reviewOpen: true, agentOpen: false }) }
+        : undefined,
     );
   }
 
@@ -334,7 +336,7 @@ export class JobService implements IJobService {
     if (!job.found)
       return this._notifications.notify(`AI found nothing to raise${read}`, {
         label: "What it checked",
-        run: () => this._openPanel({ agentOpen: true }),
+        run: () => this._openPanel({ agentOpen: true, reviewOpen: false }),
       });
     this._notifications.notify(`AI proposed ${job.found} ${job.found === 1 ? "comment" : "comments"}${read}`, {
       label: "Review",

@@ -6,8 +6,12 @@
              12px and under, or on mono.
    Height    chip 20 (h-5) · small control 24 (h-6) · control and row 28 (h-7) · sub-bar and big
              row 36 (h-9) · bar 48 (h-12). Gutter 12 in panes, 16 in sheets; rows inset 8.
-   Radius    chip 4 · control 6 · card 8 · window 12. Inner radius = outer − padding.
-   Elevation raised (buttons, cards) · pop (menus, popovers, tooltips, toasts) · modal (palette,
+   Look      A review is an application: panes edge to edge, parted by hairlines. The Launchpad and
+             Settings are roomy (data-look): panels set into the window, rows inset in them.
+   Radius    chip 3 · control 4 · card 6 · window 8; roomy: 4 · 6 · 8 · 10. Inner radius = outer −
+             padding. In a review rows, tabs, bars and what is said under a line have none: they run
+             to the edges.
+   Elevation raised (an edge, and in the roomy look a short shadow: buttons, cards) · pop (menus, popovers, tooltips, toasts) · modal (palette,
              dialogs, sheets). Pop and modal sit on --overlay.
    State     hover · selected · pressed: washes of --tone, so they show on any surface in any
              theme. Lines, fields and insets are washes too. Focus: the page's outline, or
@@ -15,8 +19,12 @@
    Icons     Phosphor, by nit's own names (ui/icons.ts). 12 in chips and captions · 14 beside text
              (the default) · 16 alone in a button. Regular weight; a check mark is bold. Even sizes
              only: an odd icon centred in an even box sits on half a pixel.
-   Motion    100ms for colour and press (Tailwind's default here) · 150ms for popups, which
-             scale from 0.97 · 240ms for sheets and toasts. One curve, --ease-out.
+   Motion    What the pointer does is instant: highlights, tooltips, cards. What a click does may move:
+             the press 100ms (base.css). What arrives and leaves:
+             --ease-out, quicker leaving (`pop` 150 and 100ms, `sheet` 220 and 160ms, toasts 180ms),
+             and the `veil` behind it keeps its time. What turns or slides in place: 150ms,
+             ease-in-out. What a key did is instant (motion.css). Moves are transforms and opacity
+             alone, so the browser draws them without the page's help.
    Crisp     Whole-pixel sizes and line heights. Nothing that holds text keeps a transform,
              a filter or partial opacity at rest. */
 
@@ -25,6 +33,7 @@
    (themeService.ts deriveChromeVars); data-scheme switches the rest. */
 :root {
   color-scheme: dark;
+  --veil: oklch(0 0 0 / 0.28);
   --page: oklch(0.209 0.004 264.477);
   --canvas: oklch(0.231 0.004 264.487);
   --surface: oklch(0.26 0.006 271.191);
@@ -59,15 +68,20 @@
   --a-line-strong: 17%;
   --a-line-soft: 6%;
   --a-field: 5%;
+  --a-drop: 22%;
   --a-inset: 4%;
   /* How much of a colour its text-on-tint keeps; the rest is the text colour. */
   --a-label: 70%;
-  --shadow-raised: 0 0 0 1px var(--line), 0 1px 2px oklch(0 0 0 / 0.3);
+  --round-chip: 3px;
+  --round-control: 4px;
+  --round-card: 6px;
+  --round-window: 8px;
+  --shadow-raised: 0 0 0 1px var(--line);
   --shadow-pop: 0 0 0 1px var(--line-strong), 0 4px 14px oklch(0 0 0 / 0.36);
   --shadow-modal: 0 0 0 1px var(--line-strong), 0 18px 50px oklch(0 0 0 / 0.55);
   --shadow-inset-field: inset 0 1px 2px oklch(0 0 0 / 0.4);
-  /* A key: its edge, a heavier bottom edge, and a short drop, so it reads as a key you press. */
-  --shadow-key: inset 0 0 0 1px var(--line), inset 0 -1px 0 var(--line-strong), 0 1px 0 oklch(0 0 0 / 0.3);
+  /* A key: its edge. */
+  --shadow-key: inset 0 0 0 1px var(--line-strong);
 
   /* The same in every theme: each is worked out from the tokens above, on this element, so a
      theme that sets --ink or an accent on the root gets its own. */
@@ -80,6 +94,8 @@
   --field: color-mix(in oklch, var(--tone) var(--a-field), transparent);
   --inset: color-mix(in oklch, var(--tone) var(--a-inset), transparent);
   --accent-tint: color-mix(in oklch, var(--accent) 16%, transparent);
+  /* The open file's row in a list of files: nothing hovered looks like it. */
+  --open-row: color-mix(in oklch, var(--accent) 26%, transparent);
   --accent-solid-hover: color-mix(in oklch, var(--accent-solid) 88%, var(--tone));
   /* The quieter text on a filled accent (a key hint in the primary button). */
   --on-accent-2: color-mix(in oklch, var(--on-accent) 72%, var(--accent-solid));
@@ -124,14 +140,24 @@
   --a-line-strong: 16%;
   --a-line-soft: 5%;
   --a-field: 4%;
+  --a-drop: 6%;
   --a-inset: 3%;
   --a-label: 50%;
-  --shadow-raised: 0 0 0 1px var(--line), 0 1px 2px oklch(0.2 0.02 264 / 0.06);
+  --shadow-raised: 0 0 0 1px var(--line);
   --shadow-pop: 0 0 0 1px var(--line), 0 2px 4px oklch(0.2 0.02 264 / 0.05), 0 8px 20px oklch(0.2 0.02 264 / 0.1);
   --shadow-modal: 0 0 0 1px var(--line), 0 8px 16px oklch(0.2 0.02 264 / 0.06), 0 24px 60px oklch(0.2 0.02 264 / 0.18);
   --shadow-inset-field: inset 0 1px 2px oklch(0 0 0 / 0.06);
-  --shadow-key:
-    inset 0 0 0 1px var(--line-strong), inset 0 -1px 0 var(--line-strong), 0 1px 0 oklch(0.2 0.02 264 / 0.06);
+}
+
+/* The roomy look, and what opens over a page that has it: a popup is a sibling of the page or of its root. */
+[data-look="roomy"],
+[data-look="roomy"] ~ *,
+:has(> [data-look="roomy"]) ~ * {
+  --round-chip: 4px;
+  --round-control: 6px;
+  --round-card: 8px;
+  --round-window: 10px;
+  --shadow-raised: 0 0 0 1px var(--line), 0 1px 3px oklch(0 0 0 / var(--a-drop));
 }
 
 @theme inline {
@@ -172,6 +198,7 @@
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
   --color-accent-tint: var(--accent-tint);
+  --color-open-row: var(--open-row);
   --color-accent-solid: var(--accent-solid);
   --color-accent-solid-hover: var(--accent-solid-hover);
   --color-on-accent: var(--on-accent);
@@ -188,10 +215,10 @@
   --color-tooltip: var(--tooltip-bg);
   --color-tooltip-fg: var(--tooltip-fg);
 
-  --radius-chip: 4px;
-  --radius-control: 6px;
-  --radius-card: 8px;
-  --radius-window: 12px;
+  --radius-chip: var(--round-chip);
+  --radius-control: var(--round-control);
+  --radius-card: var(--round-card);
+  --radius-window: var(--round-window);
 
   --shadow-raised: var(--shadow-raised);
   --shadow-pop: var(--shadow-pop);
@@ -210,20 +237,17 @@
   /* The bar down the left of the line or block you are on. */
   --inset-shadow-marker: inset 2px 0 0 var(--accent);
   /* Focus on what you type in: a field (the ring inside its edge) and a card (outside it). */
-  --shadow-focus-field: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-tint);
-  --shadow-focus-card: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-tint), 0 1px 2px oklch(0 0 0 / 0.2);
-  /* A card that is the AI's: raised, with the accent in its edge. */
-  --shadow-raised-accent: 0 0 0 1px color-mix(in oklch, var(--accent) 45%, transparent), 0 1px 2px oklch(0 0 0 / 0.12);
-  /* On a filled accent: a lit top edge and a short drop. */
-  --shadow-solid: inset 0 1px 0 oklch(1 0 0 / 0.14), 0 1px 2px oklch(0 0 0 / 0.2);
+  --shadow-focus-field: inset 0 0 0 1px var(--accent);
+  --shadow-focus-card: 0 0 0 1px var(--accent);
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --default-transition-duration: 100ms;
-  --default-transition-timing-function: var(--ease-out);
+  --ease-in-out: cubic-bezier(0.645, 0.045, 0.355, 1);
+  /* Quicker than Tailwind's second a turn: the same wait feels shorter. */
+  --animate-spin: spin 700ms linear infinite;
 }
 
 /* A floating surface as it arrives and leaves (Base UI sets the data attributes): one recipe for
-   every menu, popover, select and tooltip. */
+   every menu, popover and select. A tooltip is only pointed at, so it is just there. */
 @utility pop {
   transform-origin: var(--transform-origin);
   transition:
@@ -242,14 +266,61 @@
   }
 }
 
+/* A panel in from the right edge, and back out of it. On its way out it takes no clicks: what is
+   under it is yours again as soon as you close it. */
+@utility sheet {
+  transition: translate 220ms var(--ease-out);
+  &[data-starting-style],
+  &[data-ending-style] {
+    translate: 100%;
+  }
+  &[data-ending-style] {
+    transition-duration: 160ms;
+    pointer-events: none;
+  }
+}
+/* What dims the page behind a dialog. It keeps the dialog's time: `pop`'s, or a `sheet`'s once told
+   (`[--veil-in:220ms] [--veil-out:160ms]`). */
+@utility veil {
+  background: var(--veil);
+  transition: opacity var(--veil-in, 150ms) var(--ease-out);
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+  &[data-ending-style] {
+    transition-duration: var(--veil-out, 100ms);
+    pointer-events: none;
+  }
+}
+
+/* A pane that scrolls: where scrollbars take room (always shown, or with a mouse), it keeps their
+   place when there is nothing to scroll, so a list that grows, folds or is filtered never moves
+   sideways. Not for a menu, which fits what is in it. It stops at its ends: macOS would pull the whole
+   list off its pinned header and show the page behind. */
+@utility scrolls {
+  overflow-y: auto;
+  overscroll-behavior: none;
+  scrollbar-gutter: stable;
+}
+
 /* A state wash laid over a surface that has its own colour (a raised button, a pinned row that
    code scrolls under): the surface stays opaque and the wash sits on it. */
 @utility wash-hover {
-  background-image: linear-gradient(var(--hover), var(--hover));
+  --wash: var(--hover);
 }
 @utility wash-selected {
-  background-image: linear-gradient(var(--selected), var(--selected));
+  --wash: var(--selected);
 }
 @utility wash-pressed {
-  background-image: linear-gradient(var(--pressed), var(--pressed));
+  --wash: var(--pressed);
+}
+/* Not inherited: a wash is one surface's, not what is in it. */
+@property --wash {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+[class*="wash-"] {
+  background-image: linear-gradient(var(--wash), var(--wash));
 }

@@ -33,20 +33,12 @@ pub(crate) enum ApiError {
     Http { status: u16, message: String },
     #[error("{0}")]
     Graphql(String),
-    /// A response that isn't the shape asked for.
+    /// An answer that isn't the shape asked for: `Debug` has what the parser made of it.
+    #[error("GitHub's answer wasn't one nit can read. Try again, or update nit.")]
+    Shape(serde_json::Error),
+    /// GitHub answered, and what it said stops nit here: why, in nit's words.
     #[error("{0}")]
-    Shape(String),
-}
-
-impl ApiError {
-    /// As JavaScript's `String(error)` printed it, for the reasons the Bun server gave.
-    fn named(&self) -> String {
-        match self {
-            Self::Http { .. } => format!("HttpError: {self}"),
-            Self::Graphql(_) => format!("GraphqlResponseError: {self}"),
-            Self::Shape(_) => format!("TypeError: {self}"),
-        }
-    }
+    Refused(String),
 }
 
 /// An error response's message, as octokit's `toErrorMessage` builds it.
@@ -90,7 +82,7 @@ fn graphql_data<T: DeserializeOwned>(mut response: Value, partial: bool) -> Resu
         said.dedup();
         return Err(ApiError::Graphql(said.join("; ")));
     }
-    serde_json::from_value(data).map_err(|e| ApiError::Shape(e.to_string()))
+    serde_json::from_value(data).map_err(ApiError::Shape)
 }
 
 /// One poll's answer: the body when it changed (`None` on a 304 or when rate limited), its `ETag`,
@@ -178,7 +170,7 @@ impl Api {
                 message: error_message(&body),
             });
         }
-        serde_json::from_str(&body).map_err(|e| ApiError::Shape(e.to_string()))
+        serde_json::from_str(&body).map_err(ApiError::Shape)
     }
 
     pub(crate) async fn get<T: DeserializeOwned>(
@@ -189,7 +181,7 @@ impl Api {
         let value = self
             .send(self.http.get(format!("{}{path}", self.rest)).query(query))
             .await?;
-        serde_json::from_value(value).map_err(|e| ApiError::Shape(e.to_string()))
+        serde_json::from_value(value).map_err(ApiError::Shape)
     }
 
     /// A conditional GET for polling: with the `ETag` of the last answer, an unchanged resource is a
@@ -256,7 +248,7 @@ impl Api {
                 message: error_message(&text),
             });
         }
-        let body = serde_json::from_str(&text).map_err(|e| ApiError::Shape(e.to_string()))?;
+        let body = serde_json::from_str(&text).map_err(ApiError::Shape)?;
         Ok(Polled {
             body: Some(body),
             etag,
@@ -420,6 +412,7 @@ async fn waiting(host: &str, token: &str) -> Result<Vec<Value>, ApiError> {
                 "author": pr["user"]["login"],
                 "updatedAt": pr["updated_at"],
                 "draft": pr["draft"],
+                "body": pr["body"],
             })
         })
         .collect())
@@ -453,7 +446,7 @@ pub async fn for_you(host: &str) -> Result<Option<ForYou>, String> {
 
 const REVIEWED_QUERY: &str =
     "query($q: String!) { search(query: $q, type: ISSUE, first: 30) { nodes {
-          ... on PullRequest { number title url isDraft updatedAt headRefOid author { login }
+          ... on PullRequest { number title url body isDraft updatedAt headRefOid author { login }
             repository { nameWithOwner } viewerLatestReview { state commit { oid } } }
         } } }";
 
@@ -485,6 +478,7 @@ fn changed_since(pr: &Value) -> Option<Value> {
         "author": pr["author"]["login"],
         "updatedAt": pr["updatedAt"],
         "draft": pr["isDraft"],
+        "body": pr["body"],
         "yourReview": review["state"],
     }))
 }
@@ -1303,7 +1297,7 @@ impl From<ApiError> for MarksError {
                 matches!(status, 401 | 403 | 404) && !message.contains("rate limit")
             }
             ApiError::Graphql(message) => !message.contains("rate limit"),
-            ApiError::Shape(_) => false,
+            ApiError::Shape(_) | ApiError::Refused(_) => false,
         };
         // A call's mutations each fail alike: what the first said.
         let message = e.to_string();
@@ -1350,7 +1344,7 @@ async fn fetch_marks(c: &Ctx) -> Result<(String, BTreeMap<String, Mark>), ApiErr
         let r: Repository<MarksPage> = c.api.graphql(MARKS_QUERY, v).await?;
         let page = r.repository.pull_request;
         if head.as_ref().is_some_and(|h| *h != page.head_ref_oid) {
-            return Err(ApiError::Shape("the pull request moved on".into()));
+            return Err(ApiError::Refused("the pull request moved on".into()));
         }
         head = Some(page.head_ref_oid.clone());
         let next = page.files.and_then(|f| {
@@ -1434,6 +1428,12 @@ const NOT_SIGNED_IN: &str = "Not signed in to GitHub.";
 /// host nit doesn't read, a pull request that isn't there, or GitHub not answering.
 fn unavailable(reason: &str) -> Value {
     json!({ "status": "unavailable", "reason": reason, "signedOut": reason.starts_with(NOT_SIGNED_IN) })
+}
+
+/// `unanswered` says GitHub was asked and gave no answer nit could use, so whether the branch has a
+/// pull request isn't known.
+fn unanswered(error: &ApiError) -> Value {
+    json!({ "status": "unavailable", "reason": error.to_string(), "signedOut": false, "unanswered": true })
 }
 
 /// `GitHubState` once connected: the pull request, its threads and checks, and the local checkout.
@@ -1682,7 +1682,7 @@ async fn post(
         .unwrap_or(0);
     if single && waiting > 0 {
         let comments = if waiting == 1 { "comment" } else { "comments" };
-        return Err(ApiError::Shape(format!(
+        return Err(ApiError::Refused(format!(
             "You have a pending review on GitHub with {waiting} {comments}, and posting this one alone would publish them too. Add it to your review and submit them together."
         )));
     }
@@ -1693,7 +1693,7 @@ async fn post(
         added
             .pointer("/addPullRequestReview/pullRequestReview/id")
             .and_then(Value::as_str)
-            .ok_or_else(|| ApiError::Shape("GitHub didn't start a review".into()))?
+            .ok_or_else(|| ApiError::Refused("GitHub didn't start a review".into()))?
             .to_owned()
     };
     // The futures are made up front: built inside the stream's closure they aren't provably
@@ -1895,18 +1895,14 @@ impl GitHub {
 
     /// Callers at the same time share one sign-in, as they shared one promise in the Bun server.
     async fn connect(&self) -> Connection {
-        self.connect_or_look(false).await
-    }
-
-    /// `connect`; `afresh` looks again where the last look found no sign-in or pull request.
-    async fn connect_or_look(&self, afresh: bool) -> Connection {
         // A failed sign-in or network error is tried again next time.
-        self.look(afresh)
+        self.look(false)
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
     }
 
     /// The connection, or why there is none; an error is GitHub not answering, which is neither.
+    /// `afresh` looks again where the last look found no sign-in or pull request.
     async fn look(&self, afresh: bool) -> Result<Connection, ApiError> {
         let mut slot = self.0.ctx.lock().await;
         let epoch = self.0.epoch.load(Ordering::SeqCst);
@@ -1932,11 +1928,12 @@ impl GitHub {
                 return self.placed(state).await;
             }
         }
-        let state = match self.connect_or_look(fresh).await {
-            Err(reason) => unavailable(&reason),
-            Ok(c) => ready_state(&c, &self.0.root)
+        let state = match self.look(fresh).await {
+            Err(e) => unanswered(&e),
+            Ok(Err(reason)) => unavailable(&reason),
+            Ok(Ok(c)) => ready_state(&c, &self.0.root)
                 .await
-                .unwrap_or_else(|e| unavailable(&e.named())),
+                .unwrap_or_else(|e| unanswered(&e)),
         };
         *cache = Some((epoch, Instant::now(), branch, state.clone()));
         drop(cache);
@@ -2198,7 +2195,7 @@ mod tests {
     fn a_reviewed_pull_request_is_listed_once_its_head_is_past_the_commit_you_reviewed() {
         let pr = |reviewed: Value| {
             json!({
-                "number": 7, "title": "Rates", "url": "https://github.com/acme/shop/pull/7",
+                "number": 7, "title": "Rates", "body": "By region.", "url": "https://github.com/acme/shop/pull/7",
                 "isDraft": false, "updatedAt": "2026-11-26T10:00:00Z", "headRefOid": "new",
                 "author": { "login": "ada" }, "repository": { "nameWithOwner": "acme/shop" },
                 "viewerLatestReview": reviewed,
@@ -2213,6 +2210,7 @@ mod tests {
         assert_eq!(moved["repo"], "acme/shop");
         assert_eq!(moved["author"], "ada");
         assert_eq!(moved["yourReview"], "APPROVED");
+        assert_eq!(moved["body"], "By region.");
         // The commit you reviewed was pushed over and is gone.
         assert!(changed_since(&pr(approved(Value::Null))).is_some());
     }
@@ -2428,7 +2426,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.to_string(), "a; b");
-        assert_eq!(e.named(), "GraphqlResponseError: a; b");
+        assert_eq!(e.to_string(), "a; b");
         assert_eq!(
             error_message(
                 r#"{"message":"Not Found","documentation_url":"https://docs.github.com/rest"}"#
@@ -3146,10 +3144,7 @@ mod tests {
             false
         );
         assert_eq!(unavailable("No pull request for main.")["signedOut"], false);
-        assert_eq!(
-            unavailable("HttpError: rate limit exceeded")["signedOut"],
-            false
-        );
+        assert_eq!(unavailable("rate limit exceeded")["signedOut"], false);
     }
 
     /// Reads a real, public pull request with your `gh` token, to check the queries against

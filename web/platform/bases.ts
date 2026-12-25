@@ -33,7 +33,7 @@ export function baseChoices(bases: Bases, github: GitHubState | null): BaseChoic
   if (bases.default) all.push({ base: bases.default, group: "Suggested", note: "default branch" });
   all.push({ base: UNCOMMITTED, group: "Suggested" });
   for (const base of bases.used) all.push({ base, group: "Compared before" });
-  for (const base of bases.branches) all.push({ base, group: "Branches" });
+  for (const { name, subject } of bases.branches) all.push({ base: name, group: "Branches", note: subject });
   const seen = new Set<string>();
   return all.filter((c) => !seen.has(c.base) && seen.add(c.base));
 }

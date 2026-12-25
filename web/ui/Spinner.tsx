@@ -2,7 +2,7 @@
 export const Spinner = ({ className = "" }: { className?: string }) => (
   <span
     aria-hidden
-    className={`size-3 shrink-0 animate-spin rounded-full border-2 border-line-strong border-t-ink-2 ${className}`}
+    className={`inline-block size-3 shrink-0 animate-spin rounded-full border-2 border-line-strong border-t-ink-2 ${className}`}
   />
 );
 

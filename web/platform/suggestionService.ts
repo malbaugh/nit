@@ -82,7 +82,7 @@ export class SuggestionService implements ISuggestionService {
     // would hold the keyboard.
     const reopen = () => {
       const s = this._state.get();
-      if (s.files[s.current]?.name === suggesting.path && !s.browse && !s.searchOpen)
+      if (s.files[s.current]?.name === suggesting.path && !s.browse)
         this._state.set({ editing: suggesting.draftId, focused: suggesting.draftId });
       else this._drafts.letGo(suggesting.draftId);
     };

@@ -41,6 +41,12 @@ pub(super) async fn rating(State(s): State<Shared>) -> ApiResult {
 /// co-review found that the reviewer hasn't dismissed. Proposals change without the patch, so
 /// they are read each time.
 pub async fn rated(s: &AppState) -> Rating {
+    rate_now(s, false).await
+}
+
+/// The rating measured `anew`, whatever is kept: what calls a changed name can change without
+/// the patch.
+pub(super) async fn rate_now(s: &AppState, anew: bool) -> Rating {
     // One at a time: the page and the warm-up on opening ask together.
     let _one = s.rating.lock().await;
     let text = s.patch(false).await;
@@ -48,7 +54,7 @@ pub async fn rated(s: &AppState) -> Rating {
     let key = rating_key(&s.review);
     let saved = s.store.setting(&key);
     let measured = match serde_json::from_value::<Rating>(saved["measured"].clone()) {
-        Ok(kept) if saved["rev"] == rev.as_str() => kept,
+        Ok(kept) if !anew && saved["rev"] == rev.as_str() => kept,
         _ => work_out(s, &text).await,
     };
     let mut rating = measured.clone();

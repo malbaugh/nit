@@ -4,6 +4,7 @@ import {
   getFiletypeFromFileName,
   getHighlighterIfLoaded,
   getSharedHighlighter,
+  preloadHighlighter,
   type SupportedLanguages,
 } from "@pierre/diffs";
 import { queryOptions, useQuery } from "@tanstack/react-query";
@@ -21,6 +22,14 @@ type Themes = { dark: string; light: string };
  * them out), so code shows as plain text.
  */
 export const HIGHLIGHTER = canUseWASM() ? ("highlights" as const) : ("shiki-js" as const);
+
+/** Loads what highlights `langs` in these themes. A language it can't load stays plain, as it would. */
+export const loadHighlighting = (langs: string[], themes: Themes) =>
+  preloadHighlighter({
+    themes: [themes.dark, themes.light],
+    langs: langs as SupportedLanguages[],
+    preferredHighlighter: HIGHLIGHTER,
+  }).catch(() => {});
 
 export const langFor = (path: string) => getFiletypeFromFileName(path) ?? "";
 
@@ -79,7 +88,7 @@ export function CodeBlock({
   const nth = mark !== undefined ? mark - (startLine ?? 1) + 1 : 0;
   const markRule =
     nth > 0 ? (
-      <style>{`[data-code="${id}"] .line:nth-child(${nth}){background:var(--accent-tint);box-shadow:inset 2px 0 0 var(--accent)}`}</style>
+      <style>{`[data-code="${id}"] .line:nth-child(${nth}){background-image:linear-gradient(var(--accent-tint),var(--accent-tint));box-shadow:inset 2px 0 0 var(--accent)}`}</style>
     ) : null;
   // Shiki escapes the source, so its HTML is safe to insert.
   if (html)

@@ -31,6 +31,7 @@ pub(super) async fn panel_page(State(d): State<Arc<Daemon>>) -> Response {
 /// and the AI work running in it now.
 pub(super) async fn launchpad(State(d): State<Arc<Daemon>>) -> Json<Value> {
     let unposted = d.settings.unposted().unwrap_or_default();
+    let viewed = d.settings.viewed_by_review().unwrap_or_default();
     let open: HashMap<String, Open> = lock(&d.reviews).clone();
     let reviews: Vec<Value> = specs()
         .into_iter()
@@ -45,6 +46,8 @@ pub(super) async fn launchpad(State(d): State<Arc<Daemon>>) -> Json<Value> {
                 }
             });
             let (branch, base) = spec.shown();
+            let marks = viewed.get(&spec.key).map_or(&[][..], Vec::as_slice);
+            let progress = server::kept_shape(&d.settings, &spec.key).map(|s| s.progress(marks));
             json!({
                 "id": spec.id,
                 "repo": spec.repo,
@@ -54,16 +57,47 @@ pub(super) async fn launchpad(State(d): State<Arc<Daemon>>) -> Json<Value> {
                 "base": base,
                 "title": spec.title,
                 "pr": spec.pr,
+                "reopen": spec.reopens_in(),
                 "drafts": unposted.get(&spec.key).copied().unwrap_or(0),
                 "open": open.contains_key(&spec.id),
                 "running": running,
                 "openedAt": spec.opened_at,
                 "archived": spec.archived_at.is_some(),
                 "rating": server::kept_rating(&d.settings, &spec.key),
+                "progress": progress,
             })
         })
         .collect();
     Json(json!({ "reviews": reviews, "version": VERSION }))
+}
+
+/// Reads a review's change again without opening it, so its row says what its folder has now.
+/// `read` is false when the folder is gone or on another branch: the row is as it was.
+pub(super) async fn read_review(
+    State(d): State<Arc<Daemon>>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let Some(spec) = specs().into_iter().find(|s| s.id == id) else {
+        return fail(404, "There's no such review.").into_response();
+    };
+    match d.read_again(spec).await {
+        Ok(read) => Json(json!({ "read": read })).into_response(),
+        Err(e) => fail(410, e.to_string()).into_response(),
+    }
+}
+
+/// The files of a review's change, for the Launchpad to draw it before it is opened.
+pub(super) async fn review_map(
+    State(d): State<Arc<Daemon>>,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let Some(spec) = specs().into_iter().find(|s| s.id == id) else {
+        return fail(404, "There's no such review.").into_response();
+    };
+    let viewed = d.settings.viewed_by_review().unwrap_or_default();
+    let marks = viewed.get(&spec.key).map_or(&[][..], Vec::as_slice);
+    let map = server::kept_shape(&d.settings, &spec.key).map(|s| s.map(marks));
+    Json(json!(map)).into_response()
 }
 
 /// Pull requests that ask for your review (`pullRequests`) and those you reviewed that changed
@@ -154,18 +188,19 @@ fn of_host(list: &Value, host: &str) -> Vec<Value> {
 }
 
 /// A pull request on `host` with the clone it can be opened in (`clone`) and the review already
-/// open for it (`review`), from the reviews nit remembers.
+/// open for it (`review`), from the reviews nit remembers. A folder deleted since is neither: the
+/// pull request is checked out again instead.
 fn placed(mut pr: Value, host: &str, specs: &[Spec]) -> Value {
     let repo = pr["repo"].as_str().unwrap_or_default();
     let known = |s: &&Spec| reviews(s, host, repo);
     let clone = specs
         .iter()
-        .find(known)
+        .find(|s| known(s) && s.clone.is_dir())
         .map(|s| s.clone.display().to_string());
     let review = specs
         .iter()
         .filter(known)
-        .filter(|s| s.pr == pr["number"].as_u64() && s.title.is_some())
+        .filter(|s| s.pr == pr["number"].as_u64() && s.title.is_some() && s.root.is_dir())
         // The one against its own base, before one compared with another.
         .min_by_key(|s| s.pr_base.is_some())
         .map(|s| s.id.clone());

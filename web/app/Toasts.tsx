@@ -13,7 +13,7 @@ function mark({ kind }: ToastLook): ReactNode {
 }
 
 const ACTION =
-  "flex h-6 shrink-0 items-center rounded-control px-2 text-caption font-medium transition active:scale-97 outline-none focus-visible:shadow-focus-field";
+  "flex h-6 shrink-0 items-center rounded-control px-2 text-caption font-medium active:scale-97 outline-none focus-visible:shadow-focus-field";
 
 /** A toast's buttons: What's new for release notes, then its action. */
 function buttons(look: ToastLook, action: unknown): ReactNode {
@@ -28,7 +28,7 @@ function buttons(look: ToastLook, action: unknown): ReactNode {
         <Toast.Action
           className={`${ACTION} ${
             look.kind === "question"
-              ? "bg-accent-solid text-on-accent shadow-solid hover:bg-accent-solid-hover"
+              ? "bg-accent-solid text-on-accent hover:bg-accent-solid-hover"
               : look.kind === "undo"
                 ? "text-ink-2 hover:bg-hover hover:text-ink"
                 : "bg-field text-ink inset-ring inset-ring-line hover:bg-hover"
@@ -79,15 +79,19 @@ export function Toasts() {
                   {t.description ? <Toast.Description className="mt-0.5 text-caption text-ink-2" /> : null}
                 </div>
                 {buttons(look, t.actionProps)}
-                {look.kind === "undo" ? <Kbd k="Mod+z" quiet /> : null}
+                {look.kind === "undo" ? (
+                  <span className="flex h-6 shrink-0 items-center">
+                    <Kbd k="Mod+z" quiet />
+                  </span>
+                ) : null}
                 {/* One that stays has its × in the row; one that goes shows it at the corner, only
                     while it is under the pointer or has focus, so the row keeps its room. */}
                 <Toast.Close
                   aria-label="Dismiss"
                   className={
                     look.kind === "question"
-                      ? "flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 transition hover:bg-hover hover:text-ink"
-                      : "absolute -top-2 -left-2 flex size-5 items-center justify-center rounded-full bg-overlay text-ink-3 opacity-0 shadow-pop transition hover:text-ink focus-visible:opacity-100 group-hover/toast:opacity-100 group-focus-within/toast:opacity-100"
+                      ? "flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover hover:text-ink"
+                      : "absolute -top-2 -left-2 flex size-5 items-center justify-center rounded-full bg-overlay text-ink-3 opacity-0 shadow-pop hover:text-ink focus-visible:opacity-100 group-hover/toast:opacity-100 group-focus-within/toast:opacity-100"
                   }
                 >
                   <Xmark width={12} height={12} />

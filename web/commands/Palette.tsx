@@ -1,7 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useDebouncedValue } from "@tanstack/react-pacer/debouncer";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IActionRegistry } from "../platform/actionRegistry";
 import { api } from "../platform/api";
 import { IBaseService } from "../platform/baseService";
@@ -9,7 +9,7 @@ import { type BaseChoice, baseChoices, baseLabel, baseName, UNCOMMITTED } from "
 import { IKeybindingService } from "../platform/keybindingService";
 import { stats } from "../platform/lines";
 import { INavigationService } from "../platform/navigationService";
-import { useOutline } from "../platform/query";
+import { basesQuery, useOutline } from "../platform/query";
 import { currentFileOf } from "../platform/reviewService";
 import { getState, type State, setState, useStore } from "../platform/state";
 import { useEvent, useService, useServices } from "../platform/useService";
@@ -26,6 +26,7 @@ import {
   Search,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
+import { LineCounts } from "../ui/LineCounts";
 import { basename, dirname } from "../ui/paths";
 import { Spinner } from "../ui/Spinner";
 import { available } from "./actions";
@@ -49,6 +50,93 @@ type Item = {
   /** The row closes the palette itself, or keeps it open to show what it is doing. */
   keepsOpen?: boolean;
 };
+
+/** Where a line of code is, from its hint: "path:line". */
+function placeOf(it: Item) {
+  const hint = it.hint ?? "";
+  const cut = hint.lastIndexOf(":");
+  return { path: hint.slice(0, cut), line: hint.slice(cut + 1) };
+}
+
+const isSameFile = (a: Item, b: Item | undefined) =>
+  !!b?.code && a.group === b.group && placeOf(a).path === placeOf(b).path;
+
+/** The file the lines under it are in, said once for all of them. */
+function FileName({ path }: { path: string }) {
+  const name = basename(path);
+  return (
+    <div className="flex h-7 items-center gap-1.5 px-2.5 text-caption">
+      <span className="shrink-0 font-medium text-ink-2">{name}</span>
+      <span className="min-w-0 truncate text-ink-3">{path.slice(0, -name.length - 1)}</span>
+    </div>
+  );
+}
+
+/**
+ * One row of the list. An arrow key or the pointer changes two of what can be 500, so a row is
+ * drawn again only when something about it changed.
+ */
+const PaletteRow = memo(function PaletteRow({
+  it,
+  index,
+  isActive,
+  isAsking,
+  onPoint,
+  onRun,
+}: {
+  it: Item;
+  index: number;
+  isActive: boolean;
+  /** It shows its question (`Item.confirm`) in place of its name. */
+  isAsking: boolean;
+  onPoint: (index: number) => void;
+  onRun: (it: Item) => void;
+}) {
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the combobox input owns the keyboard (arrows + Enter)
+    <div
+      id={`palette-${index}`}
+      role="option"
+      tabIndex={-1}
+      aria-selected={isActive}
+      onMouseMove={isActive ? undefined : () => onPoint(index)}
+      onClick={() => onRun(it)}
+      className={`group flex cursor-default items-center gap-2 px-3 aria-selected:bg-open-row ${it.code ? "h-6" : "h-7"}`}
+    >
+      {it.code ? (
+        <span className="w-9 shrink-0 text-right font-mono text-caption text-ink-3 tabular-nums">
+          {placeOf(it).line}
+        </span>
+      ) : (
+        <span className="flex size-4 shrink-0 items-center justify-center text-ink-3 group-aria-selected:text-ink">
+          {it.icon}
+        </span>
+      )}
+      {isAsking ? (
+        <span className="shrink-0 truncate font-medium text-red-ink">{it.confirm}</span>
+      ) : it.code ? (
+        <span className="min-w-0 flex-1 truncate font-mono text-caption text-ink-2 group-aria-selected:text-ink">
+          <span data-hl={`${it.id}|l`}>{it.label}</span>
+        </span>
+      ) : (
+        <span className="shrink-0 truncate text-ink-2 group-aria-selected:text-ink">
+          <span data-hl={`${it.id}|l`}>{it.label}</span>
+        </span>
+      )}
+      {it.hint && !it.code ? (
+        <span className="min-w-0 truncate text-caption text-ink-3">
+          <span data-hl={`${it.id}|h`}>{it.hint}</span>
+        </span>
+      ) : null}
+      <span className="ml-auto flex shrink-0 items-center gap-1">
+        {it.meta}
+        {it.keys?.map((k) => (
+          <Kbd key={k} k={k} quiet />
+        ))}
+      </span>
+    </div>
+  );
+});
 
 export function Palette() {
   const mode = useStore((s) => s.palette);
@@ -137,15 +225,11 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // Each answer is taken apart here: the object it comes in is new on every draw, and the list
+  // would be built again with it.
   // The rest of the repo, and definitions by name, come from nit's index as you type: asked once
   // typing pauses, the last answer on screen meanwhile. What's already here filters at once.
   const [asked] = useDebouncedValue(needle, { wait: 120 });
-  const { data: repoFiles, isPlaceholderData: repoFilesOld } = useQuery({
-    queryKey: ["palette-files", asked],
-    queryFn: () => api.files(asked).catch(() => []),
-    enabled: (mode === "all" || mode === "files") && asked.length >= 2,
-    placeholderData: keepPreviousData,
-  });
   const from = useMemo(() => {
     const { cursor, browse } = getState();
     if (browse) return { path: browse.path, side: "additions" as const, line: browse.line };
@@ -153,33 +237,46 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
       ? { path: current.name, side: cursor?.side ?? ("additions" as const), line: cursor?.line ?? 1 }
       : null;
   }, [current]);
-  const definitions = useQuery({
-    queryKey: ["palette-definitions", asked, from?.path],
-    queryFn: () => (from ? api.definition(from, { name: asked }).then((r) => r.results) : []),
-    // Plain typing asks too: a name typed with no prefix is as likely a name in the code as a file.
-    enabled: (mode === "repo" || mode === "all") && !!from && asked.length >= 2 && IDENTIFIER.test(asked),
-    placeholderData: keepPreviousData,
-  });
-  // The repository's text, as the search screen reads it: the first lines that hold what was typed.
-  const code = useQuery({
-    queryKey: ["palette-code", asked],
-    queryFn: () =>
-      api.search(asked, false, false).then(
-        (r) => r.matches.slice(0, CODE_ROWS),
-        () => [],
-      ),
-    enabled: mode === "all" && asked.trim().length >= 3,
+  // Its answers come as one: each on its own would push down the rows another had just added.
+  const {
+    data: index,
+    isFetching: indexIsFetching,
+    isPlaceholderData: indexIsOld,
+    isPending: indexIsPending,
+  } = useQuery({
+    queryKey: ["palette-index", mode, asked, from?.path],
+    queryFn: async () => {
+      const none = () => [];
+      const [files, definitions, code] = await Promise.all([
+        mode === "repo" ? [] : api.files(asked).catch(none),
+        // Plain typing asks too: a name typed with no prefix is as likely a name in the code as a file.
+        mode !== "files" && from && IDENTIFIER.test(asked)
+          ? api.definition(from, { name: asked }).then((r) => r.results, none)
+          : [],
+        // The repository's text, as the search screen reads it: the first lines that hold it.
+        mode === "all" && asked.trim().length >= 3
+          ? api.search(asked, false, false).then((r) => r.matches.slice(0, CODE_ROWS), none)
+          : [],
+      ]);
+      return { files, definitions, code };
+    },
+    enabled: (mode === "all" || mode === "files" || mode === "repo") && asked.length >= 2,
     placeholderData: keepPreviousData,
   });
   // The search reads the folder as it is on disk: lines the change removed are only on the base.
-  const removed = useQuery({
+  const { data: removedFound, isPlaceholderData: removedIsPlaceholderData } = useQuery({
     queryKey: ["palette-removed", asked, rev],
     queryFn: () => api.searchRemoved(asked).catch(() => []),
     enabled: mode === "all" && asked.trim().length >= 3,
     placeholderData: keepPreviousData,
   });
 
-  const bases = useQuery({ queryKey: ["bases"], queryFn: api.bases, enabled: opened === "bases", gcTime: 0 });
+  const {
+    data: basesFound,
+    error: basesError,
+    isError: basesIsError,
+    isPending: basesIsPending,
+  } = useQuery({ ...basesQuery, enabled: opened === "bases" });
   // A base picked here is being changed to: no second pick is offered until the page leaves.
   const baseService = useService(IBaseService);
   const changingTo = useEvent(baseService.onDidChangeChanging, () =>
@@ -196,7 +293,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
     if (mode === "bases") {
       const item = (c: Pick<BaseChoice, "base" | "note"> & { group: string; label?: string }): Item => {
         // The base the review has: picking it only closes the palette.
-        const isCurrent = c.base === bases.data?.base;
+        const isCurrent = c.base === basesFound?.base;
         return {
           id: `base:${c.base}`,
           group: c.group,
@@ -215,7 +312,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
           },
         };
       };
-      const choices = bases.data ? baseChoices(bases.data, github).map(item) : [];
+      const choices = basesFound ? baseChoices(basesFound, github).map(item) : [];
       if (!needle) return { list: choices.slice(0, BASE_ROWS), marks: new Map() };
       const found = fuzzyMatch(choices, needle, (it) => it.label, 60);
       const marks = new Map(found.map(({ item, positions }) => [`${item.id}|l`, positions]));
@@ -223,7 +320,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
       const isNamed = (it: Item) => it.id === `base:${needle}`;
       const list = found.map((r) => r.item).sort((a, b) => Number(isNamed(b)) - Number(isNamed(a)));
       // A commit, a tag, or a branch the list doesn't have: nit says when there is none.
-      if (!list.some(isNamed) && bases.data)
+      if (!list.some(isNamed) && basesFound)
         list.push(item({ base: needle, group: "Branches", label: `Compare with “${needle}”` }));
       return { list, marks };
     }
@@ -236,12 +333,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
         label: basename(f.name),
         hint: dirname(f.name).replace(/\/$/, ""),
         icon: <Page />,
-        meta: (
-          <span className="font-mono text-micro tabular-nums text-ink-3">
-            {add ? <span className="text-green">+{add}</span> : null}{" "}
-            {del ? <span className="text-red">−{del}</span> : null}
-          </span>
-        ),
+        meta: <LineCounts add={add} del={del} className="font-mono text-micro" />,
         run: () => (line ? void navigation.goToLine(i, "additions", line) : navigation.goToFile(i)),
       };
     });
@@ -288,17 +380,15 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
       };
     }
     const definitionItems = (): Item[] =>
-      (answered(definitions.isPlaceholderData) && IDENTIFIER.test(needle) ? (definitions.data ?? []) : []).map(
-        (loc) => ({
-          id: `def:${loc.path}:${loc.line}`,
-          group: "Definitions",
-          label: needle,
-          hint: `${loc.path}:${loc.line}`,
-          icon: <CodeBracketsSquare />,
-          meta: loc.kind ? <span className="text-micro text-ink-3">{loc.kind}</span> : undefined,
-          run: () => navigation.openLocation(loc),
-        }),
-      );
+      (answered(indexIsOld) && IDENTIFIER.test(needle) ? (index?.definitions ?? []) : []).map((loc) => ({
+        id: `def:${loc.path}:${loc.line}`,
+        group: "Definitions",
+        label: needle,
+        hint: `${loc.path}:${loc.line}`,
+        icon: <CodeBracketsSquare />,
+        meta: loc.kind ? <span className="text-micro text-ink-3">{loc.kind}</span> : undefined,
+        run: () => navigation.openLocation(loc),
+      }));
     if (mode === "repo") return { list: definitionItems(), marks: none };
 
     const symbolItems: Item[] = (outline?.new ?? []).map((sym) => ({
@@ -315,7 +405,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
       if (mode === "files") {
         if (fileItems.length <= FILE_ROWS) return { list: fileItems, marks: none };
         // A big review's every file would be a list nobody scrolls: the first, and the way to the rest.
-        const group = `Changed files · ${FILE_ROWS} of ${fileItems.length.toLocaleString()}, type to find the rest`;
+        const group = `Changed files · ${FILE_ROWS} of ${fileItems.length.toLocaleString("en")}, type to find the rest`;
         return { list: fileItems.slice(0, FILE_ROWS).map((it) => ({ ...it, group })), marks: none };
       }
       if (mode === "commands") return { list: actionItems, marks: none };
@@ -353,10 +443,24 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
     }
     // Then the rest of the repo, in the order nit's index ranks them.
     const changed = new Set(files.map((f) => f.name));
-    const elsewhere =
-      (mode === "all" || mode === "files") && answered(repoFilesOld)
-        ? (repoFiles ?? []).filter((p) => !changed.has(p))
+    const others =
+      (mode === "all" || mode === "files") && answered(indexIsOld)
+        ? (index?.files ?? []).filter((p) => !changed.has(p))
         : [];
+    // By the same rule as the changed files. When it finds none, nit's index knew better (a typo).
+    const hits = new Map(fuzzyMatch(others, needle, (p) => p).map((r) => [r.item, r.positions]));
+    const elsewhere = hits.size ? others.filter((p) => hits.has(p)) : others;
+    for (const [path, positions] of hits) {
+      const cut = path.length - basename(path).length;
+      marks.set(
+        `open:${path}|l`,
+        positions.filter((p) => p >= cut).map((p) => p - cut),
+      );
+      marks.set(
+        `open:${path}|h`,
+        positions.filter((p) => p < cut - 1),
+      );
+    }
     if (mode !== "all") return { list: [...found.map((r) => r.item), ...elsewhere.map(repoItem)], marks };
     // Plain typing is the whole repository: its files by name, where the name is declared, and
     // the lines that hold the text. A file whose own name holds what was typed comes before the
@@ -365,8 +469,8 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
     const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
     const typed = plain(needle);
     const named = (path: string) => !!typed && plain(basename(path)).includes(typed);
-    const where = new Set(definitions.data?.map((loc) => `${loc.path}:${loc.line}`));
-    const lines: Item[] = (answered(code.isPlaceholderData) ? (code.data ?? []) : [])
+    const where = new Set(index?.definitions.map((loc) => `${loc.path}:${loc.line}`));
+    const lines: Item[] = (answered(indexIsOld) ? (index?.code ?? []) : [])
       .filter((m) => !where.has(`${m.path}:${m.line}`))
       .map((m) => ({
         id: `code:${m.path}:${m.line}`,
@@ -377,7 +481,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
         icon: <Code />,
         run: () => navigation.openLocation({ path: m.path, line: m.line }),
       }));
-    const gone: Item[] = (answered(removed.isPlaceholderData) ? (removed.data ?? []) : []).flatMap((m) => {
+    const gone: Item[] = (answered(removedIsPlaceholderData) && index ? (removedFound ?? []) : []).flatMap((m) => {
       const index = files.findIndex((f) => f.name === m.path || f.prevName === m.path);
       return index === -1
         ? []
@@ -410,17 +514,35 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
         ...elsewhere.filter(named).map(repoItem),
         ...definitionItems(),
         ...lines,
-        ...gone,
         ...elsewhere.filter((p) => !named(p)).map(repoItem),
         ...(needle.trim().length >= 3 ? [everywhere] : []),
+        // Read from the base, which in a large repository takes longer than the rest: at the end,
+        // where it moves nothing as it comes in.
+        ...gone,
       ],
       marks,
     };
   };
-  const result = build(deferred, false);
+  // Asked for by hand: the compiler keeps `build` but not what it returns, and each arrow key
+  // would search again and draw every row.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the compiler already keeps `build` between draws
+  const result = useMemo(() => build(deferred, false), [build, deferred]);
   const items = result.list;
   useLayoutEffect(() => paintMatches("nit-palette", listRef.current, result.marks), [result]);
   useEffect(() => () => void CSS.highlights?.delete("nit-palette"), []);
+  // As tall as it was until this text's answers are in: it would shrink to the first few rows and
+  // grow again a moment later.
+  const isComing =
+    (mode === "all" || mode === "files" || mode === "repo") &&
+    needle.length >= 2 &&
+    (asked !== needle || indexIsOld || indexIsPending);
+  const settledHeight = useRef(0);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    list.style.minHeight = isComing ? `${settledHeight.current}px` : "";
+    if (!isComing) settledHeight.current = list.offsetHeight;
+  }); // after every draw: any of them can change how tall it is
 
   const close = () => setState({ palette: null });
   const run = (it: Item | undefined) => {
@@ -437,6 +559,10 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
     const now = build(query, true).list;
     run(now.find((it) => it.id === items[active]?.id) ?? now[0]);
   };
+  const point = (index: number) => {
+    setActive(index);
+    setAsking(null);
+  };
   const move = (d: number) => {
     if (!items.length) return;
     const next = (active + d + items.length) % items.length;
@@ -451,6 +577,8 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
   return (
     <Dialog.Root
       open
+      // The page itself never scrolls: locking it would only lay the whole review out again.
+      modal="trap-focus"
       onOpenChange={(open, details) => {
         if (open) return;
         // Esc on a row asking its question takes the question back; the palette stays.
@@ -462,23 +590,19 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
       }}
     >
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.28)]" />
+        <Dialog.Backdrop className="fixed inset-0 z-50" />
         <Dialog.Popup
           data-modal
           aria-label={mode === "files" ? "Go to file" : mode === "bases" ? "Change base" : "Command palette"}
           initialFocus={inputRef}
-          className="fixed top-[13vh] inset-x-0 mx-auto z-50 flex max-h-[min(520px,70vh)] w-[620px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-window bg-overlay shadow-modal outline-none"
+          className="fixed top-11 inset-x-0 mx-auto z-50 flex max-h-[min(520px,70vh)] w-[600px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-window bg-overlay shadow-modal outline-none"
         >
-          <div className="flex h-12 shrink-0 items-center gap-2.5 px-4 shadow-hairline-b">
+          <div className="flex h-10 shrink-0 items-center gap-2 px-3 shadow-hairline-b">
             {/* The mode the query is in, as soon as its first character says so. */}
             <span className="flex size-4 shrink-0 items-center justify-center text-ink-3 [&_svg]:size-4">
               {MODES[typedMode]?.icon ?? <Search />}
             </span>
-            {MODES[typedMode] ? (
-              <span className="flex h-5 shrink-0 items-center rounded-chip bg-accent-tint px-1.5 text-caption font-medium text-accent-ink">
-                {MODES[typedMode]?.name}
-              </span>
-            ) : null}
+            {MODES[typedMode] ? <span className="shrink-0 text-body text-ink-3">{MODES[typedMode]?.name}</span> : null}
             <input
               ref={inputRef}
               // Focus in the same frame the palette opens, so keys typed right after ⌘K land here
@@ -508,13 +632,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
             <Kbd k="Esc" quiet />
           </div>
 
-          <div
-            id="palette-list"
-            ref={listRef}
-            role="listbox"
-            tabIndex={-1}
-            className="min-h-0 flex-1 overflow-y-auto p-1.5"
-          >
+          <div id="palette-list" ref={listRef} role="listbox" tabIndex={-1} className="min-h-0 flex-1 scrolls py-1">
             {changingTo ? (
               <output className="flex items-center justify-center gap-2 px-4 py-10 text-ink-2">
                 <Spinner />
@@ -524,72 +642,36 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
             {(changingTo ? [] : items).map((it, i) => (
               <div key={it.id}>
                 {(grouped || HEADED.has(groupName(it.group))) && (i === 0 || items[i - 1].group !== it.group) ? (
-                  <div className={`px-2.5 pb-1 text-caption font-medium text-ink-3 ${i ? "pt-3" : "pt-1.5"}`}>
+                  <div
+                    className={`flex h-6 items-center px-3 text-caption text-ink-3 ${i ? "mt-1 border-t border-line-soft pt-1" : ""}`}
+                  >
                     {it.group}
                   </div>
                 ) : null}
-                {/* biome-ignore lint/a11y/useKeyWithClickEvents: the combobox input owns the keyboard (arrows + Enter) */}
-                <div
-                  id={`palette-${i}`}
-                  role="option"
-                  tabIndex={-1}
-                  aria-selected={i === active}
-                  onMouseMove={() => {
-                    if (i === active) return;
-                    setActive(i);
-                    setAsking(null);
-                  }}
-                  onClick={() => run(it)}
-                  className="group flex h-9 cursor-default items-center gap-2.5 rounded-control px-2.5 aria-selected:bg-selected"
-                >
-                  <span className="flex size-4 shrink-0 items-center justify-center text-ink-3 group-aria-selected:text-ink">
-                    {it.icon}
-                  </span>
-                  {asking === it.id ? (
-                    <span className="shrink-0 truncate font-medium text-red-ink">{it.confirm}</span>
-                  ) : it.code ? (
-                    <span className="min-w-0 flex-1 truncate font-mono text-caption text-ink-2 group-aria-selected:text-ink">
-                      <span data-hl={`${it.id}|l`}>{it.label}</span>
-                    </span>
-                  ) : (
-                    <span className="shrink-0 truncate text-ink-2 group-aria-selected:text-ink">
-                      <span data-hl={`${it.id}|l`}>{it.label}</span>
-                    </span>
-                  )}
-                  {it.hint && it.code ? (
-                    <span
-                      title={it.hint}
-                      className="h-5 max-w-[40%] shrink-0 truncate rounded-chip bg-selected px-1.5 font-mono text-micro leading-5 text-ink-3 [direction:rtl]"
-                    >
-                      <span data-hl={`${it.id}|h`}>{it.hint}</span>
-                    </span>
-                  ) : it.hint ? (
-                    <span className="min-w-0 truncate text-caption text-ink-3">
-                      <span data-hl={`${it.id}|h`}>{it.hint}</span>
-                    </span>
-                  ) : null}
-                  <span className="ml-auto flex shrink-0 items-center gap-1">
-                    {it.meta}
-                    {it.keys?.map((k) => (
-                      <Kbd key={k} k={k} />
-                    ))}
-                  </span>
-                </div>
+                {it.code && !isSameFile(it, items[i - 1]) ? <FileName path={placeOf(it).path} /> : null}
+                <PaletteRow
+                  it={it}
+                  index={i}
+                  isActive={i === active}
+                  isAsking={asking === it.id}
+                  onPoint={point}
+                  onRun={run}
+                />
               </div>
             ))}
             {!items.length && !changingTo ? (
               <div className="flex flex-col items-center gap-1 px-4 py-10 text-center">
                 <span className="text-ink-2">
-                  {mode === "bases" && bases.isError
+                  {mode === "bases" && basesIsError
                     ? "nit couldn't read the branches"
-                    : (mode === "repo" && definitions.isFetching) || (mode === "bases" && bases.isPending)
+                    : (mode === "repo" && indexIsFetching) || (mode === "bases" && basesIsPending)
                       ? "Looking…"
                       : `No results for “${query}”`}
                 </span>
                 <span className="text-caption text-ink-3">
                   {mode === "bases"
-                    ? bases.isError
-                      ? bases.error.message
+                    ? basesIsError
+                      ? basesError.message
                       : ""
                     : mode === "repo"
                       ? "# finds definitions by their exact name."
@@ -601,7 +683,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
             ) : null}
           </div>
 
-          <div className="flex h-9 shrink-0 items-center gap-4 bg-inset px-4 text-caption text-ink-3 shadow-hairline-t">
+          <div className="flex h-7 shrink-0 items-center gap-4 px-3 text-caption text-ink-3 shadow-hairline-t">
             <span className="flex items-center gap-1.5">
               <Kbd k="ArrowUp" quiet />
               <Kbd k="ArrowDown" quiet /> Move
@@ -614,7 +696,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
                 <span
                   key={m}
                   data-on={typedMode === m || undefined}
-                  className="flex h-5 items-center gap-1 rounded-chip px-1.5 transition-colors data-on:bg-selected data-on:text-ink"
+                  className="flex items-center gap-1 px-1.5 data-on:text-ink"
                 >
                   <b className="font-mono font-medium text-ink-2">{MODES[m]?.prefix}</b>
                   {m === "repo" ? "definitions" : m === "line" ? "line" : m}

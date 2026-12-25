@@ -8,12 +8,15 @@ import type {
   AskThread,
   AuthStatus,
   Bases,
+  Blame,
   CommandSettings,
+  Commit,
   ConflictChecks,
   ConflictFile,
   Conflicts,
   Desk,
   Draft,
+  FileCategory,
   FileContents,
   GitHubAccount,
   GitHubState,
@@ -33,6 +36,7 @@ import type {
   ReviewEvent,
   SearchResult,
   Side,
+  StagedFile,
   Symbol as Sym,
   TokenDiff,
 } from "./types";
@@ -244,6 +248,8 @@ export type RecentReview = {
   base: string;
   title: string | null;
   pr: number | null;
+  /** The clone to check its pull request out in again, when the folder it was in is gone. */
+  reopen?: string | null;
   drafts: number;
   open: boolean;
   /** The AI work running in it now: a co-review, a question, a reading guide or applying comments. */
@@ -253,6 +259,14 @@ export type RecentReview = {
   archived: boolean;
   /** How much its change asked of a reviewer when nit last read it. */
   rating: Rating | null;
+  /** How far you have read it: its files, and the lines in the largest of them. Null until it loads once. */
+  progress: { files: number; viewed: number; lines: number; linesViewed: number } | null;
+};
+
+/** The files of a review's change as it last loaded, the largest first; `total` counts them all. */
+export type ReviewMap = {
+  files: { path: string; add: number; del: number; category: FileCategory | null; viewed: boolean }[];
+  total: number;
 };
 
 /** A pull request that asks for your review, and where nit can open it. */
@@ -275,6 +289,8 @@ export type WaitingPullRequest = {
   author: string;
   updatedAt: string;
   draft: boolean;
+  /** What its author wrote. */
+  body: string | null;
   /** A clone of its repository nit has reviewed in. */
   clone: string | null;
   /** The review already open for it. */
@@ -311,6 +327,9 @@ export const api = {
   /** The settings and theme the server puts in a page before first paint, as it would now (`boot_script`). */
   bootScript: () => fetch("/api/boot.js").then((r) => r.text()),
   launchpad: () => call<{ reviews: RecentReview[]; version: string }>("GET", "/api/launchpad"),
+  reviewMap: (id: string) => call<ReviewMap | null>("GET", `/api/launchpad/${id}/map`),
+  /** Reads a review's change again from its folder; `read` is false when that is gone, or on another branch now. */
+  readReview: (id: string) => call<{ read: boolean }>("POST", `/api/launchpad/${id}/read`, {}),
   archiveReview: (id: string, archived: boolean) =>
     call<{ ok: true }>("POST", `/api/launchpad/${id}/archive`, { archived }),
   /** Asked of nit itself, so a review's page can ask too. `fresh`: GitHub is asked now, for no kept answer. */
@@ -374,7 +393,10 @@ export const api = {
       `/api/search?${q({ q: query, regex: regex ? 1 : undefined, case: caseSensitive ? 1 : undefined, after })}`,
     ),
   /** The lines the change removed from the base that hold the text: the search can't find them on disk. */
-  searchRemoved: (query: string) => ask<RemovedMatch[]>(`/api/search/removed?${q({ q: query })}`),
+  searchRemoved: (query: string, regex = false, caseSensitive = false) =>
+    ask<RemovedMatch[]>(
+      `/api/search/removed?${q({ q: query, regex: regex ? 1 : undefined, case: caseSensitive ? 1 : undefined })}`,
+    ),
   saveTheme: (theme: unknown) => call<{ ok: true }>("PUT", "/api/settings", { theme }),
   /** The fields of the layout given; the server keeps the ones left out. */
   saveLayout: (layout: unknown) => call<{ ok: true }>("PUT", "/api/settings", { layout }),
@@ -446,6 +468,15 @@ export const api = {
 
   symbols: (path: string, prev?: string, includeOld = true) =>
     ask<{ new: Sym[] | null; old: Sym[] | null }>(`/api/symbols?${q({ path, prev, old: includeOld ? undefined : 0 })}`),
+  /** Every file git tracks here. */
+  /** How large a file is on each side, in bytes; null where it isn't. */
+  fileSizes: (path: string, prev?: string) =>
+    ask<{ old: number | null; new: number | null }>(`/api/sizes?${q({ path, prev: prev ?? "" })}`),
+  allFiles: () => ask<string[]>("/api/files/all"),
+  /** `own`: the review's commits; false when it has none and these are the branch's latest. */
+  commits: () => ask<{ own: boolean; commits: Commit[] }>("/api/commits"),
+  commitPatch: (sha: string) => ask<string>(`/api/commits/patch?${q({ sha })}`),
+  blame: (path: string) => ask<Blame>(`/api/blame?${q({ path })}`),
   files: (query: string) => ask<string[]>(`/api/files?${q({ q: query })}`),
   tokenDiff: (path: string) => ask<TokenDiff | null>(`/api/token-diff?${q({ path })}`),
   impact: (signal?: AbortSignal) => ask<Impact>("/api/impact", signal),
@@ -455,6 +486,7 @@ export const api = {
   introduced: () => ask<Introduced>("/api/introduced"),
   merge: (signal?: AbortSignal) => ask<MergeCheck>("/api/merge", signal),
   conflicts: () => ask<Conflicts>("/api/conflicts"),
+  stagedFile: (path: string) => ask<StagedFile>(`/api/conflicts/staged?${q({ path })}`),
   conflictFile: (path: string) => ask<ConflictFile>(`/api/conflicts/file?${q({ path })}`),
   /** Writes a path's result, or takes a side or deletes it, and stages it. */
   resolveConflict: (body: { path: string; seen: string; text?: string; take?: "ours" | "theirs" | "delete" }) =>

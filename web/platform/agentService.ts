@@ -97,8 +97,7 @@ export class AgentService extends Disposable implements IAgentService {
   get stopping() {
     return this._stopping;
   }
-  readonly showChanges = () =>
-    this._state.set({ view: "agent", changesOf: null, agentOpen: false, browse: null, peek: null });
+  readonly showChanges = () => this._state.set({ view: "agent", changesOf: null, browse: null, peek: null });
 
   readonly showAnswers = (answers?: AnswerAt[]) => {
     const s = this._state.get();
@@ -110,7 +109,6 @@ export class AgentService extends Disposable implements IAgentService {
       agentNews: afterLooking(s.agentNews, looked),
       browse: null,
       peek: null,
-      searchOpen: false,
     });
   };
 

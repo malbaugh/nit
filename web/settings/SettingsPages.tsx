@@ -5,11 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import { ProChip } from "../ai/ProChip";
 import icon from "../assets/icon.svg";
 import { openDocs } from "../docs/links";
-import { api, type IntelProvider, Locked } from "../platform/api";
+import { api, Locked } from "../platform/api";
 import { IClipboardService } from "../platform/clipboardService";
+import { reasonOf } from "../platform/errors";
 import { appScheme, bookmarklet } from "../platform/hostLinks";
 import { IKeybindingService } from "../platform/keybindingService";
 import { ILicenseService } from "../platform/licenseService";
+import { INotificationService } from "../platform/notificationService";
 import { IPreferencesService } from "../platform/preferencesService";
 import {
   aboutQuery,
@@ -20,26 +22,25 @@ import {
   commandsQuery,
   compatibleKeyQuery,
   githubAccountQuery,
-  LIVE,
+  learnedQuery,
   modelsQuery,
+  notificationsQuery,
   queryClient,
 } from "../platform/query";
 import { useStore } from "../platform/state";
 import { IThemeService, themeNameFor, useTheme } from "../platform/themeService";
 import type { AuthStatus, CommandSetting, CommandSettings, KnownAgent, Prefs } from "../platform/types";
 import { IUpdateService, stepLabel } from "../platform/updateService";
-import { useServerSwitch } from "../platform/useServerSwitch";
 import { useService, useServices } from "../platform/useService";
-import { InstallMenu } from "../review/outline/InstallMenu";
-import { Dot, MOVING, STATE, whyNot } from "../review/outline/IntelStatus";
 import { Button } from "../ui/Button";
-import { Chip } from "../ui/Chip";
-import { Copy, NavArrowLeft, NavArrowRight, WarningTriangle } from "../ui/icons";
+import { Copy, NavArrowLeft, NavArrowRight } from "../ui/icons";
+import { Select } from "../ui/Select";
 import { Spinner } from "../ui/Spinner";
 import { Switch } from "../ui/Switch";
 import { Tooltip } from "../ui/Tooltip";
 import { keyOwner } from "./keyOwner";
-import { Features, LicenseSettings, TrialLink } from "./LicenseSettings";
+import { LicenseSettings, TrialLink } from "./LicenseSettings";
+import { ProTour } from "./ProTour";
 import { refreshConfig, useEntry } from "./SettingsConfig";
 import {
   Card,
@@ -52,7 +53,6 @@ import {
   SecretField,
   Section,
   Segmented,
-  Select,
   Setting,
   Status,
   TextField,
@@ -86,7 +86,7 @@ const MODES: { value: ColorMode; label: string }[] = [
 const DEFAULT_THEME: Record<ColorScheme, string> = { light: "night-owl-light", dark: "vesper" };
 
 const STEP =
-  "flex size-6 shrink-0 items-center justify-center rounded-chip text-ink-3 transition-transform active:scale-97 hover:bg-hover hover:text-ink";
+  "flex size-6 shrink-0 items-center justify-center rounded-chip text-ink-3 active:scale-97 hover:bg-hover hover:text-ink";
 
 /** A theme for one colour scheme: the list, and arrows to walk it with the example following. */
 function ThemeRow({ scheme }: { scheme: ColorScheme }) {
@@ -775,27 +775,26 @@ export function Ai() {
   );
 }
 
-/** A switch nit didn't save, as its row says it: "On wasn't saved: …", with Try again. */
-const switchNotSaved = ({ why, on }: { why: string; on: boolean }, retry: () => void) => ({
-  said: `${on ? "On" : "Off"} wasn't saved: ${why.replace(/\.?$/, ".")}`,
-  retry,
-});
+/** A switch nit didn't save, in a toast that offers to try again. */
+const useSwitchNotSaved = () => {
+  const notifications = useService(INotificationService);
+  return (label: string, on: boolean, error: unknown, again: () => void) =>
+    notifications.error(`Couldn't turn ${on ? "on" : "off"} “${label}”`, { why: reasonOf(error), again });
+};
 
 /** What co-review has learned from the proposals dismissed in this repository, and a way to forget it. */
 function Learned() {
   const { review } = useSettingsRepo();
-  const key = ["learned", review ?? ""];
-  const q = useQuery({ queryKey: key, queryFn: () => api.learned(review), enabled: !!review, ...LIVE });
+  const q = useQuery({ ...learnedQuery(review), enabled: !!review });
   const learned = q.data;
-  const [refused, setRefused] = useState<string | null>(null);
+  const notifications = useService(INotificationService);
   // The button shows it is working while this runs.
   const forget = async () => {
     try {
       await api.clearLearned(review);
-      setRefused(null);
-      queryClient.setQueryData(key, { lines: [], count: 0 });
+      queryClient.setQueryData(learnedQuery(review).queryKey, { lines: [], count: 0 });
     } catch (e) {
-      setRefused(e instanceof Error ? e.message : "nit didn't answer.");
+      notifications.error("Couldn't forget what co-review learned", { why: reasonOf(e), again: () => void forget() });
     }
   };
   // Learned in one repository: nothing to show before nit has reviewed one.
@@ -816,9 +815,6 @@ function Learned() {
               : "Nothing yet. When you dismiss proposed comments, co-review learns to raise fewer like them, here on this machine."
           }
           find="learned dismissed proposals forget co-review memory"
-          failed={
-            refused ? { said: `Not forgotten: ${refused.replace(/\.?$/, ".")}`, retry: () => void forget() } : undefined
-          }
         >
           {learned?.count ? (
             <Button tone="ghost" size="sm" className="-mr-1.5" onClick={() => forget()}>
@@ -827,7 +823,7 @@ function Learned() {
           ) : null}
         </Row>
         {learned?.lines.length ? (
-          <ul className="flex flex-col gap-0.5 px-4 pb-3">
+          <ul className="flex flex-col gap-0.5 pb-3">
             {learned.lines.map((line) => (
               <li key={line} title={line} className="truncate text-caption text-ink-2">
                 {line}
@@ -933,7 +929,7 @@ function OpenFromGitHub() {
       <a
         ref={link}
         title="Drag to your bookmarks bar"
-        className="inline-flex h-7 shrink-0 cursor-grab items-center rounded-control bg-surface px-2.5 text-body font-medium whitespace-nowrap text-ink shadow-raised transition hover:wash-hover"
+        className="inline-flex h-7 shrink-0 cursor-grab items-center rounded-control bg-surface px-2.5 text-body font-medium whitespace-nowrap text-ink shadow-raised hover:wash-hover"
       >
         Open in nit
       </a>
@@ -1099,161 +1095,6 @@ export function Commands() {
   );
 }
 
-// ---------- Languages
-
-/** The languages nit reads itself, by the names the server gives its grammars, as the docs list them (web/docs/pages/definitions.md). */
-const LANGUAGES: Record<string, string> = {
-  typescript: "TypeScript",
-  tsx: "TSX",
-  javascript: "JavaScript",
-  python: "Python",
-  go: "Go",
-  rust: "Rust",
-  java: "Java",
-  csharp: "C#",
-  ruby: "Ruby",
-  php: "PHP",
-  cpp: "C and C++",
-  zig: "Zig",
-};
-
-/** The states worth a word beside the dot; off and waiting are said by the switch. */
-const SAY = new Set<IntelProvider["state"]>([
-  "not-installed",
-  "installing",
-  "starting",
-  "loading",
-  "ready",
-  "restarting",
-  "off",
-]);
-
-/**
- * Every language server nit can run, one a row: a dot and a word for its state, and a switch.
- * This repository's languages first, then the others. The same states and routes as the popover
- * under the outline, which lists only this repository's.
- */
-export function Languages() {
-  const { review } = useSettingsRepo();
-  const q = useQuery({
-    queryKey: ["intel-status", review ?? "", "all"],
-    // With no repository, nit's own reading alone, from nit itself.
-    queryFn: () => api.intelStatus(undefined, true, review),
-    ...LIVE,
-    // Asked again while a server is on its way up.
-    refetchInterval: (x) => (x.state.data?.providers.some((p) => MOVING.has(p.state)) ? 1500 : false),
-  });
-  const servers = q.data?.providers.filter((p) => p.source === "lsp");
-  const here = servers?.filter((p) => p.inUse !== false) ?? [];
-  const others = servers?.filter((p) => p.inUse === false) ?? [];
-  // Every language nit reads with no server at all: the whole list, whatever this repository holds.
-  const read = q.data?.providers.find((p) => p.source === "tree-sitter")?.languages ?? [];
-  const { flipped, failed, flip, install } = useServerSwitch(q.refetch, review);
-  const server = (p: IntelProvider) => (
-    <Row
-      key={p.id}
-      label={p.name}
-      meta={p.version ?? undefined}
-      error={failed[p.id]}
-      doc={[p.program, p.languages.map((l) => `.${l}`).join(" ")].filter(Boolean).join(" · ")}
-      find={`lsp server language definition references hover ${p.program ?? ""} ${p.languages.join(" ")}`}
-      hint={whyNot(p)}
-    >
-      {/* A server that evaluates the branch's own build files says so before it's on;
-                one whose answers the checkout spoils says why. */}
-      {p.caution || p.warning ? (
-        <Tooltip side="top" label={[p.warning, p.caution].filter(Boolean).join(" ")}>
-          <span
-            role="img"
-            aria-label={[p.warning, p.caution].filter(Boolean).join(" ")}
-            className="flex shrink-0 pr-1 text-orange"
-          >
-            <WarningTriangle width={14} height={14} />
-          </span>
-        </Tooltip>
-      ) : null}
-      <span className="flex items-center gap-2 pr-1 text-body text-ink-2">
-        {p.state === "disabled" ? null : <Dot state={p.state} />}
-        {SAY.has(p.state) ? STATE[p.state] : <span className="sr-only">{STATE[p.state]}</span>}
-        {p.forAgent ? (
-          <Tooltip side="top" label="Started for the agent's tools in this review. It stays off for the repository.">
-            <span className="text-ink-3">for the agent</span>
-          </Tooltip>
-        ) : null}
-      </span>
-      {p.state === "installing" ? null : p.state !== "not-installed" ? (
-        <Switch
-          on={flipped[p.id] ?? p.enabled}
-          onChange={(on) => void flip(p, on)}
-          label={`${p.name} server for this repository${p.caution ? `. ${p.caution}` : ""}`}
-        />
-      ) : (
-        <InstallMenu server={p} onInstall={() => void install(p)} className="-mr-1.5 size-7" />
-      )}
-    </Row>
-  );
-  return (
-    <Page title="Languages" about="The languages nit reads, and the language servers it can ask for exact answers.">
-      {read.length ? (
-        <Section>
-          <Card>
-            <Row
-              label="nit's own reading"
-              doc="An outline, go to definition and references in every one of these, with nothing to install."
-              find={`tree-sitter syntax languages supported ${read.map((l) => LANGUAGES[l] ?? l).join(" ")}`}
-            >
-              <Status tone="bg-green" text="Always on" />
-            </Row>
-            <div className="flex flex-wrap gap-1.5 px-4 pb-3.5">
-              {read
-                .map((l) => LANGUAGES[l] ?? l)
-                .sort((a, b) => a.localeCompare(b))
-                .map((name) => (
-                  <Chip key={name}>{name}</Chip>
-                ))}
-            </div>
-          </Card>
-        </Section>
-      ) : null}
-      <Section
-        title="Language servers"
-        about="Types on hover, implementations and callers. On or off for each repository"
-        action={<RepoPicker />}
-      >
-        {!review ? (
-          <Card>
-            <Row
-              label="No repository yet"
-              doc="Language servers are turned on for one repository at a time. Run nit in one, and its servers show here."
-              find="lsp server language repository"
-            >
-              {null}
-            </Row>
-          </Card>
-        ) : servers ? (
-          <Card>{here.map(server)}</Card>
-        ) : q.isError ? (
-          <Card>
-            <Row label="Language servers" find="lsp">
-              <Status tone="bg-red" text="Couldn't be read" onCheck={() => void q.refetch()} />
-            </Row>
-          </Card>
-        ) : (
-          <Pending labels={["TypeScript", "Rust", "Python"]} />
-        )}
-      </Section>
-      {others.length ? (
-        <Section
-          title="Other language servers"
-          about="For languages this repository doesn't have. Turn one on if a review needs it"
-        >
-          <Card>{others.map(server)}</Card>
-        </Section>
-      ) : null}
-    </Page>
-  );
-}
-
 // ---------- MCP
 
 /**
@@ -1285,7 +1126,7 @@ function CopyCommand({ command }: { command: string }) {
       <button
         type="button"
         onClick={() => clipboard.copy(command, "the command")}
-        className="group/copy flex h-7 w-full min-w-0 items-center gap-2 rounded-control bg-field px-2 text-left inset-ring inset-ring-line transition hover:bg-hover active:scale-97"
+        className="group/copy flex h-7 w-full min-w-0 items-center gap-2 rounded-control bg-field px-2 text-left inset-ring inset-ring-line hover:bg-hover active:scale-97"
       >
         <span className="min-w-0 flex-1 truncate font-mono text-caption text-ink">{command}</span>
         <Copy width={14} height={14} className="shrink-0 text-ink-3 group-hover/copy:text-ink" />
@@ -1310,28 +1151,20 @@ function AgentSwitch({
 }) {
   const entry = useEntry(configKey);
   const [flipped, setFlipped] = useState<boolean>();
-  const [refused, setRefused] = useState<{ why: string; on: boolean } | null>(null);
+  const notSaved = useSwitchNotSaved();
   if (!entry) return null;
   const set = async (on: boolean) => {
     setFlipped(on);
     try {
       await api.setConfig(configKey, on);
-      setRefused(null);
     } catch (e) {
-      setRefused({ why: e instanceof Error ? e.message : "nit didn't answer.", on });
+      notSaved(label, on, e, () => void set(on));
     }
     refreshConfig();
     setFlipped(undefined);
   };
   return (
-    <Row
-      label={label}
-      doc={doc}
-      more={more}
-      configKey={configKey}
-      find={find}
-      failed={refused ? switchNotSaved(refused, () => void set(refused.on)) : undefined}
-    >
+    <Row label={label} doc={doc} more={more} configKey={configKey} find={find}>
       <Switch on={flipped ?? entry.value !== false} onChange={(on) => void set(on)} label={label} />
     </Row>
   );
@@ -1437,29 +1270,21 @@ function ConfigSwitch({
 }) {
   const entry = useEntry(configKey);
   const [flipped, setFlipped] = useState<boolean>();
-  const [refused, setRefused] = useState<{ why: string; on: boolean } | null>(null);
+  const notSaved = useSwitchNotSaved();
   if (!entry) return null;
   const set = async (value: boolean) => {
     setFlipped(value);
     try {
       await api.setConfig(configKey, value);
-      setRefused(null);
     } catch (e) {
-      setRefused({ why: e instanceof Error ? e.message : "nit didn't answer.", on: value });
+      notSaved(label, value, e, () => void set(value));
     }
     refreshConfig();
     after?.();
     setFlipped(undefined);
   };
   return (
-    <Row
-      label={label}
-      doc={doc}
-      more={more}
-      configKey={configKey}
-      find={find}
-      failed={refused ? switchNotSaved(refused, () => void set(refused.on)) : undefined}
-    >
+    <Row label={label} doc={doc} more={more} configKey={configKey} find={find}>
       <Switch on={flipped ?? on(entry.value)} onChange={(v) => void set(v)} label={label} disabled={disabled} />
     </Row>
   );
@@ -1526,46 +1351,34 @@ const browserPermission = () => (typeof Notification === "undefined" ? "unsuppor
 
 /** Where nit's notifications show: the system, or, where it can't, this browser for an open tab. */
 function NotificationReach() {
-  const status = useQuery({ queryKey: ["notifications"], queryFn: api.notifications, refetchInterval: 3000 });
+  const status = useQuery(notificationsQuery);
   const [browser, setBrowser] = useState(browserPermission);
-  // A test nit couldn't show: said on its row, with Try again.
-  const [unshown, setUnshown] = useState(false);
-  // What Allow or Open System Settings couldn't do: said on the row, with Try again, while the
-  // permission is still the one it was asked from (allowed by hand meanwhile, it no longer stands).
-  const [refused, setRefused] = useState<{ said: string; retry: () => void; reach: string } | null>(null);
+  const notifications = useService(INotificationService);
   const s = status.data;
   if (!s) return null;
   // Returned, so the button shows it under way; a refusal is said here, not dropped by the button.
-  const attempt = (work: () => Promise<unknown>, fallback: string): Promise<void> =>
+  const attempt = (work: () => Promise<unknown>, failed: string): Promise<void> =>
     work().then(
-      () => setRefused(null),
-      (e) =>
-        setRefused({
-          said: e instanceof Error && e.message ? e.message : fallback,
-          retry: () => void attempt(work, fallback),
-          reach: s.reach,
-        }),
+      () => undefined,
+      (e) => notifications.error(failed, { why: reasonOf(e), again: () => void attempt(work, failed) }),
     );
   const mac = s.os === "macos";
   const said = REACH[s.reach];
   const test = async () => {
     const answer = await api.testNotification().catch(() => null);
-    setUnshown(!answer?.shown);
+    if (!answer?.shown) notifications.error("The test notification didn't show", { again: () => void test() });
     void status.refetch();
   };
   const action =
     s.reach === "denied" && mac ? (
-      <Button
-        size="sm"
-        onClick={() => attempt(() => api.openSystemNotifications(), "nit couldn't open System Settings.")}
-      >
+      <Button size="sm" onClick={() => attempt(() => api.openSystemNotifications(), "Couldn't open System Settings")}>
         Open System Settings
       </Button>
     ) : s.reach === "not-asked" ? (
       <Button
         size="sm"
         onClick={() =>
-          attempt(() => api.askNotifications().then(() => status.refetch()), "nit couldn't ask for notifications.")
+          attempt(() => api.askNotifications().then(() => status.refetch()), "Couldn't ask for notifications")
         }
       >
         Allow
@@ -1588,13 +1401,6 @@ function NotificationReach() {
               : "Shown by the system, with nit's name and icon. A click opens what it is about in nit."
         }
         find="permission system allow os macos linux desktop"
-        failed={
-          unshown
-            ? { said: "The test notification didn't show.", retry: () => void test() }
-            : refused?.reach === s.reach
-              ? refused
-              : undefined
-        }
       >
         <span className="flex items-center gap-3">
           <Status tone={said.tone} text={mac ? said.mac : said.other} />
@@ -1697,15 +1503,14 @@ export function About() {
   useUpdateProgress();
   // The switch moves at once; the answer, or a failure, puts it where the server has it.
   const [flipped, setFlipped] = useState<boolean>();
-  const [refused, setRefused] = useState<{ why: string; on: boolean } | null>(null);
+  const notSaved = useSwitchNotSaved();
   const a = q.data;
   const startAtLogin = async (on: boolean) => {
     setFlipped(on);
     try {
       await api.setLoginService(on);
-      setRefused(null);
     } catch (e) {
-      setRefused({ why: e instanceof Error ? e.message : "nit didn't answer.", on });
+      notSaved("Start at login", on, e, () => void startAtLogin(on));
     }
     await q.refetch();
     setFlipped(undefined);
@@ -1714,7 +1519,7 @@ export function About() {
     <Page
       title="About"
       about="This nit, and how it runs on your machine."
-      mark={<img src={icon} alt="" width={36} height={36} className="size-9" />}
+      mark={<img src={icon} alt="" width={20} height={20} className="size-5 shrink-0" />}
     >
       <Section>
         {a ? (
@@ -1771,7 +1576,6 @@ export function About() {
               label="Start at login"
               doc="nit is there when you log in."
               find="service launch boot background daemon startup"
-              failed={refused ? switchNotSaved(refused, () => void startAtLogin(refused.on)) : undefined}
             >
               <Switch on={flipped ?? a.service} onChange={(on) => void startAtLogin(on)} label="Start nit at login" />
             </Row>
@@ -1799,10 +1603,10 @@ export function Pro() {
     <Page
       title="nit Pro"
       about="The AI features: co-review, questions, reading order, and nit's code tools for your own agent."
-      mark={<img src={icon} alt="" width={36} height={36} className="size-9" />}
+      mark={<img src={icon} alt="" width={20} height={20} className="size-5 shrink-0" />}
       action={<TrialLink />}
     >
-      <Features />
+      <ProTour />
       <LicenseSettings />
     </Page>
   );

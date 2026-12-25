@@ -938,20 +938,12 @@ impl Inner {
 
     /// A changed file a tool call read, counted once, for the job's progress.
     fn count_read(&self, target: &str, changed: &HashSet<&str>, read: &Mutex<HashSet<String>>) {
-        let mut seen = read.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = seen.len();
-        for at in target.split(" | ") {
-            let path = at.split_once(':').map_or(at, |(p, _)| p).trim();
-            if changed.contains(path) {
-                seen.insert(path.to_owned());
-            }
-        }
-        let now = seen.len();
-        drop(seen);
-        if now > before {
+        let mut new = newly_read(target, changed, read);
+        if !new.is_empty() {
             self.update_job(|job| {
                 if let Some(p) = job.progress.as_mut() {
-                    p.read = now;
+                    p.seen.append(&mut new);
+                    p.read = p.seen.len();
                 }
             });
             self.tell_job();
@@ -1531,6 +1523,17 @@ impl Agent {
     }
 }
 
+/// The changed files a tool call reads that none read before it, which `read` then holds.
+fn newly_read(target: &str, changed: &HashSet<&str>, read: &Mutex<HashSet<String>>) -> Vec<String> {
+    let mut seen = read.lock().unwrap_or_else(PoisonError::into_inner);
+    target
+        .split(" | ")
+        .map(|at| at.split_once(':').map_or(at, |(p, _)| p).trim())
+        .filter(|path| changed.contains(path) && seen.insert((*path).to_owned()))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1965,6 +1968,20 @@ mod tests {
             |_| {},
             None,
         )
+    }
+
+    /// The page draws what was read as it is read: each changed file once, in the order it came.
+    #[test]
+    fn a_changed_file_is_counted_once_in_the_order_it_was_first_read() {
+        let changed = HashSet::from(["a.ts", "b.ts", "c.ts"]);
+        let read = Mutex::new(HashSet::new());
+        let first = newly_read("b.ts:1-40 | lib/other.ts", &changed, &read);
+        let second = newly_read("a.ts | b.ts:80", &changed, &read);
+        assert_eq!(
+            (first, second),
+            (vec!["b.ts".to_owned()], vec!["a.ts".to_owned()])
+        );
+        assert_eq!(read.into_inner().unwrap().len(), 2);
     }
 
     /// A review in parts keeps what the parts that finished found, and says which didn't.

@@ -1,6 +1,6 @@
 import { detectPlatform } from "@tanstack/react-hotkeys";
 import { scheduleAtNextFrame } from "../base/async";
-import { openAtYourReview, toggleSheet } from "../conversation/sheets";
+import { openAtYourReview, showPage, showPane, toggleReview, toggleRightPane } from "../conversation/sheets";
 import { openDocs } from "../docs/links";
 import type { DocsPageId } from "../docs/toc";
 import type { Action } from "../platform/actionRegistry";
@@ -30,7 +30,7 @@ import { ISuggestionService } from "../platform/suggestionService";
 import { LENSES } from "../platform/types";
 import { IUpdateService } from "../platform/updateService";
 import { hasAdjacentFile, IViewedService } from "../platform/viewedService";
-import { doesSplitFit, openLineMenu, pageCode } from "../review/code-view";
+import { doesSplitFit, openLineMenu, pageCode, revealCode } from "../review/code-view";
 import {
   abortMerge,
   canDeleteFile,
@@ -68,6 +68,7 @@ import {
   EditPencil,
   Enlarge,
   Expand,
+  GitBranch,
   GitCompare,
   GitMerge,
   GitPullRequest,
@@ -134,19 +135,25 @@ const AT_THE_CURSOR = new Set([
   "open-in-editor",
   "line-menu",
 ]);
+/** The line you picked, back on screen if you scrolled away: what opens under it is seen. */
+const showCursor = () => {
+  const { cursor } = getState();
+  if (cursor) revealCode?.(cursor);
+};
 /** A page, as a browser's Space goes: less an eighth, so the lines at the edge stay in sight. */
 const PAGE = 0.875;
 // Vim's Ctrl+F, B, D and U are free on a Mac; elsewhere the browser's own (find, bookmark, source).
 const vimKeys = (k: string) => (detectPlatform() === "mac" ? [k] : []);
 
-/** The code is covered: by the search, or by what an AI pass changed. */
-const isCodeCovered = () => getState().searchOpen || (getState().view === "agent" && !getState().browse);
+/** The code is covered: by the overview or the commits, or by what an AI pass changed. */
+const isCodeCovered = () =>
+  getState().prOpen || getState().commitsOpen || (getState().view === "agent" && !getState().browse);
 
 // The conflict view has its own keys; of the review's, only what is about the page itself.
 const IN_CONFLICTS = new Set(["settings", "shortcuts", "update", "whats-new"]);
 const inConflicts = () => getState().view === "conflicts";
 
-/** The docs' page for where you are: the merge view, search, or the panel that is open. */
+/** The docs' page for where you are: the merge view, search, or the page or pane that is open. */
 function docsHere(): DocsPageId | undefined {
   const s = getState();
   if (inConflicts()) return "merge-conflicts";
@@ -170,6 +177,15 @@ const WITH_NOTHING = new Set([
   "open-on-host",
   "conflicts",
   "change-base",
+  "search",
+  "files",
+  "filter-files",
+  "sidebar",
+  "outline",
+  "pull-request",
+  "commits",
+  "comments",
+  "agent-panel",
 ]);
 const nothingToReview = () => {
   const s = getState();
@@ -386,7 +402,10 @@ export const actions: Action[] = [
     icon: <ChatPlusIn />,
     // A picture has no lines to comment on: C comments on the file.
     when: () => !!getState().cursor,
-    run: (services) => services.get(IDraftsService).startComment(),
+    run: (services) => {
+      showCursor();
+      services.get(IDraftsService).startComment();
+    },
   },
   {
     id: "comment-file",
@@ -506,7 +525,7 @@ export const actions: Action[] = [
     },
     keys: ["Mod+Shift+Enter"],
     icon: <ChatLines />,
-    run: () => toggleSheet("review"),
+    run: toggleReview,
   },
   {
     id: "comment-now",
@@ -575,11 +594,26 @@ export const actions: Action[] = [
   {
     id: "pull-request",
     group: "Review",
-    label: "Pull request",
+    label: "Overview",
     keys: ["g p"],
     icon: <GitPullRequest />,
-    when: onPullRequest,
-    run: () => toggleSheet("pr"),
+    run: () => showPage("overview"),
+  },
+  {
+    id: "commits",
+    group: "Review",
+    label: "Commits",
+    keys: ["g h"],
+    icon: <GitBranch />,
+    run: () => showPage("commits"),
+  },
+  {
+    id: "comments",
+    group: "Review",
+    label: "Comments",
+    keys: ["g m"],
+    icon: <ChatLines />,
+    run: () => showPane("comments"),
   },
   pro({
     id: "guide",
@@ -609,7 +643,10 @@ export const actions: Action[] = [
     keys: ["Mod+i"],
     icon: <Sparks />,
     when: () => !!getState().cursor && !getState().browse,
-    run: (services) => services.get(IJobService).startAsk(),
+    run: (services) => {
+      showCursor();
+      services.get(IJobService).startAsk();
+    },
   }),
   {
     id: "accept-proposal",
@@ -630,7 +667,7 @@ export const actions: Action[] = [
     keys: ["Mod+Shift+i"],
     icon: <Sparks />,
     // Always: a first co-review starts from the panel, before there is anything in it.
-    run: () => setState({ agentOpen: true }),
+    run: () => showPane("ai"),
   },
   {
     id: "suggest",
@@ -640,6 +677,7 @@ export const actions: Action[] = [
     icon: <EditPencil />,
     when: () => getState().cursor?.side === "additions",
     run: (services) => {
+      showCursor();
       services.get(IDraftsService).startComment();
       const id = getState().editing;
       if (id) void services.get(ISuggestionService).startSuggestion(id);
@@ -834,6 +872,7 @@ export const actions: Action[] = [
     run: (services) => {
       // At once when the tree is on screen, so the letters typed right after / land in the box.
       if (tree.openSearch && isFilesPanelShown(getState())) return tree.openSearch();
+      setState({ searchOpen: false });
       services.get(ILayoutService).showPanel("files", true);
       // The reading-order list has no filter; Go to file covers it there.
       scheduleAtNextFrame(() => (tree.openSearch ? tree.openSearch() : setState({ palette: "files" })));
@@ -949,7 +988,7 @@ export const actions: Action[] = [
   {
     id: "sidebar",
     group: "View",
-    label: "Toggle file list",
+    label: "Toggle the left pane",
     keys: ["Mod+\\"],
     icon: <SidebarCollapse />,
     run: (services) => services.get(ILayoutService).showPanel("files"),
@@ -978,10 +1017,10 @@ export const actions: Action[] = [
   {
     id: "outline",
     group: "View",
-    label: "Toggle outline",
+    label: "Toggle the right pane",
     keys: ["O"],
     icon: <SidebarExpand />,
-    run: (services) => services.get(ILayoutService).showPanel("outline"),
+    run: toggleRightPane,
   },
   {
     id: "focus",

@@ -1,5 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type IntelProvider } from "./api";
+import { reasonOf } from "./errors";
+import { INotificationService } from "./notificationService";
+import { useService } from "./useService";
 
 /** A record without one key. */
 const without = <T>(record: Record<string, T>, key: string) => {
@@ -11,26 +14,54 @@ const without = <T>(record: Record<string, T>, key: string) => {
 /**
  * Turning a language server on or off, and installing one, for the outline's status and Settings →
  * Languages: the switch moves at once and the server's answer follows. A refusal puts the switch
- * back where the server has it, and `failed` says why for that server's row.
+ * back where the server has it. That, and an install you started here that fails, are said in a
+ * toast, with Try again. `providers` is what `refetch` brings.
  */
-export function useServerSwitch(refetch: () => Promise<unknown>, review?: string | null) {
+export function useServerSwitch(
+  providers: readonly IntelProvider[] | undefined,
+  refetch: () => Promise<unknown>,
+  review?: string | null,
+) {
+  const notifications = useService(INotificationService);
   const [flipped, setFlipped] = useState<Record<string, boolean>>({});
-  const [failed, setFailed] = useState<Record<string, string>>({});
-  const settle = async (p: IntelProvider, asked: Promise<unknown>, refused: string) => {
-    try {
-      await asked;
-      setFailed((f) => without(f, p.id));
-      await refetch();
-    } catch (e) {
-      setFailed((f) => ({ ...f, [p.id]: e instanceof Error ? e.message : refused }));
-    }
-  };
+  // The installs started here, each until it ends.
+  const [started, setStarted] = useState<Record<string, true>>({});
+
+  const sayFailed = (p: IntelProvider, why: string) =>
+    notifications.error(notInstalled(p), { why, again: () => void install(p) });
+
   const flip = async (p: IntelProvider, on: boolean) => {
     if (p.id in flipped) return;
     setFlipped((f) => ({ ...f, [p.id]: on }));
-    await settle(p, api.intelSwitch(p.id, on, review), "Couldn't switch the server.");
+    try {
+      await api.intelSwitch(p.id, on, review);
+      await refetch();
+    } catch (e) {
+      notifications.error(`Couldn't turn ${on ? "on" : "off"} the ${p.name} server`, {
+        why: reasonOf(e),
+        again: () => void flip(p, on),
+      });
+    }
     setFlipped((f) => without(f, p.id));
   };
-  const install = (p: IntelProvider) => settle(p, api.intelInstall(p.id, review), "Couldn't start the install.");
-  return { flipped, failed, flip, install };
+  const install = async (p: IntelProvider) => {
+    notifications.retractError(notInstalled(p));
+    try {
+      await api.intelInstall(p.id, review);
+      await refetch();
+      setStarted((s) => ({ ...s, [p.id]: true }));
+    } catch (e) {
+      sayFailed(p, reasonOf(e));
+    }
+  };
+
+  const ended = providers?.find((p) => started[p.id] && p.state !== "installing");
+  useEffect(() => {
+    if (!ended) return;
+    setStarted((s) => without(s, ended.id));
+    if (ended.installFailed) sayFailed(ended, ended.installFailed);
+  });
+  return { flipped, flip, install };
 }
+
+const notInstalled = (p: IntelProvider) => `Couldn't set up the ${p.name} server`;

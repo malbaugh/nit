@@ -9,11 +9,14 @@ export function Segmented<T extends string>({
   options,
   onChange,
   label,
+  size = "md",
 }: {
   value: T;
   options: { value: T; label: string; icon: ReactNode; keys?: string }[];
   onChange: (v: T) => void;
   label: string;
+  /** `sm` for a 36px strip. */
+  size?: "md" | "sm";
 }) {
   return (
     <ToggleGroup
@@ -22,14 +25,14 @@ export function Segmented<T extends string>({
       onValueChange={(v) => {
         if (v[0]) onChange(v[0] as T);
       }}
-      className="flex h-7 items-center gap-px rounded-control bg-field p-0.5 inset-ring inset-ring-line"
+      className="flex items-center gap-0.5"
     >
       {options.map((o) => (
         <Tooltip key={o.value} label={o.label} keys={o.keys}>
           <Toggle
             value={o.value}
             aria-label={o.label}
-            className="flex h-6 w-7 items-center justify-center rounded-chip text-ink-2 transition-colors hover:text-ink data-pressed:bg-overlay data-pressed:text-ink data-pressed:shadow-raised"
+            className={`flex ${size === "sm" ? "size-6" : "size-7"} items-center justify-center rounded-control text-ink-3 hover:text-ink data-pressed:bg-selected data-pressed:text-ink`}
           >
             {o.icon}
           </Toggle>
@@ -66,7 +69,7 @@ export function TextSegmented<T extends string>({
           key={o.value}
           value={o.value}
           disabled={o.disabled}
-          className="h-6 rounded-chip px-2 text-caption font-medium text-ink-3 transition-colors enabled:hover:text-ink disabled:opacity-45 data-pressed:bg-selected data-pressed:text-ink"
+          className="h-6 rounded-chip px-2 text-caption font-medium text-ink-3 enabled:hover:text-ink disabled:opacity-45 data-pressed:bg-selected data-pressed:text-ink"
         >
           {o.label}
         </Toggle>

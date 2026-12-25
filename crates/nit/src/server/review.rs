@@ -17,6 +17,7 @@ use sha1::{Digest, Sha1};
 
 use super::api::{fail, internal, ok, q, ApiError, ApiResult, Q};
 use super::marks;
+use super::shape;
 use super::state::{AppState, Shared};
 use nit_ai::coreview::{place_guide, FileDiffs};
 use nit_ai::guidelines::changed_paths;
@@ -215,11 +216,11 @@ impl Sorted {
 }
 
 /// One file's part of a patch: where it is, where its header ends, and its added and removed lines.
-struct Part {
-    at: std::ops::Range<usize>,
+pub(super) struct Part {
+    pub(super) at: std::ops::Range<usize>,
     head: usize,
-    add: u32,
-    del: u32,
+    pub(super) add: u32,
+    pub(super) del: u32,
 }
 
 /// A patch this size or smaller is sent with the file list. A bigger one is fetched apart, once
@@ -228,7 +229,7 @@ const INLINE: usize = 4 << 20;
 
 /// Each file's part of a git patch, as the page splits it: from one `diff --git` line to the
 /// next, the header up to the first hunk, and the hunks' lines that start with `+` and `-`.
-fn parts_of(patch: &str) -> Vec<Part> {
+pub(super) fn parts_of(patch: &str) -> Vec<Part> {
     let b = patch.as_bytes();
     let starts: Vec<usize> = b
         .starts_with(b"diff --git")
@@ -355,6 +356,17 @@ async fn sorted(
     sorted
 }
 
+fn keep_shape(s: &AppState, sorted: &Sorted) {
+    shape::keep(
+        s,
+        &sorted.patch,
+        &sorted.parts,
+        &sorted.text,
+        &sorted.cats,
+        sorted.rev.clone(),
+    );
+}
+
 /// The comments the page can show: all but a finding still waiting on a file the review doesn't
 /// show. Its file was renamed or deleted, often in fixing it, or is set aside: there is nothing to
 /// take you to, or to answer it on. It is kept, and comes back with its file.
@@ -369,6 +381,25 @@ fn on_shown_files(drafts: Vec<nit_app::types::Draft>, patch: &str) -> Vec<nit_ap
         .collect()
 }
 
+/// Reads the change anew for the Launchpad: how much there is to read, with what you chose to hide
+/// left out as a page leaves it out, and its rating.
+pub async fn read_again(s: &AppState) {
+    let prefs = nit_app::conf::prefs(&ConfigFile::shared().get().config);
+    let hide: BTreeSet<String> = [
+        (prefs.hide_whitespace, "space"),
+        (prefs.hide_layout, "layout"),
+        (prefs.hide_trailing_commas, "commas"),
+        (prefs.hide_import_order, "imports"),
+    ]
+    .into_iter()
+    .filter(|(is_hidden, _)| *is_hidden)
+    .map(|(_, kind)| kind.to_owned())
+    .collect();
+    let sorted = sorted(s, &hide, &|_| ()).await;
+    keep_shape(s, &sorted);
+    super::rating::rate_now(s, true).await;
+}
+
 /// The review as it stands. A page that has the patch already says so (`have`, its fingerprint)
 /// and isn't sent the file list and the patch again: megabytes, each time you come back to a tab.
 async fn build_review(
@@ -380,6 +411,8 @@ async fn build_review(
     let seen = s.follow_branch().await;
     let sorted = sorted(s, hide, say).await;
     let (text, all) = (&sorted.text, &sorted.all);
+
+    keep_shape(s, &sorted);
 
     let step = Step::start(say, "Placing your comments".into());
     let (viewed, changed_since_viewed) = viewed_now(s, text, &sorted.patch);
@@ -500,7 +533,7 @@ pub(super) async fn file(State(s): State<Shared>, Query(query): Q) -> ApiResult 
 }
 
 /// The images the diff shows as pictures (`web/review/ImageDiff.tsx` keeps the same list).
-fn image_type(path: &str) -> Option<&'static str> {
+pub(super) fn image_type(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "png" => "image/png",
@@ -516,7 +549,7 @@ fn image_type(path: &str) -> Option<&'static str> {
 }
 
 /// A picture's own headers: its type, and no script for an SVG opened on its own in nit's origin.
-fn picture_headers(kind: &'static str) -> HeaderMap {
+pub(super) fn picture_headers(kind: &'static str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(kind));
     headers.insert(
@@ -534,8 +567,8 @@ fn picture_headers(kind: &'static str) -> HeaderMap {
     headers
 }
 
-/// One side of a picture: the old side at the merge base, the new one in the working tree.
-async fn picture_bytes(s: &AppState, old: bool, path: &str) -> Result<Option<Vec<u8>>, ApiError> {
+/// One side of a file: the old side at the merge base, the new one in the working tree.
+async fn side_bytes(s: &AppState, old: bool, path: &str) -> Result<Option<Vec<u8>>, ApiError> {
     if old {
         return Ok(git::bytes_at_ref(&s.root, &s.merge_base(), path).await);
     }
@@ -543,12 +576,26 @@ async fn picture_bytes(s: &AppState, old: bool, path: &str) -> Result<Option<Vec
     Ok(tokio::fs::read(file).await.ok())
 }
 
+/// How large a file is on each side, in bytes; null on a side that doesn't have it.
+pub(super) async fn sizes(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    let path = q(&query, "path");
+    let prev = Some(q(&query, "prev"))
+        .filter(|p| !p.is_empty())
+        .unwrap_or(path);
+    if !s.valid_path(path) || !s.valid_path(prev) {
+        return Err(fail(400, "invalid path"));
+    }
+    let (old, new) = tokio::try_join!(side_bytes(&s, true, prev), side_bytes(&s, false, path))?;
+    let size = |bytes: Option<Vec<u8>>| bytes.map(|b| b.len());
+    ok(json!({"old": size(old), "new": size(new)}))
+}
+
 pub(super) async fn image(State(s): State<Shared>, Query(query): Q) -> ApiResult {
     let path = q(&query, "path");
     let Some(kind) = image_type(path).filter(|_| s.valid_path(path)) else {
         return Err(fail(400, "not an image in this repo"));
     };
-    let Some(bytes) = picture_bytes(&s, q(&query, "side") == "old", path).await? else {
+    let Some(bytes) = side_bytes(&s, q(&query, "side") == "old", path).await? else {
         return Err(fail(404, "not on that side"));
     };
     Ok((picture_headers(kind), bytes).into_response())
@@ -570,8 +617,8 @@ pub(super) async fn image_diff(State(s): State<Shared>, Query(query): Q) -> ApiR
         return Err(fail(400, "not an image in this repo"));
     }
     let (Some(old), Some(new)) = (
-        picture_bytes(&s, true, prev).await?,
-        picture_bytes(&s, false, path).await?,
+        side_bytes(&s, true, prev).await?,
+        side_bytes(&s, false, path).await?,
     ) else {
         return Err(fail(404, "not on both sides"));
     };

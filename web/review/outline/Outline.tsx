@@ -4,7 +4,6 @@ import { type ListRange, Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { FileCoReview, useFileCoReview } from "../../ai/FileCoReview";
 import { scheduleAtNextFrame } from "../../base/async";
 import { IClipboardService } from "../../platform/clipboardService";
-import { DEFAULT_WIDTHS, ILayoutService, isOutlinePanelShown } from "../../platform/layoutService";
 import { changedLines } from "../../platform/lines";
 import { ILookupService } from "../../platform/lookupService";
 import { enclosingSymbolsOf, INavigationService } from "../../platform/navigationService";
@@ -18,12 +17,9 @@ import { EmptyLine } from "../../ui/EmptyState";
 import { Field } from "../../ui/Field";
 import { fuzzyMatch, paintMatches } from "../../ui/fuzzyMatch";
 import { IconButton } from "../../ui/IconButton";
-import { ArrowRight, Copy, List, Search, SidebarCollapse, SidebarExpand } from "../../ui/icons";
+import { ArrowRight, Copy, Funnel, List, Search } from "../../ui/icons";
 import { type MenuItem, RightClick } from "../../ui/Menu";
-import { Resizer } from "../../ui/Resizer";
 import { TextSegmented } from "../../ui/Segmented";
-import { Tabs } from "../../ui/Tabs";
-import { IntelStatus } from "./IntelStatus";
 import { buildOutline, type Entry, jumpTarget } from "./outline-model";
 
 /**
@@ -54,20 +50,6 @@ const KIND: Record<string, { letter: string; color: string }> = {
 };
 const kindOf = (k: string) => KIND[k] ?? { letter: k.slice(0, 1), color: "var(--ink-2)" };
 
-/**
- * Hides or shows the outline (O). It sits in the outline's header while open and at the right
- * of the code header while closed, mirroring the file list's toggle on the left.
- */
-export function OutlineToggle() {
-  const layout = useService(ILayoutService);
-  const open = useStore(isOutlinePanelShown);
-  return (
-    <IconButton label={open ? "Hide outline" : "Show outline"} keys="O" onClick={() => layout.showPanel("outline")}>
-      {open ? <SidebarCollapse className="-scale-x-100" /> : <SidebarExpand className="-scale-x-100" />}
-    </IconButton>
-  );
-}
-
 /** Right-click on a symbol: go to it, find its references, copy its name. */
 function symbolMenu(target: Element, lookups: ILookupService, clipboard: IClipboardService): MenuItem[] | null {
   const row = target.closest<HTMLElement>("[data-symbol]");
@@ -95,7 +77,7 @@ function symbolMenu(target: Element, lookups: ILookupService, clipboard: IClipbo
 }
 
 type Item = { entry: Entry; side: Side; removed?: boolean } | { heading: string };
-const ListPad = () => <div className="h-1.5" />;
+const ListPad = () => <div className="h-1" />;
 
 /** How long the last file's outline stays while the next one's is read, before the wait is said. */
 const HELD_MS = 200;
@@ -109,11 +91,27 @@ function outlineOf(file: FileDiffMetadata | undefined, outline: Outline | undefi
   return buildOutline(outline.new ?? [], file.type === "new" ? [] : outline.old, added, gone);
 }
 
+/** The symbol the cursor is in, as the file has it now: on a removed line, the one of that name it became. */
+function symbolAt(outline: Outline | undefined, { side, line }: { side: Side; line: number }) {
+  if (side === "additions") return enclosingSymbolsOf(outline?.new, line).at(-1);
+  const was = enclosingSymbolsOf(outline?.old, line).at(-1);
+  const away = (s: { line: number }) => Math.abs(s.line - line);
+  return outline?.new?.filter((s) => s.name === was?.name).sort((a, b) => away(a) - away(b))[0];
+}
+
+/** What the button that keeps only the changed symbols says: how many there are, or why it does nothing. */
+function changedLabel(view: ReturnType<typeof outlineOf>) {
+  if (!view) return "Only changed symbols";
+  const { changedCount: changed, all } = view;
+  if (!changed) return "No symbols changed in this file";
+  if (changed === all.length) return "Every symbol in this file changed";
+  return `Only changed symbols: ${changed} of ${all.length}`;
+}
+
 export function OutlinePanel() {
   const navigation = useService(INavigationService);
   const lookups = useService(ILookupService);
   const clipboard = useService(IClipboardService);
-  const layout = useService(ILayoutService);
   const browse = useStore((s) => s.browse);
   // A file opened outside the review has symbols but no changes.
   const openFile = useStore((s) => (s.browse ? undefined : currentFileOf(s)));
@@ -135,29 +133,23 @@ export function OutlinePanel() {
   // Once the change has a co-review, what it said of the file you are on has a tab beside the outline.
   const reviewed = useStore((s) => !!s.data?.coreview) && !browse;
   const coReview = useFileCoReview(openFile?.name);
-  const [wanted, setTab] = useState<"outline" | "coreview">("outline");
-  const tab = reviewed ? wanted : "outline";
+  const [tab, setTab] = useState<"outline" | "coreview">("outline");
   const [filter, setFilter] = useState("");
-  // The filter's field takes a row of a narrow panel, so it is there only while you filter.
-  const [filtering, setFiltering] = useState(false);
-  const closeFilter = () => {
-    setFilter("");
-    setFiltering(false);
-  };
-  const width = useStore((s) => s.widths.outline);
-
   const view = outlineOf(file, outline);
 
-  const here =
-    !isHeld && cursor?.side === "additions" ? enclosingSymbolsOf(outline?.new, cursor.line).at(-1) : undefined;
+  const here = isHeld || !cursor ? undefined : symbolAt(outline, cursor);
   const onlyChanged = changedFirst && !!view?.changedCount;
+  // Read, and there is nothing in it to list or filter.
+  const isEmpty = !!outline && !view?.all.length && !view?.removed.length;
+  const isChoice = !!view && view.changedCount > 0 && view.changedCount < view.all.length;
   const shown = view ? (onlyChanged ? view.all.filter((e) => e.status) : view.all) : [];
   // Filtering flattens the tree and ranks by fzf; matched letters are painted, not wrapped.
   const q = filter.trim();
   const found = q ? fuzzyMatch(shown, q, (e) => e.name) : null;
   const rows = found ? found.map((r) => ({ ...r.item, depth: 0 })) : shown;
   // One virtualized list: a file can have thousands of symbols, and only the visible rows are drawn.
-  const removed = view?.removed ?? [];
+  const gone = q ? fuzzyMatch(view?.removed ?? [], q, (e) => e.name) : null;
+  const removed = gone ? gone.map((r) => r.item) : (view?.removed ?? []);
   const items: Item[] = [
     ...rows.map((entry) => ({ entry, side: "additions" as const })),
     ...(removed.length ? [{ heading: "Removed" }] : []),
@@ -167,7 +159,7 @@ export function OutlinePanel() {
   const list = useRef<VirtuosoHandle>(null);
   const visible = useRef<ListRange>({ startIndex: 0, endIndex: 0 });
   // Matched letters are painted with CSS highlights; rows mount as they scroll in, so repaint then too.
-  const marks = new Map(found?.map((r) => [`${r.item.line}:${r.item.name}`, r.positions]));
+  const marks = new Map([...(found ?? []), ...(gone ?? [])].map((r) => [`${r.item.line}:${r.item.name}`, r.positions]));
   const paint = () => paintMatches("nit-outline", scroller.current, marks);
   useEffect(() => paintMatches("nit-outline", scroller.current, marks), [marks]);
   useEffect(() => () => void CSS.highlights?.delete("nit-outline"), []);
@@ -190,53 +182,31 @@ export function OutlinePanel() {
   }, [hereIndex]);
 
   return (
-    <aside
-      className="relative flex min-h-0 max-w-[30vw] shrink-0 flex-col bg-canvas shadow-hairline-l max-[1099px]:max-w-[calc(100vw-48px)]"
-      style={{ width }}
-      aria-label="Outline"
-    >
-      <Resizer
-        edge="left"
-        label="Resize the outline"
-        value={width}
-        min={200}
-        max={layout.getMaxPanelWidth("outline")}
-        onChange={(px) => layout.setPanelWidth("outline", px)}
-        onReset={() => layout.setPanelWidth("outline", DEFAULT_WIDTHS.outline)}
-      />
-      <header className={`flex h-12 shrink-0 items-center gap-2 pl-3 ${reviewed ? "pr-2 shadow-hairline-b" : "pr-3"}`}>
-        {reviewed ? (
-          <Tabs
-            label="What the panel shows"
+    <section aria-label="Outline" className="flex min-h-0 flex-1 flex-col">
+      {reviewed ? (
+        <div className="shrink-0 px-2 pt-2">
+          <TextSegmented
+            label="What is shown of this file"
             value={tab}
             onChange={setTab}
             options={[
-              { value: "outline", label: "Outline" },
-              { value: "coreview", label: "Co-review", count: coReview?.waiting.length || undefined },
+              { value: "outline", label: "Symbols" },
+              {
+                value: "coreview",
+                label: (
+                  <>
+                    Co-review
+                    {coReview?.waiting.length ? (
+                      <span className="ml-1 text-ink-3 tabular-nums">{coReview.waiting.length}</span>
+                    ) : null}
+                  </>
+                ),
+              },
             ]}
           />
-        ) : (
-          <>
-            <span className="text-body font-medium text-ink">Outline</span>
-            {view ? <span className="text-caption text-ink-3 tabular-nums">{view.all.length}</span> : null}
-          </>
-        )}
-        <span className="ml-auto flex items-center gap-0.5">
-          {tab === "outline" ? (
-            <IconButton
-              label={filtering ? "Close the filter" : "Filter symbols"}
-              aria-expanded={filtering}
-              // The press keeps the field's focus, or leaving it empty would close it before this does.
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => (filtering ? closeFilter() : setFiltering(true))}
-            >
-              <Search />
-            </IconButton>
-          ) : null}
-          <OutlineToggle />
-        </span>
-      </header>
-      {tab === "coreview" ? (
+        </div>
+      ) : null}
+      {reviewed && tab === "coreview" ? (
         coReview ? (
           <FileCoReview said={coReview} />
         ) : (
@@ -244,71 +214,59 @@ export function OutlinePanel() {
         )
       ) : (
         <>
-          {/* Every symbol changed (a new file): "Changed" would list the same, so there is no choice to show. */}
-          {view && view.changedCount === view.all.length ? null : (
-            <div className={`flex h-7 shrink-0 items-center gap-1 px-2 ${reviewed ? "mt-1.5" : ""}`}>
-              <TextSegmented
-                label="Which symbols"
-                value={onlyChanged ? "changed" : "all"}
-                onChange={(v) => setChangedFirst(v === "changed")}
-                options={[
-                  {
-                    value: "changed",
-                    label: (
-                      <>
-                        Changed{view ? <span className="ml-1 text-ink-3 tabular-nums">{view.changedCount}</span> : null}
-                      </>
-                    ),
-                  },
-                  {
-                    value: "all",
-                    label: (
-                      <>All{view ? <span className="ml-1 text-ink-3 tabular-nums">{view.all.length}</span> : null}</>
-                    ),
-                  },
-                ]}
-              />
-            </div>
-          )}
-
-          {filtering ? (
-            <div className="shrink-0 px-2 pt-1.5 pb-1">
-              <Field
-                autoFocus
-                icon={<Search />}
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                // Left empty, it goes: a filter you typed stays on screen with what it hides.
-                onBlur={() => (filter.trim() ? undefined : closeFilter())}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && rows[0]) {
-                    const target = jumpTarget(rows[0], "additions", onlyChanged);
-                    void navigation.revealSymbol(rows[0], target.side, target.line);
-                  } else if (e.key === "Escape" && filter) setFilter("");
-                  else if (e.key === "Escape") closeFilter();
-                  else return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                }}
-                placeholder="Filter symbols"
-                aria-label="Filter symbols"
-                spellCheck={false}
-              />
-            </div>
-          ) : null}
+          <div className={`flex shrink-0 items-center gap-1 px-2 pt-2 pb-1.5 ${isEmpty ? "hidden" : ""}`}>
+            <Field
+              className="min-w-0 flex-1"
+              icon={<Search />}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && rows[0]) {
+                  const target = jumpTarget(rows[0], "additions", onlyChanged);
+                  void navigation.revealSymbol(rows[0], target.side, target.line);
+                } else if (e.key === "Escape" && filter) setFilter("");
+                else if (e.key === "Escape") e.currentTarget.blur();
+                else return;
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              placeholder="Filter symbols"
+              aria-label="Filter symbols"
+              spellCheck={false}
+            />
+            <IconButton
+              size="sm"
+              label={changedLabel(view)}
+              // Off where it would change nothing, and says so: none of the symbols changed, or all did.
+              disabled={!!view && !isChoice}
+              explained
+              aria-pressed={changedFirst && (!view || isChoice)}
+              className="aria-pressed:text-accent-ink"
+              onClick={() => setChangedFirst(!changedFirst)}
+            >
+              <Funnel />
+            </IconButton>
+          </div>
           <RightClick
             resolve={(target) => symbolMenu(target, lookups, clipboard)}
             className={`flex min-h-0 flex-1 flex-col ${isHeld ? "pointer-events-none" : ""}`}
           >
-            <div className="shrink-0 px-1.5 empty:hidden">
-              {!outline ? <EmptyLine>Reading symbols…</EmptyLine> : null}
-              {outline && !outline.new && !outline.old ? (
-                <EmptyLine>No outline for this file type yet.</EmptyLine>
+            <div className="relative shrink-0 px-1.5 empty:hidden">
+              {!outline ? (
+                // Over the list, not in it: the symbols then come in where they stay.
+                <div className="coming absolute inset-x-1.5 top-0">
+                  <EmptyLine>Reading symbols…</EmptyLine>
+                </div>
               ) : null}
-              {view && filter.trim() && !rows.length ? (
+              {isEmpty ? (
+                <EmptyLine>
+                  {outline.new || outline.old ? "No symbols in this file." : "No outline for this file."}
+                </EmptyLine>
+              ) : null}
+              {view && !isEmpty && filter.trim() && !rows.length ? (
                 <EmptyLine>No symbol matches “{filter.trim()}”.</EmptyLine>
               ) : null}
-              {view && onlyChanged && !filter.trim() && !rows.length ? (
+              {onlyChanged && !filter.trim() && !rows.length ? (
                 <EmptyLine>No symbols changed in this file.</EmptyLine>
               ) : null}
             </div>
@@ -316,7 +274,9 @@ export function OutlinePanel() {
               // One list for every file, kept when it has no rows: mounted anew, it draws nothing on its first frame.
               initialTopMostItemIndex={hereIndex >= 0 ? { index: hereIndex, align: "center" } : 0}
               ref={list}
-              className="min-h-0 flex-1"
+              // Its rows take the keyboard, not the list around them.
+              tabIndex={-1}
+              className="min-h-0 flex-1 scrolls"
               scrollerRef={(el) => {
                 scroller.current = el instanceof HTMLElement ? el : null;
               }}
@@ -332,29 +292,26 @@ export function OutlinePanel() {
               components={{ Header: ListPad, Footer: ListPad }}
               itemContent={(_, item) =>
                 "heading" in item ? (
-                  <div className="px-3.5 pt-3 pb-1 text-caption font-medium text-ink-3">{item.heading}</div>
+                  <div className="px-3 pt-3 pb-1 text-caption font-medium text-ink-3">{item.heading}</div>
                 ) : (
-                  <div className="px-1.5">
-                    <SymbolRow
-                      entry={item.entry}
-                      active={
-                        !item.removed &&
-                        (here === item.entry || (here?.line === item.entry.line && here.name === item.entry.name))
-                      }
-                      removed={item.removed}
-                      side={item.side}
-                      changedView={!item.removed && onlyChanged}
-                      impact={impact?.get(item.entry.name)}
-                    />
-                  </div>
+                  <SymbolRow
+                    entry={item.entry}
+                    active={
+                      !item.removed &&
+                      (here === item.entry || (here?.line === item.entry.line && here.name === item.entry.name))
+                    }
+                    removed={item.removed}
+                    side={item.side}
+                    changedView={!item.removed && onlyChanged}
+                    impact={impact?.get(item.entry.name)}
+                  />
                 )
               }
             />
           </RightClick>
         </>
       )}
-      <IntelStatus path={openPath} />
-    </aside>
+    </section>
   );
 }
 
@@ -390,21 +347,23 @@ function SymbolRow({
         void navigation.revealSymbol(entry, target.side, target.line);
       }}
       data-symbol={entry.name}
+      aria-current={active || undefined}
       title={`${entry.kind} ${entry.name}, lines ${entry.line}–${entry.endLine}${usedBy ? `, ${usedBy}` : ""}`}
-      className={`flex h-7 w-full min-w-0 items-center gap-1.5 rounded-control pr-2 text-left transition-colors hover:bg-hover ${
-        active ? "bg-selected" : ""
-      }`}
-      style={{ paddingLeft: 8 + Math.min(entry.depth, 6) * 12 }}
+      className="relative flex h-6 w-full min-w-0 items-center gap-1.5 pr-3 text-left hover:bg-hover aria-current:bg-open-row"
+      style={{ paddingLeft: 12 + Math.min(entry.depth, 6) * 12 }}
     >
-      {/* A removed symbol keeps its kind's letter, on a red chip: red text alone can't be read on
-          some themes' panels. Its struck-through name says the rest. */}
+      {/* The change bar an editor draws beside its lines. */}
+      {entry.status ? (
+        <span
+          className={`absolute inset-y-0 left-0 w-0.5 ${entry.status === "added" ? "bg-green" : "bg-orange"}`}
+          title={entry.status === "added" ? "Added in this diff" : "Changed in this diff"}
+        />
+      ) : null}
+      {/* A removed symbol keeps its kind's letter and colour: its struck-through name says the rest. */}
       <span
         aria-hidden
-        className="flex size-4 shrink-0 items-center justify-center rounded-chip font-mono text-micro font-medium"
-        style={{
-          color: k.color,
-          background: `color-mix(in oklch, ${removed ? "var(--red)" : k.color} ${removed ? 26 : 16}%, transparent)`,
-        }}
+        className="flex size-4 shrink-0 items-center justify-center font-mono text-caption font-medium"
+        style={{ color: k.color }}
       >
         {k.letter}
       </span>
@@ -428,12 +387,6 @@ function SymbolRow({
           {used.uses}
           <span className="sr-only"> uses outside this change</span>
         </span>
-      ) : null}
-      {entry.status ? (
-        <span
-          className={`size-1.5 shrink-0 rounded-full ${entry.status === "added" ? "bg-green" : "bg-orange"}`}
-          title={entry.status === "added" ? "Added in this diff" : "Changed in this diff"}
-        />
       ) : null}
     </button>
   );

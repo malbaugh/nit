@@ -67,8 +67,12 @@ export async function startNit(github: string): Promise<Nit> {
       "",
     ].join("\n"),
   );
-  // nit reads the GitHub token from gh: this one hands out a token only the fake GitHub takes.
-  writeFileSync(join(bin, "gh"), "#!/bin/sh\necho e2e-token\n");
+  // nit reads the GitHub token from gh: this one hands out a token only the fake GitHub takes, and
+  // checks a pull request out from the branch the repository already has (gh pr checkout 7 --branch feat).
+  writeFileSync(
+    join(bin, "gh"),
+    '#!/bin/sh\n[ "$1 $2" = "pr checkout" ] && exec git checkout -q "$5"\necho e2e-token\n',
+  );
   chmodSync(join(bin, "gh"), 0o755);
 
   const port = await freePort();

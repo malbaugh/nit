@@ -17,6 +17,7 @@ const review = (id: string, repo: string | null, archived = false): RecentReview
   openedAt: 0,
   archived,
   rating: null,
+  progress: null,
 });
 
 test("one entry a repository, its latest review, an archived one only when there's no other", () => {

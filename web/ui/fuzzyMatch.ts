@@ -1,8 +1,26 @@
 import { byLengthAsc, Fzf } from "fzf";
 
 /**
+ * Whether what matched reads as what was typed: each stretch of it starts a word ("ap" in
+ * AgentPanel), or it is all one stretch ("anel"). Letters picked from the middle of words are not:
+ * "store" is in "review.ts" that way, and in most other names.
+ */
+export function isClear(text: string, positions: readonly number[]) {
+  const at = positions.toSorted((a, b) => a - b);
+  const starts = at.filter((p, i) => i === 0 || p !== at[i - 1]! + 1);
+  if (starts.length <= 1) return true;
+  return starts.every((p) => {
+    const [before, here] = [text[p - 1] ?? " ", text[p] ?? ""];
+    return (
+      /[^\p{L}\p{N}]/u.test(before) || /[^\p{L}\p{N}]/u.test(here) || (/\p{Ll}/u.test(before) && /\p{Lu}/u.test(here))
+    );
+  });
+}
+
+/**
  * fzf's own algorithm (camelCase and word-boundary bonuses), best first, with the matched
- * character positions for highlighting.
+ * character positions for highlighting. Clear matches alone when there are any; scattered letters
+ * still find what a slip of the finger would otherwise lose.
  */
 export function fuzzyMatch<T>(list: readonly T[], query: string, text: (t: T) => string, limit = Infinity) {
   if (!query) return list.map((item) => ({ item, positions: [] as number[] }));
@@ -10,9 +28,10 @@ export function fuzzyMatch<T>(list: readonly T[], query: string, text: (t: T) =>
   const fzf = new Fzf(list as readonly unknown[], {
     selector: text as (v: unknown) => string,
     tiebreakers: [byLengthAsc],
-    limit,
   });
-  return fzf.find(query).map((r) => ({ item: r.item as T, positions: [...r.positions] }));
+  const found = fzf.find(query).map((r) => ({ item: r.item as T, positions: [...r.positions] }));
+  const clear = found.filter((r) => isClear(text(r.item), r.positions));
+  return (clear.length ? clear : found).slice(0, limit);
 }
 
 /**

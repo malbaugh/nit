@@ -6,27 +6,55 @@ import { createRoot, type Root } from "react-dom/client";
 import { createServices } from "./app/services";
 import { Toasts } from "./app/Toasts";
 import { WhatsNew } from "./app/WhatsNew";
-import { disposableInterval } from "./base/async";
+import { disposableInterval, settledWithin } from "./base/async";
 import { onDom } from "./base/event";
 import { DisposableStore, toDisposable } from "./base/lifecycle";
+import { fencedLanguages } from "./conversation/words";
 import { api, base, onDidNotReach } from "./platform/api";
 import { IConnectionService } from "./platform/connectionService";
+import { IDraftsService } from "./platform/draftsService";
+import { IGitHubService } from "./platform/gitHubService";
 import { KeybindingsProvider } from "./platform/keybindingService";
+import { panelInAddress, placeInAddress, rememberSeen } from "./platform/lastSeen";
+import { ILicenseService } from "./platform/licenseService";
 import { INavigationService } from "./platform/navigationService";
 import { INotificationService } from "./platform/notificationService";
-import { queryClient } from "./platform/query";
-import { getState, store, subscribeToStore } from "./platform/state";
+import { commitsQuery, mergeQuery, queryClient } from "./platform/query";
+import { postable } from "./platform/reviewPostService";
+import { IReviewService } from "./platform/reviewService";
+import { getState, type State, store, subscribeToStore } from "./platform/state";
 import { IThemeService } from "./platform/themeService";
 import { IUpdateService } from "./platform/updateService";
 import { ServicesProvider } from "./platform/useService";
+import { ownerAvatar } from "./review/files/owner";
 import { router } from "./router";
+import { followFocus } from "./ui/focusRing";
+import { followHand } from "./ui/hand";
 import { IconContext } from "./ui/icons";
 import { TooltipProvider } from "./ui/Tooltip";
 
 /** An icon beside text is 14px; one alone in a button is 16 (IconButton). Even sizes only: see tokens.css. */
 const ICONS = { size: 14 };
+/** How long the first draw waits for what it is better drawn with. */
+const FIRST_DRAW_MS = 300;
 /** A second failed load this soon after a reload is something else: don't reload again. */
 const RELOAD_GUARD_MS = 10_000;
+
+/** The names and counts of the review, for the next load of it. */
+function rememberReview() {
+  const s = getState();
+  if (!s.data) return;
+  const commits = queryClient.getQueryData(commitsQuery(s.rev).queryKey);
+  rememberSeen({
+    branch: s.data.branch,
+    base: s.data.base,
+    files: s.files.length,
+    commits: commits?.own ? commits.commits.length : null,
+    pending: s.drafts.filter(postable).length,
+    merge: queryClient.getQueryData(mergeQuery(s.rev).queryKey) ?? null,
+    github: s.github?.status === "ready" ? s.github : null,
+  });
+}
 
 // This file can run twice in one page (a hot update after files move under the dev server). A
 // second root would mount a second app beside the first, every shortcut registered twice: render
@@ -39,6 +67,8 @@ container.pageLifetime?.dispose();
 const pageLifetime = new DisposableStore();
 container.pageLifetime = pageLifetime;
 const services = pageLifetime.add(createServices());
+pageLifetime.add(followFocus());
+pageLifetime.add(followHand());
 
 // A rebuilt or updated nit replaces the page's code files. A page from before then asks for one
 // that's gone (opening the pull request, say) and showed "Something went wrong". Load the new
@@ -96,6 +126,51 @@ const applyCodeSize = () => document.documentElement.style.setProperty("--code-s
 applyCodeSize();
 pageLifetime.add(toDisposable(subscribeToStore(applyCodeSize)));
 
+/** Loads what colours code in these languages, so a block is never plain first. */
+const codeColoured = async (langs: string[]) => {
+  const { darkThemeName: dark, lightThemeName: light } = services.get(IThemeService).controller.getState();
+  await (await import("./review/Code")).loadHighlighting(langs, { dark, light });
+};
+
+/** Resolves when a pull request can be drawn at once: its owner's picture, and the code in its description. */
+const descriptionDrawn = async (github: State["github"]) => {
+  if (github?.status !== "ready") return;
+  const picture = new Image();
+  picture.src = ownerAvatar(github.pr.url) ?? "";
+  await Promise.allSettled([picture.decode(), codeColoured(fencedLanguages(github.body))]);
+};
+
+// A review is asked for while the page's own code is still on its way: the two come in together. The
+// URL says where you were, so a reload or a shared link opens there.
+if (base) {
+  const navigation = services.get(INavigationService);
+  const pullRequest = services
+    .get(IGitHubService)
+    .loadPullRequest()
+    .then(() => descriptionDrawn(getState().github));
+  void services
+    .get(IReviewService)
+    // The pull request you last saw is on screen already, so there is nothing to wait for.
+    .loadReview({ at: placeInAddress(), ...(getState().github ? {} : { beside: pullRequest }) })
+    .then(() => navigation.applyUrl())
+    .then(() => services.get(IDraftsService).restoreBackups());
+  // What the window shows as you leave it is what a reload starts from (lastSeen.ts).
+  pageLifetime.add(onDom(window, "pagehide", rememberReview));
+}
+
+// The page's first code and data, then the page: until then index.html's own frame stays.
+await Promise.all([
+  router.load(),
+  // What the first draw would otherwise get a frame or two late: on a review, how the description
+  // and the owner's picture look; on the home screen and in Settings, which edition this is and
+  // the colours of the code sample.
+  settledWithin(
+    base && panelInAddress() !== "settings"
+      ? [descriptionDrawn(getState().github)]
+      : [services.get(ILicenseService).loadLicense(), codeColoured(["ts"])],
+    FIRST_DRAW_MS,
+  ),
+]);
 container.root ??= createRoot(container);
 container.root.render(
   // A key a component handled itself (and prevented) is never also a shortcut.

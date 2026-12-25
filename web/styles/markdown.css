@@ -75,6 +75,7 @@
   border-radius: var(--radius-control);
   background: var(--inset);
   overflow-x: auto;
+  overscroll-behavior-x: none;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
   --fade: 48px;
@@ -190,8 +191,34 @@
 
 .md li.task-list-item input {
   margin-right: 0.45em;
-  accent-color: var(--accent);
-  vertical-align: -1px;
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--round-chip);
+  margin-top: -2px;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  vertical-align: middle;
+}
+
+.md li.task-list-item input:checked {
+  background: var(--accent-tint);
+  box-shadow: none;
+}
+
+.md li.task-list-item input:checked::after {
+  content: "";
+  width: 7px;
+  height: 4px;
+  margin-top: -2px;
+  border: solid var(--accent-ink);
+  border-width: 0 0 2px 2px;
+  rotate: -45deg;
+}
+
+.md li.task-list-item input:enabled:hover {
+  background: var(--accent-tint);
 }
 
 .md blockquote {
@@ -262,6 +289,7 @@
   width: max-content;
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: none;
   border-collapse: collapse;
   font-size: 12px;
   line-height: 18px;
@@ -340,7 +368,7 @@
 
 /* Text keeps a readable measure in a wide panel; code, tables and headings' rules take it all. */
 .doc .md > :is(p, ul, ol, blockquote, details, .alert, .footnotes) {
-  max-width: 72ch;
+  max-width: 80ch;
 }
 
 .doc .md > :is(h1, h2, h3, h4):not(:first-child) {

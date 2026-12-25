@@ -18,6 +18,24 @@ const BANNED: [pattern: RegExp, instead: string][] = [
     /transition-\[(?:background-color|color|opacity|transform|box-shadow|filter|scale)[,\]]/,
     "a typed-out transition list: transition, or transition-colors",
   ],
+  [
+    /transition-transform\b[^"`]*hover:|hover:[^"`]*transition-transform\b/,
+    "a highlight that can't fade, as only its movement does: transition",
+  ],
+  [
+    /cubic-bezier|\bease-in\b(?!-)/,
+    "a one-off curve: ease-out arrives and leaves, ease-in-out turns or slides in place",
+  ],
+  [
+    /transition-\[[^\]]*(?:width|height|margin|padding|top|left|right|bottom)/,
+    "a move the page lays out again each frame: a transform",
+  ],
+  [
+    /(?<![\w-])overflow-(?:[xy]-)?auto(?!\s+(?:@[\w/-]+:)?overscroll-)/,
+    "a list macOS pulls past its ends: scrolls, or overscroll-none / -y-none / -x-none after it",
+  ],
+  [/\? "rotate-90"/, "an arrow of its own: ui/Disclosure turns them all alike"],
+  [/bg-\[oklch\(0_0_0/, "a dimmed page of its own: veil, which keeps its dialog's time"],
   [/\b(?:bg-hover-2|shadow-(?:btn|card|overlay)|ease-out-strong)\b/, "a token that was renamed: see tokens.css"],
   [/\btext-white\b|\bbrightness-\d+/, "text-on-accent on a filled accent, and a hover colour instead of a filter"],
   [/(?:width|height)=\{1[01357]\}/, "an icon size outside 12, 14 and 16"],

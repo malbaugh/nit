@@ -36,21 +36,31 @@ test("the pull request panel shows what there is to read, and what was set aside
 
   const card = screen.getByRole("region", { name: "Review effort" });
   await expect(card).toContainText("Quick");
-  await expect(card).toContainText("Code to read");
-  await expect(card).toContainText("Generated and lock files");
+  await expect(card).toContainText("Look closely");
+  await expect(card).toContainText("Skim");
+  await expect(card).toContainText("Generated");
   await expect(card).toContainText("300");
 });
 
-test("the Launchpad shows a review's level and its first risk", async ({ shop, nit, app, screen, browser }) => {
+test("the Launchpad shows the review you are on: its level, its risks and how far you got", async ({
+  shop,
+  nit,
+  app,
+  screen,
+  browser,
+}) => {
   const repo = shop.repo(base, feat);
   await shop.review(repo);
   await expect(screen.getByRole("button", { name: /^Quick review/ })).toBeVisible();
   const review = new URL(await browser.url()).pathname;
 
   await app.open(nit.url);
-  const row = browser.locator(`a[href$="${review}"]`);
-  await expect(row).toContainText("Quick");
-  await expect(row).toContainText("2 places");
+  await browser.locator(`a[href$="${review}"]`).hover();
+  await browser.keyboard.press("Space");
+  const peek = screen.getByRole("region", { name: "The review you are on" });
+  await expect(peek).toContainText("Quick review");
+  await expect(peek).toContainText("chargeCard changed shape; 2 places use it");
+  await expect(peek).toContainText("0 of 2 files viewed");
 });
 
 test("a change nit finds no risk in says so, beside its green ring", async ({ shop, screen }) => {
@@ -60,7 +70,7 @@ test("a change nit finds no risk in says so, beside its green ring", async ({ sh
   await expect(screen.getByText("No risks found")).toBeVisible();
 });
 
-test("looking for hidden risks opens the AI panel on its co-review, which without AI says how to add it", async ({
+test("looking for hidden risks opens the AI pane on its co-review, which without AI says how to add it", async ({
   shop,
   screen,
 }) => {
@@ -68,7 +78,7 @@ test("looking for hidden risks opens the AI panel on its co-review, which withou
   await screen.getByRole("button", { name: "Quick review, 2 risks" }).click();
   await screen.getByRole("menuitem", { name: "Look for hidden risks" }).click();
 
-  await expect(screen.getByRole("dialog", { name: "AI" })).toContainText(
+  await expect(screen.getByRole("complementary", { name: "Beside the code" })).toContainText(
     "To run AI, add an Anthropic or OpenAI API key",
   );
 });

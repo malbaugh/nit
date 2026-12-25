@@ -2,7 +2,7 @@ import { keyLabel } from "./keys";
 import { useBinding } from "./useBinding";
 
 /**
- * A key, drawn as a key you press: a sequence ("g d") is a key for each step, with "then" between. `quiet` draws the
+ * A key, with an edge round it: a sequence ("g d") is a key for each step, with "then" between. `quiet` draws the
  * label alone, for a hint in a row. With `bound`, `k` is an action's default key and the key you
  * bound to it shows instead.
  */
@@ -11,8 +11,8 @@ export function Kbd({ k, quiet = false, bound = false }: { k: string; quiet?: bo
   const shown = bound ? yours : k;
   if (!shown) return null;
   const label = keyLabel(shown);
-  const cap = `inline-flex h-5 min-w-5 items-center justify-center rounded-chip px-1 font-sans text-micro font-medium ${
-    quiet ? "text-ink-3" : "bg-hover text-ink-2 shadow-key"
+  const cap = `inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-chip px-1 font-sans text-micro font-medium ${
+    quiet ? "text-ink-3" : "text-ink-2 shadow-key"
   }`;
   const steps = label.split(" ");
   if (quiet || steps.length === 1)

@@ -36,7 +36,7 @@ export function fromHotkey(h: Hotkey): string {
   return [...parts, name].join("+");
 }
 
-const mac = detectPlatform() === "mac";
+export const mac = detectPlatform() === "mac";
 
 /**
  * How a key reads: ⇧⌘F on a Mac, Ctrl+Shift+F elsewhere, from the library's formatter. A bare
@@ -51,7 +51,7 @@ export function keyLabelFor(k: string, onMac: boolean) {
   const options = onMac ? ({ platform: "mac", separatorToken: "" } as const) : {};
   return k
     .split(" ")
-    .map((step) => (/^[a-z]$/.test(step) ? step : formatForDisplay(toChord(step), options)))
+    .map((step) => (/^[a-z]$/.test(step) ? step : step === "Space" ? step : formatForDisplay(toChord(step), options)))
     .join(" ");
 }
 

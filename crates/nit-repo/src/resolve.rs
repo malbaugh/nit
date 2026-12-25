@@ -20,6 +20,9 @@ use nit_app::types::FileCategory;
 /// A side is read as text up to this size; past it the file is one to pick a side of.
 const MOST_TEXT: usize = 4_000_000;
 
+/// What a side did to a file taken whole is shown up to this size of patch.
+const MOST_PATCH: usize = 400_000;
+
 /// A commit, as a side of the operation or the last change to a file on it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Label {
@@ -82,10 +85,23 @@ pub struct File {
     pub chunks: Merged,
     /// For each conflict of `chunks`, what a rule resolves it to ([`wand`]).
     pub rules: Ruled,
+    /// Without `chunks`, what each side has instead: ours, theirs.
+    pub versions: Option<[Version; 2]>,
     /// The working file as it stands: what a write is checked against.
     pub seen: String,
     /// The last commit that changed the path on each side: ours, theirs.
     pub last: [Option<Label>; 2],
+}
+
+/// One side of a path taken whole, for the page to show what is chosen between.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Version {
+    /// In bytes; `None` when the side doesn't have the file.
+    pub size: Option<usize>,
+    /// What there is to show: "lines" (`patch` has them), "same" as the base, "binary", or "big".
+    pub shown: &'static str,
+    /// The side's change to the base; to an empty file where there is no base.
+    pub patch: Option<String>,
 }
 
 /// What to make of a path.
@@ -309,6 +325,93 @@ async fn ruled(root: &Path, path: &Unmerged, chunks: Arc<Vec<Chunk>>) -> Ruled {
     RULED.get_with((path.path.clone(), ids(path)), rule).await
 }
 
+/// A file that came or went whole, as the patch git writes for it.
+fn one_sided(text: &str, came: bool) -> String {
+    let count = text.lines().count();
+    let (sign, at) = if came {
+        ('+', format!("@@ -0,0 +1,{count} @@"))
+    } else {
+        ('-', format!("@@ -1,{count} +0,0 @@"))
+    };
+    let mut patch = format!("diff --git a/file b/file\n--- a/file\n+++ b/file\n{at}\n");
+    for line in text.lines() {
+        patch.push(sign);
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    if !text.ends_with('\n') {
+        patch.push_str("\\ No newline at end of file\n");
+    }
+    patch
+}
+
+/// What the side `taken` has of a path taken whole, and its change to the base.
+async fn version(root: &Path, base: Option<&Stage>, taken: Option<&Stage>) -> Version {
+    let read_blob = |stage: Option<&Stage>| {
+        let (root, id) = (root.to_owned(), stage.map(|s| s.id.clone()));
+        tokio::task::spawn_blocking(move || git::blob_by_id(&root, &id?))
+    };
+    let has = read_blob(taken).await.ok().flatten();
+    let size = has.as_ref().map(Vec::len);
+    let not_shown = |shown| Version {
+        size,
+        shown,
+        patch: None,
+    };
+    let patch = match (base, taken) {
+        (None, None) => return not_shown("same"),
+        (Some(base), Some(taken)) if base.id == taken.id => return not_shown("same"),
+        (Some(base), Some(taken)) => {
+            let args = [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                &base.id,
+                &taken.id,
+            ];
+            let out = git::run(root, args).await;
+            let patch = out.filter(|o| o.status.success()).map(|o| o.stdout);
+            patch.and_then(|p| String::from_utf8(p).ok())
+        }
+        // The taken made the file, or took it away: all its lines, or all it had.
+        _ => {
+            let whole = match has {
+                Some(has) => Some(has),
+                None => read_blob(base).await.ok().flatten(),
+            };
+            whole
+                .filter(|b| !b.contains(&0))
+                .and_then(|b| String::from_utf8(b).ok())
+                .map(|text| one_sided(&text, taken.is_some()))
+        }
+    };
+    match patch {
+        Some(patch) if patch.len() > MOST_PATCH => not_shown("big"),
+        Some(patch) if patch.contains("\n@@ ") => Version {
+            size,
+            shown: "lines",
+            patch: Some(patch),
+        },
+        _ => not_shown("binary"),
+    }
+}
+
+/// The bytes a side has of an unmerged path: a picture, for the page to show.
+pub async fn side_bytes(root: &Path, path: &Unmerged, ours: bool) -> Option<Vec<u8>> {
+    let stage = path.stages[if ours { 1 } else { 2 }].as_ref()?;
+    if stage.mode == LINK {
+        return None;
+    }
+    let (root, id) = (root.to_owned(), stage.id.clone());
+    tokio::task::spawn_blocking(move || git::blob_by_id(&root, &id))
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn seen(root: &Path, path: &str) -> String {
     let Ok(file) = git::safe_path(root, path) else {
         return String::new();
@@ -331,9 +434,17 @@ pub async fn file(root: &Path, op: &Operation, path: &Unmerged, generated: bool)
         Some(chunks) => ruled(root, path, Arc::clone(chunks)).await,
         None => Arc::default(),
     };
+    let versions = if chunks.is_none() {
+        let [base, ours, theirs] = path.stages.each_ref().map(Option::as_ref);
+        let (ours, theirs) = tokio::join!(version(root, base, ours), version(root, base, theirs));
+        Some([ours, theirs])
+    } else {
+        None
+    };
     let not = |other: &str| format!("^{other}");
     File {
         chunks,
+        versions,
         rules,
         seen: seen(root, name).await,
         last: [
@@ -382,6 +493,12 @@ async fn read_saved(root: &Path, path: &str) -> Option<Saved> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Whether the working file has what the index does not.
+async fn is_unstaged(root: &Path, path: &str) -> bool {
+    let changed = ["diff", "--name-only", "--", path];
+    !git::out(root, changed).await.is_empty()
+}
+
 /// The paths nit resolved in this operation. Records of an operation that has ended are
 /// removed.
 pub async fn resolved(root: &Path, op: Option<&Operation>) -> Vec<Resolved> {
@@ -402,8 +519,7 @@ pub async fn resolved(root: &Path, op: Option<&Operation>) -> Vec<Resolved> {
                     None => None,
                     Some(taken) if *taken == seen(root, &saved.path).await => Some("stale"),
                     Some(_) => {
-                        let changed = ["diff", "--name-only", "--", &saved.path];
-                        let unstaged = !git::out(root, changed).await.is_empty();
+                        let unstaged = is_unstaged(root, &saved.path).await;
                         Some(if unstaged { "unstaged" } else { "done" })
                     }
                 };
@@ -530,6 +646,61 @@ pub async fn stage(root: &Path, path: &str) -> Result<(), String> {
         .ok_or("nit did not resolve this file.")?;
     git::safe_path(root, path).map_err(|e| e.to_string())?;
     git_ok(root, &["add", "--", path]).await
+}
+
+/// The sides a path nit resolved in this operation had while in conflict.
+pub async fn sides_before(root: &Path, path: &str) -> Option<Unmerged> {
+    let op = operation(root).await?;
+    let saved = read_saved(root, path).await.filter(|s| s.op == op.id)?;
+    let stage = |n: u8| {
+        let mut stages = saved.stages.iter();
+        stages.find(|(at, _)| *at == n).map(|(_, s)| s.clone())
+    };
+    Some(Unmerged {
+        path: path.to_owned(),
+        stages: [stage(1), stage(2), stage(3)],
+    })
+}
+
+/// The result of a path nit resolved.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Staged {
+    /// The result's blob; empty when the result deletes the path.
+    pub id: String,
+    /// What it changes on each side: ours, theirs.
+    pub versions: [Version; 2],
+}
+
+/// The result of a path nit resolved, against each side: as staged, or as the tool wrote it
+/// for a generated file made again and not staged yet.
+///
+/// # Errors
+/// With what to tell the reader, when nit resolved no such path in this operation.
+pub async fn staged(root: &Path, path: &str) -> Result<Staged, String> {
+    let before = sides_before(root, path).await;
+    let [_, ours, theirs] = before.ok_or("nit did not resolve this file.")?.stages;
+    // "mode id stage\tpath": no line at all for a path the result deletes.
+    let listed = git::out(root, ["ls-files", "--stage", "--", path]).await;
+    let mut entry = listed.split_whitespace().map(str::to_owned);
+    let mut result = entry
+        .next()
+        .zip(entry.next())
+        .map(|(mode, id)| Stage { mode, id });
+    let saved = read_saved(root, path).await;
+    if saved.is_some_and(|s| s.taken.is_some()) && is_unstaged(root, path).await {
+        // Written as a blob, as `git add` would, with the index left as it is.
+        let id = git::out(root, ["hash-object", "-w", "--", path]).await;
+        let mode = result.map_or_else(|| "100644".to_owned(), |r| r.mode);
+        result = (!id.is_empty()).then_some(Stage { mode, id });
+    }
+    let (ours, theirs) = tokio::join!(
+        version(root, ours.as_ref(), result.as_ref()),
+        version(root, theirs.as_ref(), result.as_ref())
+    );
+    Ok(Staged {
+        id: result.map_or_default(|r| r.id),
+        versions: [ours, theirs],
+    })
 }
 
 /// Starts merging `base` into the branch checked out, stopped before its commit: with
@@ -1026,7 +1197,14 @@ mod tests {
             a.last.map(|l| l.map(|l| l.subject)),
             [Some("ours: two".into()), Some("theirs: three".into())]
         );
-        assert!(file(root, &op, &paths[1], false).await.chunks.is_none());
+        // Taken whole: main's change to it, and the lines the side took away.
+        let gone = file(root, &op, &paths[1], false).await;
+        assert!(gone.chunks.is_none());
+        let [kept, deleted] = gone.versions.unwrap();
+        assert_eq!((kept.size, kept.shown), (Some(4), "lines"));
+        assert!(kept.patch.unwrap().ends_with("\n-one\n+two\n"));
+        assert_eq!((deleted.size, deleted.shown), (None, "lines"));
+        assert!(deleted.patch.unwrap().ends_with("@@ -1,1 +0,0 @@\n-one\n"));
 
         // A result with a marker left does not parse; two declarations of one name are named.
         let marked = "fn a() {}\n<<<<<<< HEAD\nfn c() {}\n";
@@ -1050,6 +1228,11 @@ mod tests {
         let by_nit = resolved(root, Some(&op)).await;
         let by_nit: Vec<_> = by_nit.iter().map(|r| (r.path.as_str(), r.made)).collect();
         assert_eq!(by_nit, [("a.rs", None)]);
+        // The result against each side, and only of what nit resolved.
+        let [ours, theirs] = staged(root, "a.rs").await.unwrap().versions;
+        assert!(ours.patch.unwrap().contains("\n-    2\n+    5\n"));
+        assert!(theirs.patch.unwrap().contains("\n-    3\n+    5\n"));
+        assert!(staged(root, "gone.txt").await.is_err());
 
         // Put back: in conflict again, with the file git left.
         start_over(root, "a.rs").await.unwrap();
@@ -1194,8 +1377,8 @@ mod tests {
             "mine\n",
             "the file beside it is not checked out"
         );
-        let staged = git::out(root, ["diff", "--cached", "--name-only"]).await;
-        assert!(!staged.contains(beside), "nor staged: {staged}");
+        let in_index = git::out(root, ["diff", "--cached", "--name-only"]).await;
+        assert!(!in_index.contains(beside), "nor staged: {in_index}");
         start_over(root, route).await.unwrap();
         let seen_route = seen(root, route).await;
         resolve(root, route, Take::Delete, &seen_route, false)
@@ -1203,6 +1386,8 @@ mod tests {
             .unwrap();
         assert!(!root.join(route).exists());
         assert_eq!(read(beside), "mine\n", "nor removed");
+        let [ours, _] = staged(root, route).await.unwrap().versions;
+        assert_eq!((ours.size, ours.shown), (None, "lines"));
     }
 
     /// A file a tool writes is not merged: a side is taken, and it is stale until made again.
@@ -1243,9 +1428,19 @@ mod tests {
             by_nit.into_iter().map(|r| r.made).collect::<Vec<_>>()
         };
         assert_eq!(made().await, [Some("stale")]);
+        let shown = staged(root, name).await.unwrap().versions.map(|v| v.shown);
+        assert_eq!(shown, ["lines", "same"], "the side taken is the result");
         // The tool ran: the file is new, and the index does not have it yet.
         lock("made again");
         assert_eq!(made().await, [Some("unstaged")]);
+        let written = staged(root, name).await.unwrap();
+        let shown = written.versions.map(|v| v.patch.unwrap_or_default());
+        assert!(
+            shown.iter().all(|patch| patch.contains("made again")),
+            "what the tool wrote is the result, before it is staged"
+        );
+        let index = git::out(root, ["show", &format!(":{name}")]).await;
+        assert!(!index.contains("made again"), "looking stages nothing");
         stage(root, name).await.unwrap();
         assert_eq!(made().await, [Some("done")]);
         assert_eq!(

@@ -45,6 +45,8 @@ function setUp(saveDraft: (d: Draft) => Promise<unknown>, more: Partial<DraftsAp
     reviewOpen: false,
     prOpen: false,
     agentOpen: false,
+    narrow: false,
+    commitsOpen: false,
     data: { repo: "r", branch: "b" } as DraftsSlice["data"],
     github: null,
   });
@@ -414,7 +416,7 @@ test("a comment shows in its file once that file is open, wherever you were", as
   store.set({
     drafts: [first, there],
     files: [{ name: "a.ts" }, { name: "b.ts" }] as FileDiffMetadata[],
-    reviewOpen: true,
+    prOpen: true,
     editing: null,
   });
   // Its part of a big patch is still on its way: opening it resets the cursor when it comes.
@@ -427,7 +429,7 @@ test("a comment shows in its file once that file is open, wherever you were", as
       };
     });
   drafts.focusDraft("there");
-  expect(store.get().reviewOpen).toBe(false);
+  expect(store.get().prOpen).toBe(false);
   arrive();
   await wait(0);
   expect(store.get().current).toBe(1);

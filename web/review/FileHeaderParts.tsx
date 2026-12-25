@@ -27,17 +27,11 @@ export function ChangeStepper({ file, full }: { file: FileDiffMetadata; full: bo
   return (
     <span className="flex shrink-0 items-center gap-0.5 @max-xl/pane:hidden">
       <span className="pr-1 text-caption whitespace-nowrap text-ink-3 tabular-nums">
-        {at ? (
-          <>
-            Change {/* As wide as the count, so the buttons stay put while you step. */}
-            <span className="inline-block text-right text-ink-2" style={{ minWidth: `${String(of).length}ch` }}>
-              {at}
-            </span>{" "}
-            of {of}
-          </>
-        ) : (
-          `${of} ${of === 1 ? "change" : "changes"}`
-        )}
+        Change {/* As wide as the count, so nothing beside it moves while you step. */}
+        <span className="inline-block text-right text-ink-2" style={{ minWidth: `${String(of).length}ch` }}>
+          {at || "–"}
+        </span>{" "}
+        of {of}
       </span>
       <IconButton label="Previous change" keys="p" size="sm" onClick={() => review.jumpToChange(-1)}>
         <NavArrowUp />
@@ -89,7 +83,7 @@ export function FileActions({ file, full, image }: { file: FileDiffMetadata; ful
       <Tooltip label="More for this file">
         <Menu.Trigger
           aria-label="More for this file"
-          className="flex size-7 shrink-0 items-center justify-center rounded-control text-ink-2 transition hover:bg-hover hover:text-ink active:scale-97 data-popup-open:bg-selected data-popup-open:text-ink"
+          className="flex size-6 shrink-0 items-center justify-center rounded-control text-ink-2 hover:bg-hover hover:text-ink active:scale-97 data-popup-open:bg-selected data-popup-open:text-ink"
         >
           <More width={16} height={16} weight="bold" />
         </Menu.Trigger>

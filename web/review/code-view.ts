@@ -1,6 +1,8 @@
 import type { CodeViewHandle } from "@pierre/diffs/react";
 import { type RefObject, useEffect } from "react";
-import { scheduleAtNextFrame } from "../base/async";
+import { RunOnceScheduler, scheduleAtNextFrame } from "../base/async";
+import { onDom } from "../base/event";
+import { DisposableStore, type IDisposable } from "../base/lifecycle";
 import { IReviewService } from "../platform/reviewService";
 import { getState, type Point, setState, useStore } from "../platform/state";
 import type { Side } from "../platform/types";
@@ -75,7 +77,7 @@ export function useCodeMetrics() {
   return { lineHeight: lineHeightOf(size) };
 }
 
-export const CODE_SCROLL = "h-full overflow-auto overscroll-contain [contain:strict] [overflow-anchor:none]";
+export const CODE_SCROLL = "h-full overflow-auto overscroll-none [contain:strict] [overflow-anchor:none]";
 
 // biome-ignore lint/suspicious/noExplicitAny: either pane's CodeView, whatever its annotations
 type AnyCodeView = CodeViewHandle<any, undefined>;
@@ -86,7 +88,9 @@ type AnyCodeView = CodeViewHandle<any, undefined>;
  */
 export function revealIn(view: AnyCodeView | null, id: string, line: number, side?: Side) {
   if (findRow(side ?? "additions", line)) revealLine(side ?? "additions", line, 0);
-  else
+  else {
+    // Laid out as it is now first: a line unfolded a moment ago has no place to scroll to yet.
+    view?.getInstance()?.render(true);
     view?.scrollTo({
       type: "line",
       id,
@@ -95,6 +99,9 @@ export function revealIn(view: AnyCodeView | null, id: string, line: number, sid
       align: "center",
       behavior: "instant",
     });
+    // Drawn there now: CodeView's own draw is a frame on, and where it was would be seen first.
+    view?.getInstance()?.render(true);
+  }
 }
 
 export function revealLine(side: "additions" | "deletions", line: number, tries = 10) {
@@ -132,6 +139,82 @@ export function usePagedCode(view: RefObject<AnyCodeView | null>, id: string | u
       if (revealCode === reveal) revealCode = null;
     };
   }, [review, view, id]);
+}
+
+/** The line drawn at a point of the window, in the column under it. */
+function lineAt(x: number, y: number): Point | null {
+  const row = drawnRows().find((r) => {
+    const b = r.getBoundingClientRect();
+    return x >= b.left && x <= b.right && y >= b.top && y < b.bottom;
+  });
+  return row ? { side: sideOf(row), line: Number(row.dataset.line) } : null;
+}
+
+/** The line of the diff an event is on, if it is on one. */
+export function lineOf(e: Event): Point | null {
+  const row = e
+    .composedPath()
+    .find((n): n is HTMLElement => n instanceof HTMLElement && n.matches("[data-line]") && !n.isContentEditable);
+  return row ? { side: sideOf(row), line: Number(row.dataset.line) } : null;
+}
+
+/** Puts the cursor on a line without drawing it there: where the keys go on from. */
+export const restCursor = (at: Point) => setState({ cursor: at, quietCursor: at, anchor: null });
+
+/** How long the code is still after your scroll before the cursor comes along. */
+const SETTLED_MS = 120;
+
+/**
+ * A cursor that isn't drawn comes along when you scroll its line out of sight: to the line under
+ * the pointer, else the first one on screen. So c and ↓ act on the code you see, never on a line
+ * far above it. One that is drawn is a line you picked: it stays.
+ *
+ * Only your own scrolling counts. nit's (a jump to a line it has yet to draw) follows the cursor.
+ */
+export function followScroll(scroller: HTMLElement): IDisposable {
+  let pointer: { x: number; y: number } | null = null;
+  const follow = () => {
+    const s = getState();
+    if (!s.cursor || s.cursor !== s.quietCursor || s.browse || s.editing || s.asking || s.suggesting) return;
+    const box = scroller.getBoundingClientRect();
+    if (cursorOnScreen(box)) return;
+    const next = (pointer && lineAt(pointer.x, pointer.y)) ?? topLine(box)?.point;
+    if (next) restCursor(next);
+  };
+  const settled = new RunOnceScheduler(follow, SETTLED_MS);
+  // A key pressed before then acts on the code on screen too: heard before the key's own action.
+  const early = () => {
+    if (!settled.isScheduled) return;
+    settled.cancel();
+    follow();
+  };
+  // The scroll bar, or the ruler beside it: no line is under the pointer.
+  const onBar = (e: PointerEvent) =>
+    e.target === scroller || (e.target instanceof Element && e.target.closest("[data-ruler]") !== null);
+  const barred = (e: PointerEvent) => {
+    if (!e.buttons || !onBar(e)) return;
+    pointer = null;
+    settled.schedule();
+  };
+  const store = new DisposableStore();
+  store.add(settled);
+  store.add(
+    onDom(
+      scroller,
+      "wheel",
+      (e) => {
+        pointer = { x: e.clientX, y: e.clientY };
+        settled.schedule();
+      },
+      { passive: true },
+    ),
+  );
+  // Each scroll of the same push starts the wait over; one that comes later is not yours.
+  store.add(onDom(scroller, "scroll", () => settled.isScheduled && settled.schedule(), { passive: true }));
+  store.add(onDom(document, "keydown", early, true));
+  store.add(onDom(document, "pointerdown", barred));
+  store.add(onDom(document, "pointermove", barred));
+  return store;
 }
 
 /** Below this pane width a split diff has no room for two columns of code: it shows unified. */
@@ -197,9 +280,12 @@ function scrollCode(review: IReviewService, view: AnyCodeView | null, id: string
 // search marks (ui/marks.ts).
 export const DIFF_CSS = `
 * { font-style: normal !important; } /* themes italicise comments and keywords; nit doesn't */
+[data-code] { scrollbar-width: thin; overscroll-behavior-x: none; } /* as every other (styles/base.css), which can't reach in here */
 [data-line][data-selected-line] { box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 999px var(--accent-tint); }
 [data-separator-content] { font-family: var(--diffs-header-font-family); font-size: 12px; letter-spacing: 0; color: var(--ink-3); }
-[data-expand-button] { color: var(--ink-3); transition: color 100ms, background-color 100ms; }
+[data-separator=line-info-basic] [data-expand-button] { border: 0; }
+button { transition: none; } /* a highlight is instant (styles/base.css) */
+[data-expand-button] { color: var(--ink-3); }
 @media (hover: hover) { [data-expand-button]:hover { color: var(--ink); background-color: var(--hover); } }
 [data-gutter-utility-slot] button { background: var(--accent-solid); color: var(--on-accent); border-radius: 4px; box-shadow: 0 1px 2px oklch(0 0 0 / 0.25); }
 [data-nit-hover] { background-color: var(--selected); border-radius: 2px; }

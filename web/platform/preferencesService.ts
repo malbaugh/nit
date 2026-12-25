@@ -8,10 +8,9 @@ import type { INotificationService } from "./notificationService";
 import type { State } from "./state";
 import type { IStore } from "./store";
 import { DEFAULT_PREFS, type Prefs } from "./types";
-import { useEvent, useService } from "./useService";
 
-/** The store's fields this service owns (`prefs`), and what it reads (`settingsOpen`). */
-export type PreferencesSlice = Pick<State, "prefs" | "settingsOpen">;
+/** The store's fields this service owns. */
+export type PreferencesSlice = Pick<State, "prefs">;
 
 /** Your preferences as the page starts: the saved ones the server put in the boot script. */
 export const initialPreferences = (): Prefs => ({
@@ -28,20 +27,14 @@ export const hiddenChangeKindsOf = (prefs: Prefs) =>
     prefs.hideImportOrder && "imports",
   ].filter((kind): kind is string => !!kind);
 
-/** A save nit refused: why, and the value it was sent, which Try again sends again. */
-export type Refusal = { reason: string; sent: unknown };
-
 /**
  * Your preferences (the settings screen), saved for every review. A change shows on the page at
  * once and is saved after a pause, each preference on its own; a save nit refuses puts that one
- * back and keeps the reason.
+ * back and says why in a toast, with Try again.
  */
 export interface IPreferencesService {
   /** What the diff leaves out changed: the review must be read again. */
   readonly onDidChangeHiddenChanges: Event<void>;
-  readonly onDidChangeRefusal: Event<void>;
-  /** Why this preference's last save was refused, and the value it sent, until a save of it goes through. */
-  getRefusal(key: keyof Prefs): Refusal | undefined;
   updatePreferences(patch: Partial<Prefs>): void;
   /**
    * Preferences saved in another tab or another repo's nit, as they stand now. An edit made here
@@ -58,10 +51,7 @@ const SAVE_PAUSE_MS = 300;
 export class PreferencesService extends Disposable implements IPreferencesService {
   private readonly _onDidChangeHiddenChanges = this._register(new Emitter<void>());
   readonly onDidChangeHiddenChanges = this._onDidChangeHiddenChanges.event;
-  private readonly _onDidChangeRefusal = this._register(new Emitter<void>());
-  readonly onDidChangeRefusal = this._onDidChangeRefusal.event;
 
-  private readonly _refusalByKey: Partial<Record<keyof Prefs, Refusal>> = {};
   /** The last value nit took, per preference: what a refusal puts back. */
   private readonly _savedValueByKey: Partial<Prefs> = {};
   /**
@@ -80,10 +70,6 @@ export class PreferencesService extends Disposable implements IPreferencesServic
     private readonly _queryClient: Pick<QueryClient, "invalidateQueries">,
   ) {
     super();
-  }
-
-  getRefusal(key: keyof Prefs) {
-    return this._refusalByKey[key];
   }
 
   updatePreferences(patch: Partial<Prefs>) {
@@ -123,14 +109,15 @@ export class PreferencesService extends Disposable implements IPreferencesServic
     try {
       await this._savePreferences({ [key]: sent });
       Object.assign(this._savedValueByKey, { [key]: sent });
-      this._markRefused(key);
       void this._queryClient.invalidateQueries({ queryKey: ["config"] }); // Settings reads the file again
     } catch (error) {
       const reason = error instanceof Error ? error.message : "nit didn't take this value.";
       // A newer edit of the same preference is on its own way: leave it.
       if (this._state.get().prefs[key] === sent) this._showPreferences({ [key]: this._savedValueByKey[key] });
-      this._markRefused(key, { reason, sent });
-      if (!this._state.get().settingsOpen) this._notifications.error(`Couldn't save that setting: ${reason}`);
+      this._notifications.error("Couldn't save that setting", {
+        why: reason,
+        again: () => this.updatePreferences({ [key]: sent }),
+      });
     } finally {
       this._countPendingSave(key, -1);
     }
@@ -143,21 +130,9 @@ export class PreferencesService extends Disposable implements IPreferencesServic
     if (hiddenChangeKindsOf(this._state.get().prefs).join() !== before) this._onDidChangeHiddenChanges.fire();
   }
 
-  private _markRefused(key: keyof Prefs, refusal?: Refusal) {
-    if (refusal) this._refusalByKey[key] = refusal;
-    else delete this._refusalByKey[key];
-    this._onDidChangeRefusal.fire();
-  }
-
   private _countPendingSave(key: keyof Prefs, by: number) {
     const count = (this._pendingSavesByKey.get(key) ?? 0) + by;
     if (count > 0) this._pendingSavesByKey.set(key, count);
     else this._pendingSavesByKey.delete(key);
   }
-}
-
-/** Why this preference's last save was refused, if it was: Settings says it by the setting's row. */
-export function usePreferenceRefusal(key: keyof Prefs | undefined) {
-  const preferences = useService(IPreferencesService);
-  return useEvent(preferences.onDidChangeRefusal, () => (key ? preferences.getRefusal(key) : undefined));
 }

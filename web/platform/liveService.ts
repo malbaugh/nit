@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { disposableTimeout } from "../base/async";
-import { onDom } from "../base/event";
+import { Emitter, type Event, onDom } from "../base/event";
 import { Disposable, type IDisposable, MutableDisposable, toDisposable } from "../base/lifecycle";
 import { showInBrowser } from "./browserNotifications";
 import type { IConnectionService } from "./connectionService";
@@ -27,6 +27,11 @@ export type LiveSlice = Pick<State, "stale" | "data">;
 export interface ILiveService {
   /** Opens the connection; disposing the result closes it for good. */
   connect(): IDisposable;
+  /**
+   * The code changed just before you came back, and the news of it only just after: the reload
+   * coming back asks for may have read the code without it.
+   */
+  readonly onDidMissChange: Event<void>;
 }
 
 export const ILiveService = createServiceId<ILiveService>("liveService");
@@ -54,8 +59,14 @@ export const browserLiveEnvironment = (url: string): LiveEnvironment => ({
 const FIRST_RETRY_MS = 500;
 const MAX_RETRY_MS = 5000;
 const SOCKET_OPEN = 1;
+/** How long after you come back a change still counts as one you made before. */
+const JUST_BACK_MS = 3000;
 
 export class LiveService extends Disposable implements ILiveService {
+  private readonly _onDidMissChange = this._register(new Emitter<void>());
+  readonly onDidMissChange = this._onDidMissChange.event;
+  private _cameBackAt = Number.NEGATIVE_INFINITY;
+
   constructor(
     private readonly _state: IStore<LiveSlice>,
     private readonly _themes: Pick<IThemeService, "applySharedTheme">,
@@ -111,7 +122,10 @@ export class LiveService extends Disposable implements ILiveService {
         retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
       };
     };
-    connection.value = onDom(this._environment.visibility, "visibilitychange", sayVisible);
+    connection.value = onDom(this._environment.visibility, "visibilitychange", () => {
+      if (!this._environment.visibility.hidden) this._cameBackAt = performance.now();
+      sayVisible();
+    });
     open();
     return this._register(
       toDisposable(() => {
@@ -133,6 +147,8 @@ export class LiveService extends Disposable implements ILiveService {
     }
     // The file changed (an edit by hand, a problem in it): whatever lists it reads it again.
     if (event.type === "config") return void this._queryClient.invalidateQueries({ queryKey: ["config"] });
+    // git stopped on conflicts in the checkout, or was done with them.
+    if (event.type === "conflicts") return void this._queryClient.invalidateQueries({ queryKey: ["conflicts"] });
     if (event.type === "hello") return this._updates.handleHello(event.build);
     if (event.type === "update") return this._updates.handleUpdateFound(event);
     if (event.type === "update-progress") return this._updates.handleProgress(event);
@@ -141,7 +157,9 @@ export class LiveService extends Disposable implements ILiveService {
     // What changed underneath the review: a marker for the code, the conversation in place.
     if (event.type === "stale") {
       const { type: _, ...change } = event;
-      return this._state.set((s) => ({ stale: afterChange(s.stale, change, s.data?.seen ?? null) }));
+      this._state.set((s) => ({ stale: afterChange(s.stale, change, s.data?.seen ?? null) }));
+      if (this._state.get().stale && performance.now() - this._cameBackAt < JUST_BACK_MS) this._onDidMissChange.fire();
+      return;
     }
     if (event.type === "github") return this._gitHub.applyLiveUpdate(event.github);
     if (event.type === "viewed") return this._viewed?.applyMarks(event.paths, event.viewed);

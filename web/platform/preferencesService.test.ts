@@ -7,10 +7,11 @@ import { DEFAULT_PREFS, type Prefs } from "./types";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function setUp(answer: (patch: Partial<Prefs>) => Promise<unknown>, settingsOpen = false) {
-  const toasts: string[] = [];
-  const manager = { add: (t: { title: string }) => void toasts.push(t.title) } as unknown as ToastManager;
-  const store = new Store<PreferencesSlice>({ prefs: { ...DEFAULT_PREFS, wrap: false }, settingsOpen });
+function setUp(answer: (patch: Partial<Prefs>) => Promise<unknown>) {
+  type Added = { title: string; description?: string; actionProps?: { onClick: () => void } };
+  const toasts: Added[] = [];
+  const manager = { add: (t: Added) => String(toasts.push(t)), close: () => {} } as unknown as ToastManager;
+  const store = new Store<PreferencesSlice>({ prefs: { ...DEFAULT_PREFS, wrap: false } });
   const sent: Partial<Prefs>[] = [];
   const preferences = new PreferencesService(
     store,
@@ -36,18 +37,17 @@ test("a burst of changes sends one save, after the pause", async () => {
   preferences.dispose();
 });
 
-test("a refused save puts back the value nit last took and keeps the reason, toasting only with Settings shut", async () => {
-  const { preferences, store, toasts } = setUp(async () => {
+test("a refused save puts back the value nit last took and says why, and Try again sends it again", async () => {
+  const { preferences, store, sent, toasts } = setUp(async () => {
     throw new Error("not a number");
   });
-  let heard = 0;
-  preferences.onDidChangeRefusal(() => heard++);
   preferences.updatePreferences({ wrap: true });
   await wait(350);
   expect(store.get().prefs.wrap).toBe(false);
-  expect(preferences.getRefusal("wrap")).toEqual({ reason: "not a number", sent: true });
-  expect(heard).toBe(1);
-  expect(toasts).toEqual(["Couldn't save that setting: not a number"]);
+  expect(toasts.map((t) => [t.title, t.description])).toEqual([["Couldn't save that setting", "not a number"]]);
+  toasts[0].actionProps?.onClick();
+  await wait(350);
+  expect(sent).toEqual([{ wrap: true }, { wrap: true }]);
   preferences.dispose();
 });
 

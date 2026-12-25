@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { lastSeen } from "../platform/lastSeen";
 import { IReviewPostService, isPosting, postable } from "../platform/reviewPostService";
 import { setState, useStore } from "../platform/state";
 import type { GitHubState, MyReview, ReviewEvent } from "../platform/types";
@@ -22,7 +23,8 @@ const VERDICTS: { value: ReviewEvent; label: string }[] = [
 export const ownPullRequest = (gh: Ready) => !!gh.author && gh.author.login === gh.viewer;
 
 /** How many of your comments a review would post: yours, with something in them. */
-export const usePendingCount = () => useStore((s) => s.drafts.filter(postable).length);
+export const usePendingCount = () =>
+  useStore((s) => (s.data ? s.drafts.filter(postable).length : (lastSeen?.pending ?? 0)));
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -77,28 +79,27 @@ export function ReviewSubmit({ gh, pending }: { gh: Ready; pending?: ReactNode }
         placeholder="Leave a summary (optional)"
         aria-label="Review summary"
         rows={2}
-        className="block max-h-48 min-h-[3.25rem] w-full resize-none [field-sizing:content] rounded-control bg-field px-3 py-2 text-body text-ink inset-ring inset-ring-line outline-none placeholder:text-ink-3 focus:shadow-focus-field"
+        className="block max-h-48 min-h-[3.25rem] w-full resize-none [field-sizing:content] rounded-control bg-field px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:shadow-focus-field"
       />
-      {/* The marks line up with the summary's edge; the picked one's wash hangs past it. */}
-      <div className="-mx-2">
-        <Choices
-          name="verdict"
-          label="Verdict"
-          value={event}
-          onChange={(v) => post.setVerdict(v)}
-          options={VERDICTS.map((v) => ({ ...v, disabled: own && v.value !== "COMMENT" }))}
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <Choices
+        name="verdict"
+        label="Verdict"
+        value={event}
+        onChange={(v) => post.setVerdict(v)}
+        options={VERDICTS.map((v) => ({ ...v, disabled: own && v.value !== "COMMENT" }))}
+      />
+      <div className="flex items-center gap-2">
+        <p className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 text-caption text-ink-3">
+          <span>{waiting ? "Held on GitHub" : count ? plural(count, "pending comment") : "No pending comments"}</span>
+          {pending}
+          {own ? (
+            <Tooltip label="GitHub takes a comment from a pull request's author, not an approval or a request for changes">
+              <span>· Your pull request: comment only</span>
+            </Tooltip>
+          ) : null}
+        </p>
         <Tooltip label={why ?? "Post the summary, the verdict and every pending comment"} keys="Mod+Enter" side="top">
-          <Button
-            tone="primary"
-            className="ml-auto"
-            onClick={submit}
-            loading={posting}
-            disabled={busy || nothing}
-            explained
-          >
+          <Button tone="primary" onClick={submit} loading={posting} disabled={busy || nothing} explained>
             {notPosted ? "Try again" : "Submit review"} <ButtonKey tone="primary">⌘↵</ButtonKey>
           </Button>
         </Tooltip>
@@ -132,15 +133,6 @@ export function ReviewSubmit({ gh, pending }: { gh: Ready; pending?: ReactNode }
           </span>
         </p>
       ) : null}
-      <p className="flex min-h-5 flex-wrap items-center gap-x-1.5 text-caption text-ink-3">
-        <span>{waiting ? "Held on GitHub" : count ? plural(count, "pending comment") : "No pending comments"}</span>
-        {pending}
-        {own ? (
-          <Tooltip label="GitHub takes a comment from a pull request's author, not an approval or a request for changes">
-            <span>· Your pull request: comment only</span>
-          </Tooltip>
-        ) : null}
-      </p>
     </div>
   );
 }

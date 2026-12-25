@@ -18,7 +18,11 @@ export interface Thread {
 }
 
 export interface Waiting {
+  /** What its author wrote. */
+  body?: string;
   number: number;
+  /** `acme/name`; one nit has no clone of, when left out. */
+  repo?: string;
   title: string;
 }
 
@@ -32,7 +36,7 @@ export interface FakeGitHub {
   main: string;
   threads: Thread[];
   waiting: Waiting[];
-  /** When set, the search for waiting pull requests answers 503. */
+  /** When set, every call answers 503. */
   down: boolean;
   /** When set, a review is refused with these words, as GitHub refuses one it won't take. */
   refuseReview: string | null;
@@ -179,18 +183,18 @@ export async function startGitHub(): Promise<FakeGitHub> {
       ];
     if (/^\/repos\/acme\/[\w.-]+\/git\/ref\/heads\/main$/.test(path)) return [200, { object: { sha: state.main } }];
     if (path.startsWith("/search/issues")) {
-      if (state.down) return [503, { message: "Service unavailable" }];
       return [
         200,
         {
           items: state.waiting.map((w) => ({
-            repository_url: "https://api.github.com/repos/acme/shop",
+            repository_url: `https://api.github.com/repos/${w.repo ?? "acme/shop"}`,
             number: w.number,
             title: w.title,
-            html_url: `https://github.com/acme/shop/pull/${w.number}`,
+            html_url: `https://github.com/${w.repo ?? "acme/shop"}/pull/${w.number}`,
             user: { login: "ann" },
             updated_at: "2026-11-30T00:00:00Z",
             draft: false,
+            body: w.body ?? null,
           })),
         },
       ];
@@ -204,9 +208,10 @@ export async function startGitHub(): Promise<FakeGitHub> {
   };
 
   const server = createServer(async (req: IncomingMessage, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    if (state.down) return answer(res, 503, { message: "Service unavailable" });
     if (req.method === "POST") {
-      let text = "";
-      for await (const chunk of req) text += chunk;
       const { query, variables } = JSON.parse(text);
       return answer(res, 200, graphql(query, variables ?? {}));
     }

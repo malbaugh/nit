@@ -13,14 +13,16 @@ import type { ServiceAccessor } from "../../platform/instantiation";
 import { stats } from "../../platform/lines";
 import { INavigationService } from "../../platform/navigationService";
 import { INotificationService } from "../../platform/notificationService";
-import { mergeCheck, proposalsKey, queryClient, ratingQuery, useMergeCheck, useRating } from "../../platform/query";
+import { mergeCheck, ratingNow, useMergeCheck, useRating } from "../../platform/query";
 import { currentFileOf, IReviewService } from "../../platform/reviewService";
 import { getState, setState, useStore } from "../../platform/state";
 import { useService, useServices } from "../../platform/useService";
 import { IViewedService, listedOf } from "../../platform/viewedService";
 import { ChatPlusIn, CheckCircle, Copy, FolderOpen, Link, OpenNewWindow, Page } from "../../ui/icons";
 import { type MenuItem, RightClick } from "../../ui/Menu";
+import { count, shortCount } from "../../ui/size";
 import { tree } from "./treeHandles";
+import { ROW, TREE_CSS, withTools } from "./treeLook";
 
 const STATUS: Record<FileDiffMetadata["type"], GitStatus> = {
   new: "added",
@@ -31,7 +33,7 @@ const STATUS: Record<FileDiffMetadata["type"], GitStatus> = {
 };
 
 /** Every folder above these files, deepest first. */
-function foldersOf(paths: readonly string[]) {
+export function foldersOf(paths: readonly string[]) {
   const folders = new Set<string>();
   for (const path of paths) {
     const parts = path.split("/");
@@ -41,12 +43,31 @@ function foldersOf(paths: readonly string[]) {
 }
 
 /** A folder's row, by its path with the slash or without (one flattened into its parent has none). */
-function folderItem(model: ReturnType<typeof useFileTree>["model"], folder: string) {
+export function folderItem(model: ReturnType<typeof useFileTree>["model"], folder: string) {
   const item = model.getItem(`${folder}/`) ?? model.getItem(folder);
   return item && "expand" in item ? item : null;
 }
 
-const statusOf = (files: FileDiffMetadata[]) => files.map((f) => ({ path: f.name, status: STATUS[f.type] }));
+/** Picks the file you are on, and only it: a click on a folder folds it, and picks it too. */
+export function pickOnly(model: ReturnType<typeof useFileTree>["model"], file: string | undefined) {
+  if (file) model.getItem(file)?.select();
+  for (const path of model.getSelectedPaths()) if (path !== file) model.getItem(path)?.deselect();
+}
+
+export const statusOf = (files: FileDiffMetadata[]) => files.map((f) => ({ path: f.name, status: STATUS[f.type] }));
+
+const widths = new WeakMap<FileDiffMetadata[], { add: number; del: number }>();
+/** How many characters the counts of these files take, so the rows' line up in two columns. */
+export function countWidths(files: FileDiffMetadata[]) {
+  const known = widths.get(files);
+  if (known) return known;
+  const all = files.map(stats);
+  const widest = (side: "add" | "del") =>
+    Math.max(0, ...all.map((n) => (n[side] ? shortCount(n[side]).length + 1 : 0)));
+  const width = { add: widest("add"), del: widest("del") };
+  widths.set(files, width);
+  return width;
+}
 
 /** Draft count, then +/−; a viewed file shows a check and greys its counts. Reads the live store. */
 function decoration({ item }: { item: { path: string; kind: string } }): FileTreeRowDecoration | null {
@@ -64,7 +85,7 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
   const conflict = merge?.conflicts?.some((c) => c.path === item.path);
   // What the rating found here: places outside the change it reaches, code no test uses, a
   // migration dated too early. Orange, like the rating's risk row.
-  const rating = queryClient.getQueryData(ratingQuery(s.rev, proposalsKey(s.drafts)).queryKey);
+  const rating = ratingNow(s);
   const risk = rating?.atRisk?.find((r) => r.path === item.path);
   // The last co-review read it: a small accent mark before the counts, what it checked in the
   // title. One it should have read and didn't say it did gets a hollow mark instead.
@@ -73,7 +94,7 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
   // Your coding agent changed it, and you haven't looked at that yet. It outranks AI's read mark.
   const news = newsPaths(s).includes(item.path);
   const changedByAgent = news ? "Your agent changed it · " : "";
-  // Viewed is the one thing to see at a glance: a solid check replaces the counts.
+  // Viewed is the one thing to see at a glance: a check replaces the counts, and the name steps back.
   const aiRead = read ? ` · AI read it: ${read.note}` : "";
   if (viewed)
     return {
@@ -86,6 +107,7 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
       icon: { name: "nit-changed", width: 14, height: 14 },
       title: `${changedByAgent}Changed since you viewed it · +${add} −${del}${aiRead}`,
     };
+  const width = countWidths(s.files);
   const parts = [
     ...(news ? [{ text: "●  ", color: "var(--accent)" }] : []),
     ...(conflict ? [{ text: "!  ", color: "var(--red)" }] : []),
@@ -104,9 +126,9 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
       : risk?.untested
         ? [{ text: "◌  ", color: "var(--orange)" }]
         : []),
-    ...(add ? [{ text: `+${add}`, color: "var(--green)" }] : []),
-    ...(add && del ? [{ text: " " }] : []),
-    ...(del ? [{ text: `−${del}`, color: "var(--red)" }] : []),
+    { text: (add ? `+${shortCount(add)}` : "").padStart(width.add), color: "var(--count-add)" },
+    ...(width.add && width.del ? [{ text: " " }] : []),
+    { text: (del ? `−${shortCount(del)}` : "").padStart(width.del), color: "var(--count-del)" },
   ];
   const title = [
     news ? "Your agent changed it" : "",
@@ -118,7 +140,7 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
     risk?.untested
       ? `${risk.untested} changed ${risk.untested === 1 ? "declaration" : "declarations"} no test uses`
       : "",
-    `+${add} −${del}`,
+    `+${count(add)} −${count(del)}`,
     read ? `AI read it: ${read.note}` : unread ? "AI didn't say it read it" : "",
   ]
     .filter(Boolean)
@@ -126,42 +148,15 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
   return { text: parts.map((p) => p.text).join(""), parts, title };
 }
 
-// The tree draws in its own shadow root; these map it onto nit's tokens and type.
-const TREE_STYLE = {
-  "--trees-font-family-override": "var(--font-sans)",
-  "--trees-font-size-override": "13px",
-  "--trees-fg-override": "var(--ink-2)",
-  "--trees-fg-muted-override": "var(--ink-3)",
-  "--trees-bg-override": "var(--canvas)", // truncation markers paint this over the name
-  "--trees-bg-muted-override": "var(--hover)",
-  "--trees-accent-override": "var(--accent)",
-  "--trees-border-color-override": "var(--line)",
-  "--trees-selected-bg-override": "var(--selected)",
-  "--trees-selected-fg-override": "var(--ink)",
-  "--trees-selected-focused-border-color-override": "transparent",
-  "--trees-focus-ring-color-override": "color-mix(in oklch, var(--accent) 70%, transparent)",
-  "--trees-git-added-color-override": "var(--green)",
-  "--trees-git-modified-color-override": "var(--ink-3)",
-  "--trees-git-deleted-color-override": "var(--red)",
-  "--trees-git-renamed-color-override": "var(--accent-ink)",
-  "--trees-status-added-override": "var(--green)",
-  "--trees-status-modified-override": "var(--ink-3)",
-  "--trees-status-deleted-override": "var(--red)",
-  "--trees-status-renamed-override": "var(--accent-ink)",
-  "--trees-padding-inline-override": "6px",
-  "--trees-scrollbar-thumb-override": "var(--line-strong)",
-} as React.CSSProperties;
-
 /** The tree's marks for a viewed file and one changed since, drawn where the tree's sprite isn't. */
 export const ViewedMark = () => (
   <svg viewBox="0 0 16 16" width={14} height={14} className="shrink-0">
     <title>Viewed</title>
-    <circle cx="8" cy="8" r="7" fill="var(--green)" />
     <path
-      d="M4.9 8.3l2 2 4.2-4.5"
+      d="M3.5 8.5l3 3 6-7"
       fill="none"
-      stroke="var(--page)"
-      strokeWidth="1.8"
+      stroke="var(--green)"
+      strokeWidth="1.6"
       strokeLinecap="round"
       strokeLinejoin="round"
     />
@@ -176,67 +171,14 @@ export const ChangedMark = () => (
 );
 
 const SPRITE = `<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute"><symbol id="nit-viewed" viewBox="0 0 16 16">
-<circle cx="8" cy="8" r="7" fill="var(--green)"/>
-<path d="M4.9 8.3l2 2 4.2-4.5" fill="none" stroke="var(--page)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M3.5 8.5l3 3 6-7" fill="none" stroke="var(--green)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 </symbol><symbol id="nit-changed" viewBox="0 0 16 16">
 <circle cx="8" cy="8" r="6.2" fill="none" stroke="var(--orange)" stroke-width="1.6"/>
 <circle cx="8" cy="8" r="2.4" fill="var(--orange)"/>
 </symbol></svg>`;
 
-// Counts never give way to a long name. Flattened paths keep their useful end
-// instead of squeezing every directory into a separate ellipsis.
-const TREE_CSS = `
-/* The filter box: quiet until focused, a magnifier before the text and the / key after it. */
-[data-file-tree-search-container] { position: relative; padding-inline: 8px; margin-block: 2px 6px; }
-[data-file-tree-search-input] {
-  height: 28px; padding-inline: 28px 32px; border: 0; border-radius: 6px;
-  font-family: var(--font-sans); font-size: 13px; color: var(--ink);
-  background: var(--field); box-shadow: inset 0 0 0 1px var(--line);
-  transition: box-shadow 100ms, background-color 100ms;
-}
-[data-file-tree-search-input]::placeholder { color: var(--ink-3); }
-[data-file-tree-search-input]:hover { background: var(--hover); }
-[data-file-tree-search-input]:focus { background: transparent; box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-tint); }
-[data-file-tree-search-container]::before {
-  content: ""; position: absolute; left: 16px; inset-block: 0; margin-block: auto; width: 14px; height: 14px;
-  background: var(--ink-3); pointer-events: none;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center / contain no-repeat;
-}
-[data-file-tree-search-container]::after {
-  content: "/"; position: absolute; right: 16px; inset-block: 0; margin-block: auto;
-  display: grid; place-items: center; min-width: 16px; height: 16px; border-radius: 4px;
-  font: 500 11px/1 var(--font-sans); color: var(--ink-2); background: var(--field);
-  box-shadow: inset 0 0 0 1px var(--line); pointer-events: none;
-}
-[data-file-tree-search-container]:has(input:focus, input:not(:placeholder-shown))::after { display: none; }
-/* With no match the tree falls back to every folder, closed: nit shows its note instead. */
-:host(.nit-no-match) [data-file-tree-virtualized-scroll] { display: none; }
-/* The tree turns its rows off while it scrolls and just after, so a click then did nothing. */
-[data-is-scrolling] [data-type="item"] { pointer-events: auto; }
-[data-item-section="content"] { flex: 1 1 0; min-width: 0; }
-[data-item-flattened-subitems] { display: flex; min-width: 0; max-width: 100%; gap: 0; font-size: 0; }
-[data-item-flattened-subitem] { min-width: 0; font-size: var(--trees-font-size); }
-[data-item-flattened-subitem]:nth-last-of-type(n + 3) { display: none; }
-[data-item-flattened-subitem]:nth-last-of-type(2) { display: flex; flex: 0 999999 auto; align-items: center; }
-[data-item-flattened-subitem]:nth-last-of-type(2):not(:first-of-type)::before {
-  content: "… / "; flex: none; white-space: pre;
-}
-[data-item-flattened-subitem]:nth-last-of-type(2)::after {
-  content: " / "; flex: none; white-space: pre;
-}
-[data-item-flattened-subitem]:last-of-type { display: flex; flex: 0 1 auto; min-width: 4ch; }
-[data-item-flattened-subitem] > [data-truncate-container] { min-width: 0; }
-[data-item-section="decoration"] { flex: 0 0 auto; overflow: visible; }
-[data-item-section="decoration"] > span {
-  max-width: none; font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums;
-  white-space: pre;
-}
-/* A narrow tree keeps room for the names: the +/− counts give way (the viewed and changed marks stay). */
-:host { container-type: inline-size; }
-@container (max-width: 260px) { [data-item-section="decoration"] > span { display: none; } }`;
-
 /** Shows a row's file or folder in the system's file manager, named as that system names it. */
-function inFileManager(path: string, services: ServiceAccessor): MenuItem {
+export function inFileManager(path: string, services: ServiceAccessor): MenuItem {
   return {
     label: detectPlatform() === "mac" ? "Reveal in Finder" : "Open in file manager",
     icon: <FolderOpen />,
@@ -344,6 +286,7 @@ export function ChangedTree() {
     const inTree = new Set(paths);
     return statusOf(files.filter((f) => inTree.has(f.name)));
   }, [files, paths]);
+  const hasStatuses = status.some((f) => f.status !== "modified");
   const { model } = useFileTree({
     preparedInput,
     search: true, // the tree's own filter box: type, ↑↓ through matches, Enter opens, Esc clears
@@ -352,8 +295,8 @@ export function ChangedTree() {
     initialExpansion: "open",
     flattenEmptyDirectories: true,
     stickyFolders: true, // a long tree keeps the folders above the top row in view
-    itemHeight: 28,
-    initialVisibleRowCount: Math.ceil(window.innerHeight / 28), // the first render fills the window
+    itemHeight: ROW,
+    initialVisibleRowCount: Math.ceil(window.innerHeight / ROW), // the first render fills the window
     gitStatus: status,
     renderRowDecoration: decoration,
     unsafeCSS: TREE_CSS,
@@ -361,6 +304,7 @@ export function ChangedTree() {
     onSelectionChange: (paths) => {
       const path = paths.at(-1);
       const s = getState();
+      if (path && folderItem(model, path)) return pickOnly(model, currentFileOf(s)?.name);
       const index = path ? s.files.findIndex((f) => f.name === path) : -1;
       if (index === -1 || (index === s.current && !s.browse)) return;
       review.openFile(index);
@@ -396,12 +340,8 @@ export function ChangedTree() {
         const folder = parts.slice(0, i).join("/");
         folderItem(model, folder)?.expand();
       }
-      // A click on a folder selects it: the selection goes back to the file. Not while a file
-      // outside the diff is open, where selecting a row would open its diff in its place.
-      if (!getState().browse) {
-        for (const p of model.getSelectedPaths()) if (p !== path) model.getItem(p)?.deselect();
-        model.getItem(path)?.select();
-      }
+      // Not while a file outside the diff is open, where picking a row would open its diff in its place.
+      if (!getState().browse) pickOnly(model, path);
       model.focusPath(path);
       model.scrollToPath(path, { focus: false, offset: "center" });
       return true;
@@ -448,8 +388,7 @@ export function ChangedTree() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: files changing can re-add the path
   useEffect(() => {
     if (!current) return;
-    for (const p of model.getSelectedPaths()) if (p !== current) model.getItem(p)?.deselect();
-    model.getItem(current)?.select();
+    pickOnly(model, current);
     model.focusPath(current); // the tree's own focus, so a redraw can't re-select an old row
     model.scrollToPath(current, { focus: false, offset: "nearest" });
   }, [model, current, files]);
@@ -463,11 +402,11 @@ export function ChangedTree() {
           const row = target instanceof Element ? target.closest<HTMLElement>("[data-item-path]") : null;
           if (row?.dataset.itemPath) review.prepareFile(row.dataset.itemPath);
         }}
-        className={`min-h-0 ${none ? "nit-no-match h-9 flex-none" : "flex-1"}`}
-        style={TREE_STYLE}
+        className={`nit-changed min-h-0 ${hasStatuses ? "nit-statuses" : ""} ${none ? "nit-no-match h-9 flex-none" : "flex-1"}`}
+        style={withTools(3)}
       />
       {none ? (
-        <p className="px-3.5 pt-0.5 text-caption leading-relaxed text-ink-3">
+        <p className="px-3 pt-0.5 text-caption leading-relaxed text-ink-3">
           No changed file matches “{q}”. {/* Keeps the tree's search box focused, so Esc still clears it. */}
           <button
             type="button"

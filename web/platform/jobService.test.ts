@@ -239,7 +239,7 @@ test("Review on proposed comments answered meanwhile says they are all answered"
   actions[0]?.();
   expect(toasts).toEqual(["AI proposed 1 comment", "All findings answered"]);
   actions[1]?.();
-  expect(store.get()).toMatchObject({ reviewOpen: true, prOpen: false });
+  expect(store.get()).toMatchObject({ reviewOpen: true });
 });
 
 test("a toast's panel opens over the review when the conflict view, which has no panels, is up", async () => {

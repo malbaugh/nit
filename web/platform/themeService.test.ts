@@ -54,7 +54,7 @@ test("the saved choice is put on the page as it starts", () => {
   themes.dispose();
 });
 
-test("a refused save puts back the last saved choice and says why: by the row if one listens, else a toast", async () => {
+test("a refused save puts back the last saved choice and says why", async () => {
   const { themes, toasts, sent } = setUp(DARK, async () => {
     throw new Error("the file is read-only");
   });
@@ -62,16 +62,7 @@ test("a refused save puts back the last saved choice and says why: by the row if
   await until(() => toasts.length > 0);
   expect(sent.at(-1)?.mode).toBe("light");
   expect(themes.controller.getState().mode).toBe("dark");
-  expect(themes.refusal).toBe("the file is read-only");
-  expect(toasts).toEqual(["Couldn't save the theme: the file is read-only"]);
-
-  const row = themes.onDidChangeRefusal(() => {});
-  await themes.selectColorMode("light");
-  // The refusal is handled in the same turn the save is answered: one more turn and it is done.
-  await until(() => sent.length === 2);
-  await wait();
-  expect(toasts.length).toBe(1);
-  row.dispose();
+  expect(toasts).toEqual(["Couldn't save the theme"]);
   themes.dispose();
 });
 

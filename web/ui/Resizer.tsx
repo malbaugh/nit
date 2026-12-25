@@ -61,7 +61,7 @@ export function Resizer({
         edge === "right" ? "-right-1" : "-left-1"
       }`}
     >
-      <span className="absolute inset-y-0 left-0.75 w-px bg-transparent transition-colors group-hover/resizer:bg-accent group-focus-visible/resizer:bg-accent group-active/resizer:bg-accent" />
+      <span className="absolute inset-y-0 left-0.75 w-px bg-transparent group-hover/resizer:bg-accent group-focus-visible/resizer:bg-accent group-active/resizer:bg-accent" />
     </div>
   );
 }

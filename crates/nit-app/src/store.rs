@@ -403,6 +403,28 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The files each review has marked viewed. For the Launchpad, which lists every review.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn viewed_by_review(&self) -> Result<HashMap<String, Vec<Viewed>>, StoreError> {
+        let db = self.db();
+        let mut query = db.prepare_cached("select review, path, hash from viewed")?;
+        let rows = query.query_map([], |row| {
+            let viewed = Viewed {
+                path: row.get(1)?,
+                hash: row.get(2)?,
+            };
+            Ok((row.get::<_, String>(0)?, viewed))
+        })?;
+        let mut by_review: HashMap<String, Vec<Viewed>> = HashMap::new();
+        for row in rows {
+            let (review, viewed) = row?;
+            by_review.entry(review).or_default().push(viewed);
+        }
+        Ok(by_review)
+    }
+
     /// The file's text when it was marked viewed, if kept.
     #[must_use]
     pub fn viewed_text(&self, path: &str) -> Option<String> {
@@ -708,6 +730,10 @@ mod tests {
             }]
         );
         assert_eq!(s.viewed_text("a.ts").as_deref(), Some("text"));
+        assert_eq!(
+            s.viewed_by_review().unwrap()[&s.review],
+            s.viewed().unwrap()
+        );
         s.set_viewed("a.ts", false, None, None).unwrap();
         assert_eq!(s.viewed().unwrap().len(), 0);
     }

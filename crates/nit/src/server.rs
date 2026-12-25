@@ -20,6 +20,7 @@ mod rating;
 mod review;
 pub mod servers;
 pub mod settings;
+mod shape;
 mod state;
 
 use std::future::Future;
@@ -32,8 +33,9 @@ pub use api::{fail, internal, ok, ApiResult};
 pub use code::intel;
 pub use page::{asset, boot_script, index, panel};
 pub use rating::{kept as kept_rating, rated};
-pub use review::{coreview_key, guide_key};
+pub use review::{coreview_key, guide_key, read_again};
 pub use settings::{save_shared, watch_settings};
+pub use shape::kept as kept_shape;
 pub use state::{AppState, Shared};
 
 /// How long an answer takes before the log says so.
@@ -62,6 +64,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/viewed-text", get(review::viewed_text))
         .route("/api/file", get(review::file))
         .route("/api/image", get(review::image))
+        .route("/api/sizes", get(review::sizes))
         .route("/api/image-diff", get(review::image_diff))
         .route("/api/drafts", put(drafts::save_draft))
         .route("/api/drafts/{id}", delete(drafts::delete_draft))
@@ -73,16 +76,22 @@ pub fn router(state: Shared) -> Router {
         .route("/api/boot.js", get(page::boot_js))
         .route("/api/symbols", get(code::symbols))
         .route("/api/files", get(code::files))
+        .route("/api/files/all", get(code::all_files))
+        .route("/api/commits", get(code::commits))
+        .route("/api/commits/patch", get(code::commit_patch))
+        .route("/api/blame", get(code::blame))
         .route("/api/token-diff", get(code::token_diff))
         .route("/api/impact", get(code::impact))
         .route("/api/rating", get(rating::rating))
         .route("/api/merge", get(code::merge))
         .route("/api/conflicts", get(conflicts::conflicts))
         .route("/api/conflicts/file", get(conflicts::file))
+        .route("/api/conflicts/picture", get(conflicts::picture))
         .route("/api/conflicts/resolve", post(conflicts::resolve))
         .route("/api/conflicts/start-over", post(conflicts::start_over))
         .route("/api/conflicts/generated", post(conflicts::generated_file))
         .route("/api/conflicts/check", post(conflicts::check))
+        .route("/api/conflicts/staged", get(conflicts::staged))
         .route("/api/conflicts/stage", post(conflicts::stage))
         .route("/api/conflicts/merge", post(conflicts::start_merge))
         .route("/api/conflicts/abort", post(conflicts::abort_merge))

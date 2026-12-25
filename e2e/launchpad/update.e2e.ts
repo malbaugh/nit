@@ -53,19 +53,19 @@ test("a newer nit is offered in the page's bar, over nothing, and one press of U
   await expect(screen.getByRole("dialog", { name: "Downloading 4 of 18 MB" })).toBeVisible();
 });
 
-test("with the file list closed, the update is offered beside the file's name", async ({ shop, browser, screen }) => {
+test("with the left pane closed, the update is still offered in the status bar", async ({ shop, browser, screen }) => {
   await offerUpdate(browser);
   await shop.review(shop.repo({ "a.ts": "a\n" }, { "a.ts": "b\n" }));
   await expect(screen.getByRole("button", { name: "Update", exact: true })).toBeVisible();
 
-  // The list's foot has room for it.
+  // The status bar has room for it.
   const foot = await browser.evaluate(() => {
-    const footer = document.querySelector("aside footer");
+    const footer = document.querySelector("body footer");
     return footer ? footer.scrollWidth - footer.clientWidth : -1;
   });
   expect(foot).toBe(0);
 
-  await screen.getByRole("button", { name: /^Hide file list/ }).click();
+  await screen.getByRole("button", { name: /^Hide the left pane/ }).click();
 
   await screen.getByRole("button", { name: "Update", exact: true }).click();
   await expect(screen.getByRole("button", { name: "Update and restart" })).toBeVisible();

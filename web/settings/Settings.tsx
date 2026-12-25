@@ -3,12 +3,11 @@ import { Popover } from "@base-ui/react/popover";
 import { HotkeysProvider, useHotkeys } from "@tanstack/react-hotkeys";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
-import icon from "../assets/icon.svg";
 import { docsUrl, openDocs } from "../docs/links";
 import { api } from "../platform/api";
 import { IKeybindingService } from "../platform/keybindingService";
 import { INotificationService } from "../platform/notificationService";
-import { claudeAuthQuery, codexAuthQuery, commandsQuery, githubAccountQuery, queryClient } from "../platform/query";
+import { askForSettings, claudeAuthQuery, codexAuthQuery, githubAccountQuery } from "../platform/query";
 import { type State, setState, useStore } from "../platform/state";
 import { useService } from "../platform/useService";
 import { Field } from "../ui/Field";
@@ -25,7 +24,6 @@ import {
   KeyCommand,
   Link,
   NavArrowLeft,
-  NavArrowRight,
   Page,
   PlugTypeA,
   Search,
@@ -35,9 +33,12 @@ import {
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { POPUP } from "../ui/Menu";
+import { FRAME, NAV_ITEM, NAV_LABEL, PANEL, SIDEBAR, WINDOW } from "../ui/nav";
+import { Select } from "../ui/Select";
 import { Tooltip } from "../ui/Tooltip";
+import { Languages } from "./Languages";
 import { refreshConfig, useConfig } from "./SettingsConfig";
-import { Find, Select } from "./SettingsControls";
+import { Find } from "./SettingsControls";
 import {
   About,
   Ai,
@@ -47,13 +48,13 @@ import {
   Connections,
   Diff,
   engineReady,
-  Languages,
   Mcp,
   Notifications,
   Pro,
   runsWith,
 } from "./SettingsPages";
 import { useSettingsRepo } from "./SettingsRepo";
+import { usePageScroll } from "./usePageScroll";
 
 type PageId =
   | "appearance"
@@ -85,10 +86,6 @@ const PAGES: { id: PageId; group?: string; title: string; icon: ReactNode; body:
 ];
 const GROUPS = [...new Set(PAGES.flatMap((p) => p.group ?? []))];
 
-// The icon is quieter than the name until the row is the page shown or under the pointer.
-const NAV_ITEM =
-  "group/item flex h-7 shrink-0 items-center gap-2 rounded-control px-2 text-left text-body font-medium text-ink-2 hover:bg-hover hover:text-ink aria-[current=page]:bg-selected aria-[current=page]:text-ink [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-3 hover:[&_svg]:text-ink-2 aria-[current=page]:[&_svg]:text-ink";
-
 /**
  * Keyboard shortcuts, in the list of pages after Commands: not a page but its own sheet, which
  * opens over Settings (Esc there comes back here).
@@ -99,7 +96,9 @@ function ShortcutsLink() {
     <button type="button" onClick={() => keybindings.openShortcutsSheet(true)} className={NAV_ITEM}>
       <KeyCommand />
       <span className="min-w-0 flex-1 truncate">Keyboard shortcuts</span>
-      <Kbd k="Mod+/" quiet />
+      <span className="-mr-1">
+        <Kbd k="Mod+/" quiet />
+      </span>
     </button>
   );
 }
@@ -110,7 +109,9 @@ function DocsLink() {
     <a href={docsUrl("settings")} target="_blank" rel="noopener" className={NAV_ITEM}>
       <Book />
       <span className="min-w-0 flex-1 truncate">Docs</span>
-      <Kbd k="F1" quiet />
+      <span className="-mr-1">
+        <Kbd k="F1" quiet />
+      </span>
     </a>
   );
 }
@@ -160,7 +161,6 @@ function useAttention(open: boolean): Partial<Record<PageId, string>> {
 function ConfigFile() {
   const notifications = useService(INotificationService);
   const config = useConfig();
-  if (!config) return null;
   const open = () =>
     api.openConfig().then(
       () => notifications.info("Opened config.toml in your editor"),
@@ -168,12 +168,12 @@ function ConfigFile() {
     );
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      <Tooltip label={`Open ${config.file} in your editor`} side="top">
+      <Tooltip label={`Open ${config?.file ?? "config.toml"} in your editor`} side="top">
         <button
           type="button"
           aria-label="Open the settings file"
           onClick={() => void open()}
-          className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-control px-2 text-left text-body font-medium text-ink-2 transition hover:bg-hover hover:text-ink active:scale-97 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-ink-3"
+          className={`${NAV_ITEM} min-w-0 flex-1`}
         >
           <Page />
           <span className="min-w-0 flex-1 truncate font-mono text-caption @max-[720px]/settings:hidden">
@@ -182,13 +182,13 @@ function ConfigFile() {
           <ArrowUpRight className="text-ink-3 @max-[720px]/settings:hidden" />
         </button>
       </Tooltip>
-      {config.problems.length ? (
+      {(config?.problems ?? []).length ? (
         <Popover.Root>
           <Popover.Trigger
             openOnHover
             delay={150}
             closeDelay={80}
-            aria-label={`${config.problems.length} problems in the settings file`}
+            aria-label={`${(config?.problems ?? []).length} problems in the settings file`}
             className="flex size-7 shrink-0 items-center justify-center rounded-control text-red hover:bg-hover"
           >
             <WarningTriangle width={14} height={14} />
@@ -197,7 +197,7 @@ function ConfigFile() {
             <Popover.Positioner side="top" align="start" sideOffset={6} collisionPadding={12} className="z-[60]">
               <Popover.Popup className={`${POPUP} w-[min(320px,calc(100vw-24px))] p-1`}>
                 <ul>
-                  {config.problems.map((p) => (
+                  {(config?.problems ?? []).map((p) => (
                     <li key={`${p.key}:${p.line}:${p.message}`} className="flex gap-2 px-2 py-1.5 text-caption">
                       <span className="w-9 shrink-0 font-mono text-micro text-ink-3 tabular-nums">
                         {p.line ? `:${p.line}` : ""}
@@ -264,9 +264,9 @@ function Keys({
 }
 
 /**
- * Settings: a page of its own with the pages listed at the left and one
- * page at a time in a centred column, each a few cards of one-line rows. Typing in the search
- * shows the matching rows of every page at once. Every change applies at once and is saved for
+ * Settings: every page on one long scroll, in a panel set into the window, and the list of them beside
+ * it, which follows the scroll and goes to the one you pick. Typing in the search leaves
+ * the matching rows. Every change applies at once and is saved for
  * every review. In a narrow window the list of pages becomes a menu in a bar across the top.
  */
 export function SettingsDialog({
@@ -289,8 +289,11 @@ export function SettingsDialog({
   const search = useRef<HTMLInputElement>(null);
   const pages = useRef<HTMLElement>(null);
   const side = useRef<HTMLElement>(null);
+  // The dialog puts it on the page after this first runs: state, so what scrolls it hears when it is there.
+  const [main, setMain] = useState<HTMLElement | null>(null);
   const query = filter.trim().toLowerCase();
   const attention = useAttention(open);
+  const { shown, show } = usePageScroll(query ? null : main, page);
 
   // Closed any way (Back too), the next time starts with every page.
   useEffect(() => {
@@ -301,8 +304,7 @@ export function SettingsDialog({
   const { review } = useSettingsRepo();
   useEffect(() => {
     if (!open) return;
-    for (const q of [commandsQuery(review), githubAccountQuery(review), claudeAuthQuery, codexAuthQuery])
-      void queryClient.prefetchQuery(q as Parameters<typeof queryClient.prefetchQuery>[0]);
+    void askForSettings(review);
   }, [open, review]);
 
   // The file may have been edited by hand since: read it as Settings opens. A save made here or in
@@ -324,7 +326,8 @@ export function SettingsDialog({
 
   const community = useStore((s) => s.license?.edition.edition === "community");
   const go = (id: PageId) => {
-    setPage(id);
+    if (id !== page) setPage(id);
+    show(id);
     setFilter("");
   };
   const close = () => {
@@ -336,13 +339,13 @@ export function SettingsDialog({
   const item = (id: PageId) => ({
     id: `settings-nav-${id}`,
     type: "button" as const,
-    tabIndex: page === id ? 0 : -1,
-    "aria-current": !query && page === id ? ("page" as const) : undefined,
+    tabIndex: shown === id ? 0 : -1,
+    "aria-current": !query && shown === id ? ("page" as const) : undefined,
     onClick: () => go(id),
   });
   /** The page before or after this one; from the list itself, focus goes with it. */
   const walk = (d: number, focus: boolean) => {
-    const next = PAGES[(PAGES.findIndex((p) => p.id === page) + d + PAGES.length) % PAGES.length].id;
+    const next = PAGES[(PAGES.findIndex((p) => p.id === shown) + d + PAGES.length) % PAGES.length].id;
     go(next);
     if (focus) document.getElementById(`settings-nav-${next}`)?.focus();
   };
@@ -362,7 +365,8 @@ export function SettingsDialog({
         <Dialog.Popup
           data-modal
           initialFocus={search}
-          className="@container/settings fixed inset-0 z-50 bg-canvas outline-none"
+          className="@container/settings fixed inset-0 z-50 outline-none"
+          data-look="roomy"
         >
           <Dialog.Title className="sr-only">Settings</Dialog.Title>
           <HotkeysProvider scope="settings" exclusive>
@@ -376,112 +380,92 @@ export function SettingsDialog({
               close={close}
             />
           </HotkeysProvider>
-          <div className="flex size-full flex-col @[720px]/settings:flex-row">
-            <aside
-              ref={side}
-              className="flex shrink-0 items-center gap-1.5 px-3 py-2 @[720px]/settings:w-[236px] @[720px]/settings:flex-col @[720px]/settings:items-stretch @[720px]/settings:gap-0 @[720px]/settings:py-3"
-            >
-              <header className="flex h-7 shrink-0 items-center gap-1 @[720px]/settings:mb-3">
-                <IconButton label="Close Settings" keys="Esc" onClick={close}>
-                  <NavArrowLeft />
-                </IconButton>
-                <span className="text-body font-semibold text-ink @max-[720px]/settings:hidden">Settings</span>
-              </header>
-              <div className="shrink-0 @[720px]/settings:hidden">
-                <Select
-                  label="Page"
-                  value={page}
-                  options={PAGES.map((p) => ({ value: p.id, label: p.title }))}
-                  onChange={go}
+          <div className={WINDOW}>
+            <div className={FRAME}>
+              <aside ref={side} className={SIDEBAR}>
+                <header className="flex h-7 shrink-0 items-center gap-1 @[720px]/settings:mb-2.5">
+                  <IconButton label="Close Settings" keys="Esc" onClick={close}>
+                    <NavArrowLeft />
+                  </IconButton>
+                  <span className="text-body font-semibold text-ink @max-[720px]/settings:hidden">Settings</span>
+                </header>
+                <div className="shrink-0 @[720px]/settings:hidden">
+                  <Select
+                    label="Page"
+                    value={PAGES.find((p) => p.id === shown)?.id ?? page}
+                    options={PAGES.map((p) => ({ value: p.id, label: p.title }))}
+                    onChange={go}
+                  />
+                </div>
+                <Field
+                  icon={<Search />}
+                  className="min-w-0 flex-1 @[720px]/settings:mb-3 @[720px]/settings:flex-none"
+                  ref={search}
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="Search settings"
+                  aria-label="Search settings"
+                  spellCheck={false}
+                  autoComplete="off"
                 />
-              </div>
-              <Field
-                icon={<Search />}
-                className="min-w-0 flex-1 @[720px]/settings:mb-3 @[720px]/settings:flex-none"
-                ref={search}
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder="Search settings"
-                aria-label="Search settings"
-                spellCheck={false}
-                autoComplete="off"
-              />
-              {/* In a narrow window only the settings file is left of this, in the bar. */}
-              <nav
-                ref={pages}
-                aria-label="Settings pages"
-                className="flex min-h-0 flex-1 flex-col overflow-y-auto @max-[720px]/settings:contents"
-              >
-                {GROUPS.map((group) => (
-                  <div key={group} className="mb-4 flex shrink-0 flex-col gap-px @max-[720px]/settings:hidden">
-                    <div className="flex h-6 items-center px-2 text-caption font-medium text-ink-3">{group}</div>
-                    {PAGES.filter((p) => p.group === group).map((p) => (
-                      <button key={p.id} {...item(p.id)} className={NAV_ITEM}>
-                        {p.icon}
-                        <span className="min-w-0 flex-1 truncate">{p.title}</span>
-                        {attention[p.id] ? (
-                          <span title={attention[p.id]} className="size-1.5 shrink-0 rounded-full bg-orange">
-                            <span className="sr-only">{attention[p.id]}</span>
-                          </span>
-                        ) : null}
+                {/* In a narrow window only the settings file is left of this, in the bar. */}
+                <nav
+                  ref={pages}
+                  aria-label="Settings pages"
+                  className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-none @max-[720px]/settings:contents"
+                >
+                  {GROUPS.map((group) => (
+                    <div key={group} className="mb-3 flex shrink-0 flex-col gap-px @max-[720px]/settings:hidden">
+                      <div className={NAV_LABEL}>{group}</div>
+                      {PAGES.filter((p) => p.group === group).map((p) => (
+                        <button key={p.id} {...item(p.id)} className={NAV_ITEM}>
+                          {p.icon}
+                          <span className="min-w-0 flex-1 truncate">{p.title}</span>
+                          {attention[p.id] ? (
+                            <span title={attention[p.id]} className="size-1.5 shrink-0 rounded-full bg-orange">
+                              <span className="sr-only">{attention[p.id]}</span>
+                            </span>
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                  <div className="mt-auto flex shrink-0 flex-col gap-px @max-[720px]/settings:contents">
+                    <span className="contents @max-[720px]/settings:hidden">
+                      <button {...item("about")} className={NAV_ITEM}>
+                        <InfoCircle />
+                        <span className="min-w-0 flex-1 truncate">About</span>
                       </button>
-                    ))}
-                  </div>
-                ))}
-                <div className="mt-auto flex shrink-0 flex-col gap-px @max-[720px]/settings:contents">
-                  <span className="contents @max-[720px]/settings:hidden">
-                    <button {...item("about")} className={NAV_ITEM}>
-                      <InfoCircle />
-                      <span className="min-w-0 flex-1 truncate">About</span>
-                    </button>
-                    <ShortcutsLink />
-                    <DocsLink />
-                  </span>
-                  <ConfigFile />
-                  {community ? (
-                    <button
-                      {...item("pro")}
-                      className="mt-2 flex shrink-0 flex-col gap-1 rounded-card bg-surface p-3 text-left inset-ring inset-ring-line transition-colors hover:bg-hover aria-[current=page]:bg-selected @max-[720px]/settings:hidden"
-                    >
-                      <span className="flex items-center gap-2">
-                        <img src={icon} alt="" width={20} height={20} className="size-5 shrink-0" />
-                        <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">Upgrade to Pro</span>
-                        <NavArrowRight width={14} height={14} className="shrink-0 text-ink-3" />
-                      </span>
-                      <span className="text-caption text-pretty text-ink-2">
-                        Co-review, questions on any line and a reading order.
-                      </span>
-                    </button>
-                  ) : (
+                      <ShortcutsLink />
+                      <DocsLink />
+                    </span>
+                    <ConfigFile />
                     <button {...item("pro")} className={`${NAV_ITEM} @max-[720px]/settings:hidden`}>
                       <BadgeCheck />
-                      <span className="min-w-0 flex-1 truncate">nit Pro</span>
+                      <span className="min-w-0 flex-1 truncate">{community ? "Upgrade to Pro" : "nit Pro"}</span>
                     </button>
-                  )}
-                </div>
-              </nav>
-            </aside>
-            <main
-              key={query ? "search" : page}
-              className="group/main min-h-0 min-w-0 flex-1 overflow-y-auto bg-page ring ring-line @[720px]/settings:my-2 @[720px]/settings:mr-2 @[720px]/settings:rounded-window"
-            >
-              <div className="mx-auto flex w-full max-w-[672px] flex-col gap-10 px-4 pt-6 pb-24 @[720px]/settings:pt-16">
+                  </div>
+                </nav>
+              </aside>
+              <main
+                key={query ? "search" : "all"}
+                ref={setMain}
+                className={`group/main @container/page flex-1 scrolls pb-16 ${PANEL}`}
+              >
                 <Find value={query}>
-                  {query
-                    ? PAGES.map((p) => (
-                        <div key={p.id} className="contents">
-                          {p.body}
-                        </div>
-                      ))
-                    : PAGES.find((p) => p.id === page)?.body}
+                  {PAGES.map((p) => (
+                    <div key={p.id} data-settings-page={p.id}>
+                      {p.body}
+                    </div>
+                  ))}
                 </Find>
                 {query ? (
                   <p className="px-4 py-12 text-center text-body text-ink-3 group-has-data-row/main:hidden">
                     No setting matches “{filter.trim()}”
                   </p>
                 ) : null}
-              </div>
-            </main>
+              </main>
+            </div>
           </div>
         </Dialog.Popup>
       </Dialog.Portal>

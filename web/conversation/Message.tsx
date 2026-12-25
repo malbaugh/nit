@@ -1,7 +1,9 @@
 import { type HTMLAttributes, type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { eachFrame } from "../base/async";
-import { NavArrowRight } from "../ui/icons";
+import { followMoving } from "../base/async";
+import { onDom } from "../base/event";
+import { DisposableStore } from "../base/lifecycle";
+import { Disclosure } from "../ui/Disclosure";
 
 /**
  * Everything said under a line of the diff has one layout, whoever said it: your comment, a
@@ -11,6 +13,9 @@ import { NavArrowRight } from "../ui/icons";
  * - a line (`MessageLine`) for what is only there to know, which opens in place.
  *
  * One set of paddings for all of them, so they line up under each other whatever they are:
+ *
+ * Both run the whole width of the code, as an editor's own notes do: a hairline over and under,
+ * no box, no corners and no gap round them. Where you are, the two hairlines take the accent.
  *
  * - 12px from a message's edge to what it holds, on both sides and in every part (head, words,
  *   foot, composer). A control with a box of its own (an icon button, a ghost button) has that
@@ -30,12 +35,16 @@ export const MESSAGE_WIDTH = "max-w-[720px]";
 export const Mark = {
   /** A comment of yours that isn't posted yet. */
   you: (
-    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-orange/15" aria-hidden>
-      <span className="size-1.5 rounded-full bg-orange" />
+    <span className="flex size-5 shrink-0 items-center justify-center" aria-hidden>
+      <span className="size-2 rounded-full bg-orange" />
     </span>
   ),
-  // A glass marble in nit's accent (`.marble`, overlays.css).
-  ai: <span className="marble size-5 shrink-0 rounded-full" aria-hidden />,
+  /** nit's co-review, or an agent of yours: a flat lozenge in the accent. */
+  ai: (
+    <span className="flex size-5 shrink-0 items-center justify-center" aria-hidden>
+      <span className="size-2 rotate-45 bg-accent" />
+    </span>
+  ),
 };
 
 type FrameProps = HTMLAttributes<HTMLElement> & {
@@ -44,7 +53,7 @@ type FrameProps = HTMLAttributes<HTMLElement> & {
   children: ReactNode;
 };
 
-/** The frame of a message that is read and answered. `accent` marks one the co-review proposed. */
+/** A message that is read and answered. `accent` marks one the co-review proposed. */
 export function MessageCard({
   focused = false,
   accent = false,
@@ -56,12 +65,12 @@ export function MessageCard({
   return (
     <section
       ref={ref}
-      className={`@container/message ${MESSAGE_WIDTH} overflow-hidden rounded-card bg-surface transition-shadow duration-150 ${
-        focused ? "shadow-focus-card" : accent ? "shadow-raised-accent" : "shadow-raised"
+      className={`@container/message overflow-x-clip border-y bg-canvas ${
+        focused ? "border-accent" : accent ? "border-accent/45" : "border-line"
       } ${className}`}
       {...props}
     >
-      {children}
+      <div className={MESSAGE_WIDTH}>{children}</div>
     </section>
   );
 }
@@ -69,7 +78,7 @@ export function MessageCard({
 /** A reply inside its thread's card: no frame of its own, only the focus shown. */
 export function ReplyFrame({ focused = false, className = "", children, ref, ...props }: FrameProps) {
   return (
-    <section ref={ref} className={`rounded-control ${focused ? "bg-hover" : ""} ${className}`} {...props}>
+    <section ref={ref} className={`${focused ? "bg-hover" : ""} ${className}`} {...props}>
       {children}
     </section>
   );
@@ -95,12 +104,12 @@ export function Message({
   time?: ReactNode;
   /** The one thing to see at a glance. */
   chip?: ReactNode;
-  /** At the head's end: shown with the pointer or the focus on the card. */
+  /** At the head's end, always there: ones that came with the pointer would blink as the code scrolls under it. */
   actions?: ReactNode;
   children?: ReactNode;
 }) {
   return (
-    <div className="group/message px-3 py-2.5">
+    <div className="px-3 py-2.5">
       <div className="flex h-5 items-center gap-2.5 text-caption">
         {mark}
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -120,9 +129,9 @@ export function Message({
   );
 }
 
-/** A card's foot: what to do with it, under a hairline. */
+/** A card's foot: what to do with it. No band and no rule: the card is the only box. */
 export const MessageFoot = ({ children }: { children: ReactNode }) => (
-  <div className="flex min-h-9 flex-wrap items-center gap-1 bg-inset px-2 py-1 shadow-hairline-t">{children}</div>
+  <div className="-mt-1 flex flex-wrap items-center px-1 pb-1.5">{children}</div>
 );
 
 /**
@@ -152,29 +161,25 @@ export function MessageLine({
 }) {
   const press = onToggle ?? onClick;
   return (
-    <div className={`${MESSAGE_WIDTH} rounded-control text-caption ring ring-line`}>
-      <div className="flex min-h-8 items-center gap-2 pr-3">
+    <div className="border-y border-line-soft bg-inset text-caption">
+      <div className={`flex min-h-7 items-center gap-2 pr-3 ${MESSAGE_WIDTH}`}>
         <button
           type="button"
           aria-expanded={onToggle ? !!open : undefined}
           onClick={press}
           disabled={!press}
-          className="flex min-h-8 min-w-0 flex-1 items-center gap-2.5 rounded-control py-1 pl-3 text-left text-ink-3 outline-none transition-colors enabled:hover:text-ink-2 focus-visible:text-ink-2 disabled:opacity-100"
+          className="flex min-h-7 min-w-0 flex-1 items-center gap-2.5 py-1 pl-3 text-left text-ink-3 outline-none enabled:hover:text-ink-2 focus-visible:text-ink-2 disabled:opacity-100"
         >
           <span className="flex size-5 shrink-0 items-center justify-center [&_svg]:size-3.5">{mark}</span>
           <span className="shrink-0 font-medium text-ink-2">{label}</span>
           {text && !open ? <span className="min-w-0 truncate">{text}</span> : null}
-          {onToggle ? (
-            <NavArrowRight
-              width={12}
-              height={12}
-              className={`ml-auto shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
-            />
-          ) : null}
+          {onToggle ? <Disclosure open={!!open} className="ml-auto" /> : null}
         </button>
         {trailing}
       </div>
-      {open && children ? <div className="px-3 pt-0.5 pb-2.5 text-body text-ink-2">{children}</div> : null}
+      {open && children ? (
+        <div className={`px-3 pt-0.5 pb-2.5 text-body text-ink-2 ${MESSAGE_WIDTH}`}>{children}</div>
+      ) : null}
     </div>
   );
 }
@@ -184,7 +189,7 @@ export function MessageLine({
  * over the diff the message is drawn in.
  */
 type Half = { row: HTMLElement; column: HTMLElement };
-type Span = { layer: HTMLElement; halves: [Half, Half] };
+type Span = { layer: HTMLElement; frame: HTMLElement; root: Node; halves: [Half, Half] };
 
 /**
  * Where a column shows a message: from the end of its line numbers to its own right edge. The
@@ -222,6 +227,8 @@ function spanOf(el: HTMLElement): Span | null {
   }
   return {
     layer,
+    frame,
+    root,
     halves: [
       { row, column },
       { row: other, column: beside },
@@ -229,46 +236,110 @@ function spanOf(el: HTMLElement): Span | null {
   };
 }
 
-/** Keeps `holder` drawn over the message's row in a split diff, or in `el` itself otherwise: once now, then each frame. */
+/**
+ * Gives a message's row and the empty one beside it the height of the taller, so the two columns
+ * stay level. The library does the same, but hears of the height a frame late: until then every
+ * line under the message is higher in one column than in the other.
+ */
+function level([a, b]: Span["halves"]) {
+  const tall = Math.max(...[a, b].map(({ row }) => row.firstElementChild?.getBoundingClientRect().height ?? 0));
+  for (const { row } of [a, b]) row.style.setProperty("--diffs-annotation-min-height", `${tall}px`);
+}
+
+/** The messages drawn over each diff, by the layer they are in. */
+const placed = new WeakMap<HTMLElement, Set<() => void>>();
+
+/**
+ * Keeps `holder` drawn over the message's row in a split diff, or in `el` itself otherwise: once
+ * now, whenever the diff redraws its rows, and frame by frame while something moves it (a scroll,
+ * a pane or the message changing size). The library redraws in a frame callback that runs after
+ * this one's, so without the redraws the message would be painted for a frame where its row was
+ * before.
+ */
 function follow(el: HTMLDivElement, holder: HTMLDivElement) {
   let span: Span | null = null;
-  const place = () => {
+  let watched: Node | null = null;
+  /** The place it was last given: read back from the element it would be spelled the browser's way. */
+  let drawn = "";
+  // Both are heard before the paint, so the message is never a frame behind its row.
+  const placeNow = () => {
+    place();
+    following.wake();
+  };
+  const redrawn = new MutationObserver(placeNow);
+  const resized = new ResizeObserver(placeNow);
+  const following = followMoving(() => place());
+  const sideways = new DisposableStore();
+  const watch = ({ root, frame, halves }: Span) => {
+    // The rows it was over are gone once the diff has drawn new ones.
+    resized.disconnect();
+    for (const part of [el, holder, ...halves.flatMap((h) => [h.row, h.column])]) resized.observe(part);
+    if (watched === root) return;
+    watched = root;
+    // A column scrolls inside the diff's shadow root, and that never reaches the page.
+    sideways.clear();
+    sideways.add(onDom(root, "scroll", following.wake, { capture: true, passive: true }));
+    redrawn.disconnect();
+    redrawn.observe(root, { childList: true, subtree: true });
+    // The rows on screen sit in a sticky box; its place and the room over it are two styles.
+    for (const moved of [frame, frame.previousElementSibling])
+      if (moved) redrawn.observe(moved, { attributes: true, attributeFilter: ["style"] });
+  };
+  /** Puts the message over its row; whether that moved it. */
+  const place = (): boolean => {
+    const was = span;
     if (!span?.halves.every((h) => h.row.isConnected)) span = spanOf(el);
     if (!span) {
       if (holder.parentElement !== el) {
-        holder.style.cssText = "";
+        holder.style.cssText = drawn = "";
         el.style.height = "";
         el.append(holder);
+        return true;
       }
-      return;
+      return false;
     }
+    if (span !== was) watch(span);
     if (holder.parentElement !== span.layer) span.layer.append(holder);
+    placed.set(span.layer, (placed.get(span.layer) ?? new Set()).add(place));
     const frame = span.layer.getBoundingClientRect();
     const [a, b] = span.halves.map(shown);
     const left = Math.min(a.left, b.left);
     // Its own place gives the top: a line can hold several messages, one under the other.
     const top = el.getBoundingClientRect().top;
     const css = `position:absolute;pointer-events:auto;top:${Math.round(top - frame.top)}px;left:${Math.round(left - frame.left)}px;width:${Math.round(Math.max(a.right, b.right) - left)}px`;
-    if (holder.style.cssText !== css) holder.style.cssText = css;
+    const isMoved = drawn !== css;
+    if (isMoved) holder.style.cssText = drawn = css;
     // Its place in the column is as tall as it is drawn, which is what the library reads.
     const height = `${holder.offsetHeight}px`;
-    if (el.style.height !== height) el.style.height = height;
+    if (el.style.height === height) return isMoved;
+    el.style.height = height;
+    level(span.halves);
+    // Taller or shorter, it moves the lines under it, and the other messages on them.
+    for (const other of placed.get(span.layer) ?? []) if (other !== place) other();
+    return true;
   };
   place();
-  const following = eachFrame(place);
+  resized.observe(el);
+  resized.observe(holder);
+  const scrolling = onDom(document, "scroll", following.wake, { capture: true, passive: true });
   return {
     dispose() {
       following.dispose();
+      resized.disconnect();
+      sideways.dispose();
+      scrolling.dispose();
+      redrawn.disconnect();
+      if (span) placed.get(span.layer)?.delete(place);
       holder.remove();
     },
   };
 }
 
 /**
- * The room every message on the diff keeps around itself, and nit's own type in place of the
+ * Where a message on the diff is drawn, and nit's own type in place of the
  * code's. In a split diff it also lets the message be as wide as both columns: what it holds is
  * drawn in a layer over the diff, across the message's row and the empty row beside it, while its
- * own place in the column keeps the height. The message is followed there frame by frame, since
+ * own place in the column keeps the height. The message is followed there (`follow`), since
  * only layout knows where its row is; in a unified diff it stays where it is.
  */
 export function MessageSlot({ children }: { children: ReactNode }) {
@@ -279,10 +350,8 @@ export function MessageSlot({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const el = here.current;
     if (!el) return;
-    // Every message on screen reads its place once a frame. Cheap for the handful a file
-    // shows; if a file ever shows hundreds, follow with observers on the rows instead.
     const following = follow(el, holder);
     return () => following.dispose();
   }, [holder]);
-  return <div ref={here}>{createPortal(<div className="px-2 py-1.5 font-sans">{children}</div>, holder)}</div>;
+  return <div ref={here}>{createPortal(<div className="font-sans">{children}</div>, holder)}</div>;
 }

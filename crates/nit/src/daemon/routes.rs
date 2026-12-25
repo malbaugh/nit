@@ -51,10 +51,12 @@ pub(super) fn router(d: Arc<Daemon>) -> Router {
         .route("/auth/{token}", get(auth))
         .route("/api/launchpad", get(launchpad::launchpad))
         .route("/api/launchpad/waiting", get(launchpad::waiting))
+        .route("/api/launchpad/{id}/map", get(launchpad::review_map))
         .route(
             "/api/launchpad/{id}/archive",
             post(launchpad::archive_review),
         )
+        .route("/api/launchpad/{id}/read", post(launchpad::read_review))
         .route("/api/open", post(launchpad::open_here))
         .route("/api/open-pull", post(launchpad::open_pull))
         .route("/api/update", post(update::update_now))

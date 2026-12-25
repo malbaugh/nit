@@ -7,15 +7,38 @@ import { useStore } from "../../platform/state";
 import { useService, useServices } from "../../platform/useService";
 import { listedOf } from "../../platform/viewedService";
 import { RightClick } from "../../ui/Menu";
-import { ChangedMark, fileMenu, ViewedMark } from "./ChangedTree";
+import { shortCount } from "../../ui/size";
+import { ChangedMark, countWidths, fileMenu, ViewedMark } from "./ChangedTree";
 
 const LETTER: Record<FileDiffMetadata["type"], { text: string; ink: string }> = {
   new: { text: "A", ink: "text-green" },
   deleted: { text: "D", ink: "text-red" },
-  change: { text: "M", ink: "text-orange" },
+  // Most files are: it goes without saying, as in the tree.
+  change: { text: "", ink: "" },
   "rename-pure": { text: "R", ink: "text-accent-ink" },
   "rename-changed": { text: "R", ink: "text-accent-ink" },
 };
+
+/** Two columns that line up down the list, grey until you are on the row, as in the tree. */
+function Counts({ add, del }: { add: number; del: number }) {
+  const width = countWidths(useStore((s) => s.files));
+  return (
+    <>
+      <span
+        className="text-right text-ink-3 group-hover:text-green-ink group-aria-current:text-green-ink"
+        style={{ minWidth: `${width.add}ch` }}
+      >
+        {add ? `+${shortCount(add)}` : null}
+      </span>
+      <span
+        className="text-right text-ink-3 group-hover:text-red-ink group-aria-current:text-red-ink"
+        style={{ minWidth: `${width.del}ch` }}
+      >
+        {del ? `−${shortCount(del)}` : null}
+      </span>
+    </>
+  );
+}
 
 function Row({ index }: { index: number }) {
   const review = useService(IReviewService);
@@ -28,6 +51,7 @@ function Row({ index }: { index: number }) {
   const { add, del } = stats(file);
   const slash = file.name.lastIndexOf("/");
   const letter = LETTER[file.type];
+  const hasLetters = useStore((s) => s.files.some((f) => f.type !== "change"));
   return (
     <button
       type="button"
@@ -36,10 +60,10 @@ function Row({ index }: { index: number }) {
       aria-current={current ? "true" : undefined}
       data-path={file.name}
       title={viewed ? `${file.name} · Viewed` : changed ? `${file.name} · Changed since you viewed it` : file.name}
-      className="flex h-7 w-full items-center gap-2 rounded-control pr-2 pl-6 text-left text-body text-ink-2 transition-colors hover:bg-hover aria-current:bg-selected aria-current:text-ink"
+      className="group flex h-6 w-full items-center gap-2 pr-3 pl-7.5 text-left text-body text-ink hover:bg-hover aria-current:bg-open-row"
     >
       <span className="min-w-0 flex-1 truncate">
-        <span className={viewed ? "text-ink-3" : ""}>{file.name.slice(slash + 1)}</span>
+        <span className={viewed && !current ? "text-ink-3" : ""}>{file.name.slice(slash + 1)}</span>
         {slash > 0 ? <span className="ml-1.5 text-caption text-ink-3">{file.name.slice(0, slash)}</span> : null}
       </span>
       {news ? <span title="Your agent changed it" className="size-1.75 shrink-0 rounded-full bg-accent" /> : null}
@@ -48,14 +72,14 @@ function Row({ index }: { index: number }) {
       ) : changed ? (
         <ChangedMark />
       ) : (
-        <span className="shrink-0 text-caption tabular-nums">
-          {drafts ? <span className="mr-1.5 text-orange">{drafts}</span> : null}
-          {add ? <span className="text-green">+{add}</span> : null}
-          {add && del ? " " : null}
-          {del ? <span className="text-red">−{del}</span> : null}
+        <span className="flex shrink-0 gap-2 font-mono text-micro">
+          {drafts ? <span className="text-orange">{drafts}</span> : null}
+          <Counts add={add} del={del} />
         </span>
       )}
-      <span className={`w-2.5 shrink-0 text-center font-mono text-micro ${letter.ink}`}>{letter.text}</span>
+      {hasLetters ? (
+        <span className={`w-2 shrink-0 text-center font-mono text-micro ${letter.ink}`}>{letter.text}</span>
+      ) : null}
     </button>
   );
 }
@@ -83,14 +107,14 @@ export function GuideList() {
       }}
       className="flex min-h-0 flex-1 flex-col"
     >
-      <nav aria-label="Files in reading order" className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+      <nav aria-label="Files in reading order" className="min-h-0 flex-1 scrolls pb-2">
         {chapters.map((c, n) => (
           <section key={c.title} className="pt-2">
-            <h3 className="flex items-baseline gap-2 px-2 text-caption font-medium text-ink">
+            <h3 className="flex items-baseline gap-2 px-3 text-caption font-medium text-ink">
               <span className="w-2.5 shrink-0 text-ink-3 tabular-nums">{n + 1}</span>
               <span className="min-w-0">{c.title}</span>
             </h3>
-            <p className="mb-1 pr-2 pl-6.5 text-caption leading-4 text-ink-3">{c.why}</p>
+            <p className="mb-1 pr-3 pl-7.5 text-caption leading-4 text-ink-3">{c.why}</p>
             {c.rows.map((i) => (
               <Row key={i} index={i} />
             ))}

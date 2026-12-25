@@ -56,7 +56,7 @@ export function IconButton({
       <button
         type="button"
         aria-label={label}
-        className={`flex shrink-0 items-center justify-center rounded-control transition ${
+        className={`flex shrink-0 items-center justify-center rounded-control ${
           tone === "good" ? "text-green" : tone === "bad" ? "text-red" : "text-ink-2"
         } ${size === "sm" ? "size-6" : "size-7"} ${
           off ? EXPLAINED_OFF : busy ? "cursor-default" : `active:scale-97 ${HOVER[tone]}`

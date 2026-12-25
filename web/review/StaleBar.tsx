@@ -35,12 +35,12 @@ export function StaleBar() {
 
 /** Its auto margin and the one on the controls after it share the free room: it sits between. */
 const Bar = ({ children }: { children: ReactNode }) => (
-  <output className="ml-auto flex h-8 shrink-0 items-center gap-2.5 rounded-card bg-surface pr-0.5 pl-2.5 whitespace-nowrap shadow-raised">
+  <output className="ml-auto flex h-7 shrink-0 items-center gap-2.5 rounded-control bg-surface pr-0.5 pl-2.5 whitespace-nowrap shadow-raised">
     {children}
   </output>
 );
 
-const Marble = () => <span aria-hidden className="marble size-4 shrink-0 rounded-full" />;
+const Agent = () => <span aria-hidden className="mx-1 size-2 shrink-0 rotate-45 bg-accent" />;
 
 function OutOfDate() {
   const review = useService(IReviewService);
@@ -53,7 +53,7 @@ function OutOfDate() {
         <span className="font-medium text-ink">Out of date</span>
         <span className="text-ink-2 @max-4xl/pane:hidden">{changeText(stale)}</span>
       </span>
-      <Button tone="primary" onClick={() => review.refreshFromCode()}>
+      <Button tone="primary" size="sm" className="rounded-chip" onClick={() => review.refreshFromCode()}>
         <Refresh width={14} height={14} />
         Refresh <ButtonKey tone="primary">R</ButtonKey>
       </Button>
@@ -72,9 +72,9 @@ function AgentWorking() {
         type="button"
         aria-label="Your agent is editing. See it now."
         onClick={() => void review.refreshFromCode()}
-        className="ml-auto flex h-8 shrink-0 items-center gap-2 rounded-card px-2.5 text-body whitespace-nowrap text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+        className="ml-auto flex h-7 shrink-0 items-center gap-2 rounded-control px-2.5 text-body whitespace-nowrap text-ink-2 hover:bg-hover hover:text-ink"
       >
-        <Marble />
+        <Agent />
         <Shimmer className="@max-2xl/pane:hidden">
           Agent editing {files.length === 1 ? basename(files[0]) : `${files.length} files`}
         </Shimmer>
@@ -87,7 +87,7 @@ function AgentChangedFiles() {
   const count = useStore((s) => newsPaths(s).length);
   return (
     <span className="flex items-center gap-2 text-body text-ink-2">
-      <Marble />
+      <Agent />
       <span className="@max-3xl/pane:hidden">Agent changed</span>
       <span className="-ml-0.5 font-medium text-ink tabular-nums @max-3xl/pane:ml-0">
         {count} {count === 1 ? "file" : "files"}
@@ -103,7 +103,7 @@ function AgentWaits() {
     <Bar>
       <AgentChangedFiles />
       <Tooltip label="Comes in when you're done writing. Update now if you'd rather see it first.">
-        <Button tone="ghost" onClick={() => agent.bringIn()}>
+        <Button tone="ghost" size="sm" onClick={() => agent.bringIn()}>
           Update
         </Button>
       </Tooltip>
@@ -119,7 +119,7 @@ function AgentChanged() {
     <Bar>
       <AgentChangedFiles />
       <span className="flex items-center">
-        <Button tone="ghost" onClick={() => agent.showAnswers()}>
+        <Button tone="ghost" size="sm" onClick={() => agent.showAnswers()}>
           Show {taken ? null : <ButtonKey>R</ButtonKey>}
         </Button>
         <IconButton label="Dismiss" size="sm" onClick={() => agent.dismissNews()}>

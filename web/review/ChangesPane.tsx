@@ -6,22 +6,20 @@ import { gist } from "../conversation/gist";
 import type { AnswerAt } from "../platform/agentNews";
 import { IAgentService } from "../platform/agentService";
 import { api } from "../platform/api";
-import { isFilesPanelShown } from "../platform/layoutService";
 import { stats } from "../platform/lines";
 import { FIXED } from "../platform/query";
 import { IReviewService } from "../platform/reviewService";
 import { getState, setState, useStore } from "../platform/state";
 import { useTheme } from "../platform/themeService";
 import { useService } from "../platform/useService";
-import { UpdateBadge } from "../settings/UpdateBadge";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { ArrowLeft, ChatLines, Undo } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
+import { LineCounts } from "../ui/LineCounts";
 import { basename, dirname } from "../ui/paths";
 import { HIGHLIGHTER } from "./Code";
 import { DIFF_CSS } from "./code-view";
-import { StaleBar } from "./StaleBar";
 
 const keyOf = (a: AnswerAt) => `${a.id}-${a.at}`;
 
@@ -39,7 +37,6 @@ export function ChangesPane() {
   const run = useStore((s) => s.agent);
   // Your coding agent's changes for these answers, instead of nit's own last pass.
   const of = useStore((s) => s.changesOf);
-  const sidebar = useStore(isFilesPanelShown);
   const style = useStore((s) => s.style);
   const { darkThemeName, lightThemeName, resolvedColorScheme } = useTheme();
   // Asked again whenever the pass changes; a pass seen before shows at once.
@@ -79,7 +76,7 @@ export function ChangesPane() {
     preferredHighlighter: HIGHLIGHTER,
     diffIndicators: "bars" as const,
     lineDiffType: "word-alt" as const,
-    hunkSeparators: "line-info" as const,
+    hunkSeparators: "line-info-basic" as const,
     disableFileHeader: true,
     unsafeCSS: DIFF_CSS,
   };
@@ -87,26 +84,24 @@ export function ChangesPane() {
 
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-page">
-      <header className="flex h-12 shrink-0 items-center gap-3 px-4 shadow-hairline-b">
-        <IconButton label="Back to the review" keys="Esc" onClick={back}>
+      <header className="flex h-9 shrink-0 items-center gap-2 px-1.5 shadow-hairline-b">
+        <IconButton label="Back to the review" size="sm" keys="Esc" onClick={back}>
           <ArrowLeft />
         </IconButton>
         <span className="text-body font-medium text-ink">{of ? "Your agent's changes" : "AI changes"}</span>
         <span className="text-caption text-ink-3 tabular-nums">
           {count} {count === 1 ? "file" : "files"}
         </span>
-        {sidebar ? null : <UpdateBadge />}
-        <StaleBar />
         <span className="ml-auto flex items-center gap-1.5">
           {!of && run?.state !== "undone" && count ? (
-            <Button tone="ghost" onClick={() => agentService.undo()}>
+            <Button tone="ghost" size="sm" onClick={() => agentService.undo()}>
               <Undo width={14} height={14} /> Undo
             </Button>
           ) : null}
           <Kbd k="Esc" quiet />
         </span>
       </header>
-      <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
+      <div className="min-h-0 flex-1 scrolls px-4 py-3">
         {error ? <p className="text-body text-ink-3">{error}</p> : null}
         {sets !== null && !count && !error ? (
           <p className="text-body text-ink-3">The last AI pass didn't change any files.</p>
@@ -135,9 +130,7 @@ export function ChangesPane() {
                   >
                     <span className="font-medium text-ink">{basename(f.name)}</span>
                     <span className="min-w-0 truncate text-ink-3">{dirname(f.name).replace(/\/$/, "")}</span>
-                    <span className="ml-auto shrink-0 font-mono text-micro tabular-nums">
-                      <span className="text-green">+{add}</span> <span className="text-red">−{del}</span>
-                    </span>
+                    <LineCounts add={add} del={del} className="ml-auto font-mono text-micro" />
                   </button>
                   <FileDiff fileDiff={f} options={options} />
                 </section>

@@ -3,6 +3,7 @@ import { ILayoutService } from "../platform/layoutService";
 import { IPreferencesService } from "../platform/preferencesService";
 import type { State, Style } from "../platform/state";
 import { DEFAULT_PREFS, type Prefs } from "../platform/types";
+import type { Option } from "../ui/Select";
 
 /**
  * Settings as data. A row in Settings is drawn from one of these: its name, what to say about it,
@@ -11,7 +12,6 @@ import { DEFAULT_PREFS, type Prefs } from "../platform/types";
  */
 
 export type Value = string | number | boolean;
-export type Option = { value: string; label: string };
 export type Control =
   | { type: "segmented"; options: Option[] }
   | { type: "select"; options: Option[] }
@@ -45,7 +45,7 @@ export type Def = {
   set: (v: Value, services: ServiceAccessor) => void;
 };
 
-/** Saves preferences through the preferences service: each on its own, a refusal shown by its row. */
+/** Saves preferences through the preferences service: each on its own, a refusal said in a toast. */
 const savePreferences = (services: ServiceAccessor, patch: Partial<Prefs>) =>
   services.get(IPreferencesService).updatePreferences(patch);
 

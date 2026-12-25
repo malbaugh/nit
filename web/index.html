@@ -5,20 +5,49 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>nit</title>
     <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+    <!-- The first thing drawn in the title bar: in before the page's code asks for it. -->
+    <link rel="preload" as="image" type="image/svg+xml" href="./assets/icon.svg" />
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <!-- Shown until the script runs; React's loader (Loading in main.tsx) takes over from here. -->
+    <!-- Shown until the page's code runs. A review draws its window's bars and panes where they were
+         (app/window/LoadingFrame.tsx draws the same ones, then what is in them); any other page says it is
+         loading, if that takes long enough to see. -->
     <div id="root">
-      <div class="loading">
-        <img class="loading-logo" src="./assets/icon.svg" alt="" width="40" height="40" />
-        <ol class="loading-steps">
-          <li>
-            <span class="pixels" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-            <span class="loading-label">Loading nit</span>
-          </li>
-        </ol>
+      <div class="first-frame">
+        <div class="first-title"></div>
+        <div class="first-middle">
+          <div class="first-pane" data-pane="files"><div class="first-strip"></div></div>
+          <div class="first-page"><div class="first-strip"></div></div>
+          <div class="first-pane" data-pane="outline"><div class="first-strip"></div></div>
+        </div>
+        <div class="first-status"></div>
       </div>
+      <div class="loading">
+        <span class="pixels" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        <span>Loading nit</span>
+      </div>
+      <script>
+        (() => {
+          const panel = new URLSearchParams(location.search).get("panel");
+          // Settings covers the review it is opened over.
+          const isReview = location.pathname.startsWith("/r/") && panel !== "settings";
+          document.querySelector(isReview ? ".loading" : ".first-frame").remove();
+          if (!isReview) return;
+          // As initialLayout (platform/layoutService.ts) reads it.
+          const layout = window.nitLayout ?? {};
+          const isWide = !matchMedia("(max-width: 1099px)").matches;
+          const beside = panel === "review" || panel === "ai";
+          const page = panel === "pr" || panel === "commits";
+          const draw = (pane, isShown, width) => {
+            const el = document.querySelector(`[data-pane="${pane}"]`);
+            if (isWide && isShown) el.style.width = `${width}px`;
+            else el.remove();
+          };
+          draw("files", layout.sidebar ?? true, layout.files ?? 272);
+          draw("outline", beside || ((layout.outlineOpen ?? true) && !page), layout.outline ?? 320);
+        })();
+      </script>
     </div>
     <script type="module" src="./main.tsx"></script>
   </body>

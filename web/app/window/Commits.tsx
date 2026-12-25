@@ -1,0 +1,189 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { baseName } from "../../platform/bases";
+import { reasonOf } from "../../platform/errors";
+import { INotificationService } from "../../platform/notificationService";
+import { commitsQuery } from "../../platform/query";
+import { setState, useStore } from "../../platform/state";
+import type { Commit } from "../../platform/types";
+import { useService } from "../../platform/useService";
+import { EmptyLine } from "../../ui/EmptyState";
+import { Spinner } from "../../ui/Spinner";
+import { useOpenOther } from "../openOther";
+import { ChangeSize } from "./ChangeSize";
+import { CommitDetail } from "./CommitDetail";
+import { commitGraph, type GraphRow } from "./commitGraph";
+import { commitWhen } from "./commitWhen";
+import { GraphBase, GraphCell, RefLabels } from "./GraphCell";
+
+/**
+ * The commits this review is made of, as a graph from the newest down to the base they start
+ * from: the branch's own line, and beside it what was merged into it. The one you pick is read on
+ * the right. Without room for that, a click opens it.
+ */
+export function Commits() {
+  const rev = useStore((s) => s.rev);
+  const base = baseName(useStore((s) => s.data?.base ?? ""));
+  const picked = useStore((s) => s.pickedCommit);
+  const { data, error } = useQuery(commitsQuery(rev));
+  const notifications = useService(INotificationService);
+  const { opening, open } = useOpenOther((why, sha, again) =>
+    notifications.error(`${sha.slice(0, 7)} didn't open`, { why, again }),
+  );
+  const list = useRef<HTMLDivElement>(null);
+  const detail = useRef<HTMLElement>(null);
+  const commits = data?.commits ?? [];
+  const most = Math.max(1, ...commits.map((c) => c.add + c.del));
+  const graph = commitGraph(commits);
+  const hasAuthors = new Set(commits.map((c) => c.author)).size > 1;
+  const current = commits.find((c) => c.sha === picked) ?? commits[0];
+  const shown = current?.sha;
+
+  // Picked from elsewhere (a line's history, a parent), its row can be out of sight.
+  useEffect(() => {
+    if (shown) list.current?.querySelector(`[data-commit="${shown}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [shown]);
+
+  const pick = (sha: string) => {
+    if (detail.current?.offsetParent) setState({ pickedCommit: sha });
+    else void open(sha);
+  };
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const by = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    const rows = [...(list.current?.querySelectorAll<HTMLElement>("[data-commit]") ?? [])];
+    const from = rows.indexOf(document.activeElement as HTMLElement);
+    const next = commits[from + by];
+    if (!by || from === -1 || !next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    rows[from + by].focus();
+    setState({ pickedCommit: next.sha });
+  };
+
+  if (!data)
+    return (
+      <section aria-label="Commits" className="min-w-0 flex-1 bg-page">
+        <EmptyLine>
+          <span className="coming">
+            {error ? `nit couldn't read the commits: ${reasonOf(error)}` : "Reading commits…"}
+          </span>
+        </EmptyLine>
+      </section>
+    );
+  return (
+    <section aria-label="Commits" className="@container/page isolate flex min-w-0 flex-1 bg-page">
+      <div className="@container/list flex min-w-0 flex-1 flex-col">
+        <header className="flex h-9 shrink-0 items-center gap-2 px-3 text-body shadow-hairline-b">
+          <h1 className="shrink-0 font-medium text-ink">
+            {data.own ? `${commits.length} ${commits.length === 1 ? "commit" : "commits"}` : "Latest commits"}
+          </h1>
+          <span className="truncate text-caption text-ink-3">
+            {data.own ? `not on ${base} yet` : `nothing here that isn't on ${base}`}
+          </span>
+        </header>
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: the arrow keys of the rows in it */}
+        <div ref={list} onKeyDown={onKeyDown} className="min-h-0 flex-1 scrolls">
+          <ul className="pt-1 pb-12">
+            {commits.map((c, i) => (
+              <Row
+                key={c.sha}
+                commit={c}
+                graph={graph.rows[i]}
+                lanes={graph.lanes}
+                most={most}
+                hasAuthor={hasAuthors}
+                isPicked={c === current}
+                isOpening={opening === c.sha}
+                onPick={() => pick(c.sha)}
+                onOpen={() => void open(c.sha)}
+              />
+            ))}
+            {data.own ? (
+              <li className="flex h-7 items-center gap-2 px-3 text-body text-ink-3">
+                <GraphBase open={graph.open} lanes={graph.lanes} />
+                <span>
+                  Starts from <span className="font-mono text-caption text-ink-2">{base}</span>
+                </span>
+              </li>
+            ) : null}
+          </ul>
+        </div>
+      </div>
+      {current ? (
+        <aside
+          ref={detail}
+          aria-label={`Commit ${current.sha.slice(0, 7)}`}
+          className="relative flex w-1/2 max-w-[760px] shrink-0 flex-col shadow-hairline-l @max-3xl/page:hidden"
+        >
+          <CommitDetail
+            key={current.sha}
+            commit={current}
+            commits={commits}
+            isOpening={opening === current.sha}
+            onOpen={() => void open(current.sha)}
+          />
+        </aside>
+      ) : null}
+    </section>
+  );
+}
+
+function Row({
+  commit,
+  graph,
+  lanes,
+  most,
+  hasAuthor,
+  isPicked,
+  isOpening,
+  onPick,
+  onOpen,
+}: {
+  commit: Commit;
+  graph: GraphRow;
+  lanes: number;
+  most: number;
+  /** One person's commits don't say whose they are on every row. */
+  hasAuthor: boolean;
+  isPicked: boolean;
+  isOpening: boolean;
+  onPick: () => void;
+  onOpen: () => void;
+}) {
+  const isMerge = commit.parents.length > 1;
+  return (
+    <li className="group/commit">
+      <button
+        type="button"
+        data-commit={commit.sha}
+        aria-current={isPicked || undefined}
+        onClick={onPick}
+        onDoubleClick={onOpen}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          onOpen();
+        }}
+        title={commit.subject}
+        className="flex h-7 w-full items-center gap-2 px-3 text-left text-body hover:bg-hover @3xl/page:aria-current:bg-open-row"
+      >
+        <GraphCell row={graph} lanes={lanes} isMerge={isMerge} />
+        <RefLabels refs={commit.refs} />
+        <span className={`min-w-0 flex-1 truncate ${isMerge ? "text-ink-3" : "text-ink"}`}>{commit.subject}</span>
+        {isOpening ? <Spinner /> : null}
+        {hasAuthor ? (
+          <span className="w-20 shrink-0 truncate text-caption text-ink-3 @max-lg/list:hidden">{commit.author}</span>
+        ) : null}
+        <span className="contents @max-2xl/list:[&_[data-bar]]:hidden">
+          <ChangeSize add={commit.add} del={commit.del} most={most} />
+        </span>
+        <time
+          dateTime={new Date(commit.at).toISOString()}
+          className="w-16 shrink-0 text-right text-caption text-ink-3 tabular-nums"
+        >
+          {commitWhen(commit.at)}
+        </time>
+      </button>
+    </li>
+  );
+}

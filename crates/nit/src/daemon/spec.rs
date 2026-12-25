@@ -95,6 +95,19 @@ impl Spec {
         Some(self.pr_base.as_ref().unwrap_or(&self.base))
     }
 
+    /// The clone to check its pull request out in again, when the worktree nit made for it is gone.
+    pub(super) fn reopens_in(&self) -> Option<&Path> {
+        let is_gone = self.title.is_some() && !self.root.is_dir() && self.clone.is_dir();
+        is_gone.then_some(&self.clone)
+    }
+
+    /// Whether `opened` takes this one's place: its own review opened again, or its pull request
+    /// checked out somewhere else since its folder went. Its drafts are kept by branch, not here.
+    fn is_replaced_by(&self, opened: &Self) -> bool {
+        self.id == opened.id
+            || (self.pr == opened.pr && self.clone == opened.clone && self.reopens_in().is_some())
+    }
+
     /// The branch and base as the banner and the Launchpad name them.
     pub(super) fn shown(&self) -> (String, String) {
         let name = self.base_name.as_ref().filter(|_| self.pr_base.is_none());
@@ -129,7 +142,7 @@ pub fn specs() -> Vec<Spec> {
 
 pub(super) fn remember(spec: &Spec) {
     let mut specs = specs();
-    specs.retain(|s| s.id != spec.id);
+    specs.retain(|s| !s.is_replaced_by(spec));
     specs.insert(0, spec.clone());
     specs.truncate(REMEMBERED);
     save(&specs);
@@ -301,6 +314,43 @@ mod tests {
             ..pr_review()
         };
         assert_eq!(fresh.on_branch("anything").pr, Some(2319));
+    }
+
+    #[test]
+    fn a_pull_request_whose_folder_is_gone_opens_again_in_its_clone_and_leaves_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            path
+        };
+        let kept = Spec {
+            clone: at("app"),
+            root: at("app-fix-old"),
+            ..pr_review()
+        };
+        let again = Spec {
+            id: "y".into(),
+            root: at("app-fix-old-2"),
+            ..kept.clone()
+        };
+        assert_eq!(kept.reopens_in(), None);
+        assert!(!kept.is_replaced_by(&again));
+        std::fs::remove_dir(&kept.root).unwrap();
+        assert_eq!(kept.reopens_in(), Some(kept.clone.as_path()));
+        assert!(kept.is_replaced_by(&again));
+        let other = Spec {
+            pr: Some(7),
+            ..again
+        };
+        assert!(!kept.is_replaced_by(&other));
+        // A branch's review is in a folder of yours: nit doesn't make it again.
+        let branch = Spec {
+            title: None,
+            pr: None,
+            ..kept
+        };
+        assert_eq!(branch.reopens_in(), None);
     }
 
     #[test]

@@ -13,7 +13,6 @@ import { useThemeController } from "@pierre/theming/react";
 import { themes } from "@pierre/theming/themes";
 import { flushSync } from "react-dom";
 import { scheduleAtNextFrame } from "../base/async";
-import { Emitter, type Event } from "../base/event";
 import { Disposable, toDisposable } from "../base/lifecycle";
 import { createServiceId } from "./instantiation";
 import type { INotificationService } from "./notificationService";
@@ -29,9 +28,6 @@ export interface IThemeService {
   /** Pierre's controller: `useTheme` reads it. */
   readonly controller: ThemeController;
   readonly catalog: ThemeCatalog;
-  /** Why nit refused the last theme or mode, until a save goes through; Settings shows it by the row. */
-  readonly refusal: string | undefined;
-  readonly onDidChangeRefusal: Event<void>;
   selectTheme(scheme: ColorScheme, name: string): Promise<void>;
   selectColorMode(mode: ColorMode): Promise<void>;
   /** A theme chosen in another tab or another repo's nit: switch to it, without saving it again. */
@@ -240,13 +236,9 @@ export class ThemeService extends Disposable implements IThemeService {
   });
   readonly controller: ThemeController;
 
-  private readonly _onDidChangeRefusal = this._register(new Emitter<void>());
-  readonly onDidChangeRefusal = this._onDidChangeRefusal.event;
-
   private readonly _chromeVarsByScheme: Partial<Record<ColorScheme, ChromeVars>>;
   /** Set while a theme from elsewhere is applied: it's already saved, that's how it got here. */
   private _isApplyingShared = false;
-  private _refusal: string | undefined;
   /** The selection nit last took, put back when a save is refused. */
   private _lastSavedSelection: ThemeSelection;
   /** Counts saves, so only the newest one's answer decides. */
@@ -275,10 +267,6 @@ export class ThemeService extends Disposable implements IThemeService {
     this._lastSavedSelection = toSelection(this.controller.getState());
     this._applyToPage();
     this._register(toDisposable(this.controller.subscribe(() => this._applyToPage())));
-  }
-
-  get refusal() {
-    return this._refusal;
   }
 
   selectTheme(scheme: ColorScheme, name: string) {
@@ -313,14 +301,9 @@ export class ThemeService extends Disposable implements IThemeService {
     }, themeToLoad);
   }
 
-  private _markRefused(reason: string | undefined) {
-    this._refusal = reason;
-    this._onDidChangeRefusal.fire();
-  }
-
   /**
    * Saves the choice. A save nit refuses puts back the selection it last took, without saving that
-   * again, and keeps the reason: by Mode and Theme in Settings, or as a toast when nothing shows it.
+   * again, and says why in a toast.
    */
   private _persist(state: ThemeSelection) {
     if (this._isApplyingShared) return;
@@ -329,15 +312,12 @@ export class ThemeService extends Disposable implements IThemeService {
     this._saveTheme({ ...selection, vars: this._chromeVarsByScheme }).then(
       () => {
         this._lastSavedSelection = selection;
-        this._markRefused(undefined);
       },
       (error) => {
         if (saveNumber !== this._saveCount) return; // a newer choice is on its way; its answer decides
         const reason = error instanceof Error ? error.message : "nit didn't take that theme.";
-        this._markRefused(reason);
         this.applySharedTheme(this._lastSavedSelection);
-        // Settings shows the reason by its rows while it's open; otherwise a toast says it.
-        if (!this._onDidChangeRefusal.hasListeners) this._notifications.error(`Couldn't save the theme: ${reason}`);
+        this._notifications.error("Couldn't save the theme", { why: reason });
       },
     );
   }

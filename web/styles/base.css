@@ -11,6 +11,10 @@
   #root {
     height: 100%;
   }
+  /* The window never bounces. Sideways stays as it is: that swipe goes back a page. */
+  html {
+    overscroll-behavior-y: none;
+  }
   body {
     background: var(--page);
     color: var(--ink);
@@ -33,9 +37,30 @@
     opacity: 0.45;
     pointer-events: none;
   }
+  /* The focus: a line inside the control's own edge, so it fits a tab or a row that touches the
+     next one. Only for what the keyboard brought it to (ui/focusRing.ts). */
   :focus-visible {
-    outline: 2px solid color-mix(in oklch, var(--accent) 70%, transparent);
-    outline-offset: 2px;
+    outline: none;
+  }
+  [data-keys] :focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
+  /* What the file tree draws in its shadow root reads these: an arrow's turn, a folder's focus ring. */
+  :root {
+    --turn: 150ms;
+    --folder-ring: transparent;
+  }
+  [data-by-keys] {
+    --turn: 0ms;
+  }
+  [data-keys] {
+    --folder-ring: color-mix(in oklch, var(--accent) 70%, transparent);
+  }
+  /* A highlight is instant, on the way in and out: the pointer crosses many things a second, and a
+     fade makes each of them lag behind it. Only the press moves: it answers a click. */
+  :where([class*="active:scale-"]) {
+    transition: scale 100ms var(--ease-out);
   }
   ::selection {
     background: var(--accent-tint);

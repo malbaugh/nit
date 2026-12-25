@@ -8,6 +8,7 @@ import { useService } from "../platform/useService";
 import { Button } from "../ui/Button";
 import { Copy, Plugs, PlugsConnected } from "../ui/icons";
 import { POPUP } from "../ui/Menu";
+import { statusItem } from "../ui/statusItem";
 import { Tooltip } from "../ui/Tooltip";
 
 /** What to tell an agent with nit's tools: its `comments` tool answers it. */
@@ -38,18 +39,13 @@ export function AgentDesk() {
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Tooltip label={label} side="top">
-        <Popover.Trigger
-          aria-label={label}
-          className={`flex h-7 shrink-0 items-center gap-1.5 rounded-control px-2 text-body tabular-nums outline-none transition-colors hover:bg-hover hover:text-ink focus-visible:shadow-focus-field ${
-            listening ? "text-accent-ink" : "text-ink-2"
-          }`}
-        >
-          {listening ? <PlugsConnected width={16} height={16} /> : <Plugs width={16} height={16} />}
-          {listening && left ? left : null}
+        <Popover.Trigger aria-label={label} className={statusItem(listening ? "text-accent-ink" : undefined)}>
+          {listening ? <PlugsConnected width={14} height={14} /> : <Plugs width={14} height={14} />}
+          {listening ? (left ? `${left} left` : "Agent listening") : "Agent"}
         </Popover.Trigger>
       </Tooltip>
       <Popover.Portal>
-        <Popover.Positioner side="top" align="start" sideOffset={6} collisionPadding={8} className="z-50">
+        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50">
           <Popover.Popup className={`w-[min(340px,calc(100vw-16px))] p-3 ${POPUP}`}>
             <Connect listening={listening} left={left} />
           </Popover.Popup>
@@ -98,7 +94,7 @@ function Connect({ listening, left }: { listening: boolean; left: number }) {
 
 function Line({ text, mono = false, onCopy }: { text: string; mono?: boolean; onCopy: () => void }) {
   return (
-    <div className="mt-2 flex items-center gap-2 rounded-control bg-inset py-1 pr-1 pl-2.5 inset-ring inset-ring-line">
+    <div className="mt-2 flex items-center gap-2 rounded-control bg-inset py-1 pr-1 pl-2.5">
       <span className={`min-w-0 flex-1 truncate text-body text-ink ${mono ? "font-mono text-caption" : ""}`}>
         {text}
       </span>

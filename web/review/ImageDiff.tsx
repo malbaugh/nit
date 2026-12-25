@@ -3,9 +3,11 @@ import { type CSSProperties, useEffect, useState } from "react";
 import { base } from "../platform/api";
 import { TextSegmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
+import { fileSize } from "../ui/size";
 import { Waiting } from "../ui/Working";
 import { hasPixelDiff } from "./images";
 
+type Dims = { width: number; height: number };
 type Loaded = { src: string; bytes: number | null } | "missing" | null;
 
 /**
@@ -14,12 +16,13 @@ type Loaded = { src: string; bytes: number | null } | "missing" | null;
  * object id) busts the cache.
  */
 function useImage(side: "old" | "new", path: string | null, version: string | undefined): Loaded {
-  const [loaded, setLoaded] = useState<Loaded>(null);
+  const src = path && `${base}/api/image?${new URLSearchParams({ side, path, v: version ?? "" })}`;
+  // Kept with its address, so the last file's picture is never drawn for this one.
+  const [answer, setAnswer] = useState<{ src: string; loaded: Loaded } | null>(null);
   useEffect(() => {
-    setLoaded(null);
-    if (!path) return;
+    if (!src) return;
     let live = true;
-    const src = `${base}/api/image?${new URLSearchParams({ side, path, v: version ?? "" })}`;
+    const setLoaded = (loaded: Loaded) => setAnswer({ src, loaded });
     fetch(src, { method: "HEAD" })
       .then((r) => {
         if (!live) return;
@@ -30,46 +33,81 @@ function useImage(side: "old" | "new", path: string | null, version: string | un
     return () => {
       live = false;
     };
-  }, [side, path, version]);
-  return loaded;
+  }, [src]);
+  return answer && answer.src === src ? answer.loaded : null;
 }
 
-const size = (n: number) =>
-  n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+/** The caption's room over a picture: its line and the space under it. */
+const CAPTION = 26;
 
-function Side({ label, image, tone }: { label: string; image: Loaded; tone: "red" | "green" }) {
-  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
-  const src = image && image !== "missing" ? image.src : null;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new picture is measured afresh
-  useEffect(() => setDims(null), [src]);
+/**
+ * A picture as large as its place allows and no larger than it is. `beside` is the most either side
+ * measures, so two of them are drawn to one scale and a picture that grew looks larger.
+ */
+const fit = (d: Dims, beside: Dims = d, above = 0): CSSProperties => ({
+  aspectRatio: `${d.width} / ${d.height}`,
+  width: `min(${d.width}px, 100cqw * ${d.width / beside.width}, (100cqh - ${above}px) * ${d.width / beside.height})`,
+});
+
+/** The pictures of a file, side by side or stacked, each hugged by its own ground. */
+function Sides({
+  layout,
+  sides,
+}: {
+  layout: "split" | "unified";
+  sides: { label: string; image: Loaded; tone: "red" | "green" }[];
+}) {
+  const [sizes, setSizes] = useState<Record<string, Dims>>({});
+  const known = Object.values(sizes);
+  const beside = {
+    width: Math.max(1, ...known.map((d) => d.width)),
+    height: Math.max(1, ...known.map((d) => d.height)),
+  };
+  // Drawn once every side has its size: a second one coming in would change the first's scale.
+  const isReady = sides.every((s) => s.image === "missing" || (s.image && sizes[s.image.src]));
   return (
-    <figure className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
-      <figcaption className="flex items-center gap-2 text-caption text-ink-3 tabular-nums">
-        <span className={`font-medium ${tone === "red" ? "text-red" : "text-green"}`}>{label}</span>
-        {dims ? (
-          <span>
-            {dims.w} × {dims.h}
-          </span>
-        ) : null}
-        {image && image !== "missing" && image.bytes !== null ? <span>{size(image.bytes)}</span> : null}
-      </figcaption>
-      <div className="image-backdrop relative grid min-h-40 flex-1 place-items-center rounded-card inset-ring inset-ring-line">
-        {src ? (
-          <img
-            src={src}
-            alt={label}
-            className="absolute inset-4 m-auto max-h-[calc(100%-2rem)] max-w-[calc(100%-2rem)] object-contain"
-            onLoad={(e) => setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-          />
-        ) : image === "missing" ? (
-          <span className="text-body text-ink-3">Couldn't load this image</span>
-        ) : null}
-      </div>
-    </figure>
+    <div className={`flex h-full gap-6 p-4 ${layout === "split" ? "flex-row" : "flex-col"}`}>
+      {sides.map(({ label, image, tone }) => {
+        const src = image && image !== "missing" ? image.src : null;
+        const size = src ? sizes[src] : undefined;
+        return (
+          <div key={label} className="@container-[size] flex min-h-40 min-w-0 flex-1 justify-center">
+            <figure
+              className={isReady ? "" : "opacity-0"}
+              style={size ? { width: fit(size, beside, CAPTION).width } : {}}
+            >
+              <figcaption className="flex h-[18px] items-center gap-2 text-caption whitespace-nowrap text-ink-3 tabular-nums">
+                <span className={`font-medium ${tone === "red" ? "text-red-ink" : "text-green-ink"}`}>{label}</span>
+                {size ? (
+                  <span>
+                    {size.width} × {size.height}
+                  </span>
+                ) : null}
+                {image && image !== "missing" && image.bytes !== null ? <span>{fileSize(image.bytes)}</span> : null}
+              </figcaption>
+              {src ? (
+                <img
+                  src={src}
+                  alt={label}
+                  className="image-backdrop mt-2 block h-auto w-full rounded-chip"
+                  onLoad={(e) => {
+                    const { naturalWidth, naturalHeight } = e.currentTarget;
+                    // An SVG with no size of its own reports none in some browsers.
+                    const measured = { width: naturalWidth || 300, height: naturalHeight || 150 };
+                    setSizes((s) => ({ ...s, [src]: measured }));
+                  }}
+                />
+              ) : image === "missing" ? (
+                <p className="mt-2 text-body text-ink-3">Couldn't load this picture</p>
+              ) : null}
+            </figure>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
-type Dims = { width: number; height: number };
 /** What `/api/image-diff` says about a changed picture. */
 type Compared =
   | { old: Dims; new: Dims; identical: boolean; count: number; percentage: number }
@@ -104,12 +142,6 @@ function unreadable(why: "format" | "size" | "broken", name: string) {
   if (why === "size") return "Too large for a pixel diff: it compares pictures up to 25 megapixels";
   return "One side doesn't decode, so its pixels can't be compared";
 }
-
-/** The picture box, as large as the stage allows and no larger than the picture itself. */
-const fit = (d: Dims): CSSProperties => ({
-  aspectRatio: `${d.width} / ${d.height}`,
-  width: `min(100cqw, ${d.width}px, calc(100cqh * ${d.width / d.height}))`,
-});
 
 /**
  * The changed pixels of a picture with both sides: in red over the picture faded to grey, or the
@@ -172,7 +204,7 @@ function PixelDiff({
     <span className="text-ink">
       {percent(compared.percentage)} of pixels changed
       <span className="ml-2 text-ink-3">
-        {compared.count.toLocaleString()} {compared.count === 1 ? "pixel" : "pixels"}
+        {compared.count.toLocaleString("en")} {compared.count === 1 ? "pixel" : "pixels"}
       </span>
     </span>
   );
@@ -220,15 +252,20 @@ function PixelDiff({
       </div>
       {compared && !ready ? (
         // The pixels can't be compared: the pictures themselves still can.
-        <div className={`flex min-h-0 flex-1 gap-4 ${layout === "split" ? "flex-row" : "flex-col"}`}>
-          <Side label="Before" image={before} tone="red" />
-          <Side label="After" image={after} tone="green" />
+        <div className="-mx-4 min-h-0 flex-1">
+          <Sides
+            layout={layout}
+            sides={[
+              { label: "Before", image: before, tone: "red" },
+              { label: "After", image: after, tone: "green" },
+            ]}
+          />
         </div>
       ) : (
-        <div className="image-backdrop relative min-h-40 flex-1 rounded-card inset-ring inset-ring-line">
-          <div className="absolute inset-4 grid place-items-center @container-[size]">
+        <div className="relative min-h-40 flex-1">
+          <div className="absolute inset-0 flex justify-center @container-[size]">
             {ready && oldSrc && newSrc ? (
-              <div className="relative" style={fit(ready.old)}>
+              <div className="image-backdrop relative self-start" style={fit(ready.old)}>
                 {!changed ? (
                   <img src={newSrc} alt="After" className="absolute inset-0 size-full" />
                 ) : swiping ? (
@@ -306,9 +343,13 @@ export function ImageDiff({
   if (diff && hasPixelDiff(file))
     return <PixelDiff key={file.name} file={file} layout={layout} before={before} after={after} />;
   return (
-    <div className={`flex h-full gap-4 p-4 ${layout === "split" ? "flex-row" : "flex-col"}`}>
-      {hasOld ? <Side label={hasNew ? "Before" : "Deleted"} image={before} tone="red" /> : null}
-      {hasNew ? <Side label={hasOld ? "After" : "Added"} image={after} tone="green" /> : null}
-    </div>
+    <Sides
+      key={file.name}
+      layout={layout}
+      sides={[
+        ...(hasOld ? [{ label: hasNew ? "Before" : "Deleted", image: before, tone: "red" as const }] : []),
+        ...(hasNew ? [{ label: hasOld ? "After" : "Added", image: after, tone: "green" as const }] : []),
+      ]}
+    />
   );
 }

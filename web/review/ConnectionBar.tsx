@@ -34,14 +34,14 @@ function Start() {
   const clipboard = useService(IClipboardService);
   const starting = useEvent(connection.onDidChangeStarting, () => connection.starting);
   const copy = (
-    <Button tone="ghost" onClick={() => clipboard.copy("nit", "the command")}>
+    <Button tone="ghost" size="sm" onClick={() => clipboard.copy("nit", "the command")}>
       Copy <code className="font-mono">nit</code>
     </Button>
   );
   if (!connection.canStart) return copy;
   if (starting === "starting")
     return (
-      <span className="flex h-7 items-center gap-1.5 pr-2.5 text-body text-ink-2">
+      <span className="flex h-6 items-center gap-1.5 pr-2 text-caption text-ink-2">
         <Spinner />
         Starting nit…
       </span>
@@ -54,13 +54,13 @@ function Start() {
           Run <code className="font-mono text-ink">nit</code> in a terminal
         </span>
         {copy}
-        <Button tone="secondary" onClick={() => connection.start()}>
+        <Button tone="secondary" size="sm" onClick={() => connection.start()}>
           Start nit
         </Button>
       </>
     );
   return (
-    <Button tone="primary" onClick={() => connection.start()}>
+    <Button tone="primary" size="sm" onClick={() => connection.start()}>
       Start nit
     </Button>
   );

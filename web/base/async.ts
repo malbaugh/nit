@@ -42,13 +42,43 @@ export function retryEachFrame(attempt: () => boolean, maxFrames: number): IDisp
   });
 }
 
-/** Calls `run` on every frame until disposed: for following something whose place only layout knows. */
-export function eachFrame(run: () => void): IDisposable {
-  let handle = requestAnimationFrame(function tick() {
-    run();
-    handle = requestAnimationFrame(tick);
-  });
-  return toDisposable(() => cancelAnimationFrame(handle));
+/** Runs `run` for each of `items` in their order, at most `atOnce` at a time, and ends when all have. */
+export async function eachOf<T>(items: readonly T[], atOnce: number, run: (item: T) => Promise<unknown>) {
+  const left = [...items];
+  const next = async (): Promise<void> => {
+    const item = left.shift();
+    if (item === undefined) return;
+    await run(item);
+    return next();
+  };
+  await Promise.all(Array.from({ length: Math.min(atOnce, left.length) }, next));
+}
+
+/** How many frames in a row nothing moves before a follower rests: a late redraw is a frame or two behind. */
+const STILL_FRAMES = 10;
+
+/**
+ * Follows something whose place only layout knows: from each `wake`, calls `move` on every frame
+ * for as long as it says something moved. At rest it asks for no frames, so a page nobody touches
+ * does no work.
+ */
+export function followMoving(move: () => boolean): IDisposable & { wake: () => void } {
+  let handle: number | undefined;
+  let still = 0;
+  const tick = () => {
+    still = move() ? 0 : still + 1;
+    handle = still < STILL_FRAMES ? requestAnimationFrame(tick) : undefined;
+  };
+  return {
+    wake() {
+      still = 0;
+      handle ??= requestAnimationFrame(tick);
+    },
+    dispose() {
+      if (handle !== undefined) cancelAnimationFrame(handle);
+      handle = undefined;
+    },
+  };
 }
 
 /**
@@ -68,6 +98,20 @@ export function whenPainted(maxWaitMs = 100): Promise<void> {
       frames.dispose();
       resolve();
     }
+  });
+}
+
+/**
+ * Resolves once every one of `work` has settled, or after `maxWaitMs`: for what a page is better
+ * drawn with than have come in after it. One that is slower, or fails, holds nothing up.
+ */
+export function settledWithin(work: readonly Promise<unknown>[], maxWaitMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const giveUp = disposableTimeout(resolve, maxWaitMs);
+    void Promise.allSettled(work).then(() => {
+      giveUp.dispose();
+      resolve();
+    });
   });
 }
 

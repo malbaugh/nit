@@ -22,14 +22,14 @@ export function ago(ms: number) {
 }
 
 /** The mark at the row's start: what it is, and whether it's live. */
-export function Mark({ pr, live }: { pr: boolean; live: boolean }) {
+export function Mark({ pr, live, ring = "ring-surface" }: { pr: boolean; live: boolean; ring?: string }) {
   return (
     <span className={`relative flex size-4 shrink-0 items-center justify-center ${live ? "text-ink-2" : "text-ink-3"}`}>
       {pr ? <GitPullRequest width={16} height={16} /> : <GitBranch width={16} height={16} />}
       {live ? (
         <span
           title="Open in a tab"
-          className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-green ring-2 ring-surface"
+          className={`absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-green ring-2 ${ring}`}
         />
       ) : null}
     </span>

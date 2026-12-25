@@ -144,7 +144,7 @@ impl Pr {
 /// remote that has it. `true` with a worktree nit didn't make: what it holds is someone's work.
 ///
 /// # Errors
-/// Explained: a name that isn't a branch here or on a remote, or a folder in the way.
+/// Explained: a name that isn't a branch here or on a remote.
 pub async fn checkout_branch(root: &Path, branch: &str) -> anyhow::Result<(PathBuf, bool)> {
     let refs = [
         format!("refs/heads/{branch}"),
@@ -166,19 +166,12 @@ pub async fn checkout_branch(root: &Path, branch: &str) -> anyhow::Result<(PathB
         ));
     }
     let main = main_checkout(root).await;
-    let into = own_worktree(&main, branch);
-    let list = git::out(root, ["worktree", "list", "--porcelain"]).await;
+    let list = worktrees(root, &main, branch).await;
     if let Some(path) = worktree_with(&list, branch, branch) {
-        let reused = git::real_of(&path) != git::real_of(&into);
+        let reused = !is_own(&path, &main, branch);
         return Ok((path, reused));
     }
-    if into.exists() {
-        return Err(explained(
-            format!("{} is in the way", term::tilde(&into)),
-            Some("nit puts the branch in a worktree there, and something else already is.".into()),
-            "Move it aside, or point the tools at that folder.",
-        ));
-    }
+    let into = free_worktree(&main, branch, &list);
     let into_arg = into.display().to_string();
     match git::run(root, ["worktree", "add", into_arg.as_str(), branch]).await {
         Some(o) if o.status.success() => {}
@@ -213,8 +206,72 @@ async fn main_checkout(root: &Path) -> PathBuf {
         .map_or_else(|| root.to_path_buf(), Path::to_path_buf)
 }
 
-/// Where nit checks a pull request's `branch` out: beside the main checkout `main`, named
-/// after both.
+/// `git worktree list --porcelain`, once git has let go of the worktrees nit made for `branch` whose
+/// folders you deleted: it holds on to the branch for them, and wouldn't check it out again. A
+/// locked one stays, as git keeps it.
+async fn worktrees(root: &Path, main: &Path, branch: &str) -> String {
+    let list = || git::out(root, ["worktree", "list", "--porcelain"]);
+    let listed = list().await;
+    let mut let_go = false;
+    for path in listed.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+        if is_own(Path::new(path), main, branch) && !Path::new(path).exists() {
+            git::run(root, ["worktree", "remove", "--force", path]).await;
+            let_go = true;
+        }
+    }
+    if let_go {
+        list().await
+    } else {
+        listed
+    }
+}
+
+/// Where nit checks `branch` out: `own_worktree`, or where that name is taken the next free one
+/// after it (`app-feat-2`). What is there may hold someone's work: nit neither uses nor removes it.
+/// A folder that is gone but still in `list` (`git worktree list --porcelain`), as a locked one is,
+/// is taken too: git makes no worktree there.
+fn free_worktree(main: &Path, branch: &str, list: &str) -> PathBuf {
+    let own = own_worktree(main, branch);
+    let taken = |p: &Path| {
+        p.symlink_metadata().is_ok()
+            || list
+                .lines()
+                .filter_map(|l| l.strip_prefix("worktree "))
+                .any(|l| Path::new(l) == p)
+    };
+    if !taken(&own) {
+        return own;
+    }
+    let name = own
+        .file_name()
+        .map_or_default(|n| n.to_string_lossy().into_owned());
+    (2..=99u32)
+        .map(|n| own.with_file_name(format!("{name}-{n}")))
+        .find(|p| !taken(p))
+        .unwrap_or(own)
+}
+
+/// Whether `path` is a worktree nit made for `branch`: at one of `free_worktree`'s names.
+fn is_own(path: &Path, main: &Path, branch: &str) -> bool {
+    let (path, own) = (git::real_of(path), own_worktree(main, branch));
+    let own = own.parent().map_or_else(
+        || own.clone(),
+        |dir| git::real_of(dir).join(own.file_name().unwrap_or_default()),
+    );
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let (Some(at), Some(first)) = (name(&path), name(&own)) else {
+        return false;
+    };
+    path.parent() == own.parent()
+        && at.strip_prefix(first.as_str()).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('-')
+                    .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 1))
+        })
+}
+
+/// The name nit gives `branch`'s worktree: beside the main checkout `main`, after both.
 fn own_worktree(main: &Path, branch: &str) -> PathBuf {
     main.parent().unwrap_or(main).join(format!(
         "{}-{}",
@@ -320,8 +377,7 @@ pub async fn checkout_pr(
         run_checkout_command(root, &command, &env).await?
     } else {
         let main = main_checkout(root).await;
-        let list = git::out(root, ["worktree", "list", "--porcelain"]).await;
-        let into = own_worktree(&main, &branch);
+        let list = worktrees(root, &main, &branch).await;
         let path = if let Some(path) = worktree_with(&list, local_branch, &local) {
             let on_forge = |sha| on_github(&api, &repo, sha);
             let from = format!("refs/pull/{}/head", pr.number);
@@ -331,16 +387,10 @@ pub async fn checkout_pr(
             );
             behind = left;
             base_tip = Some(tip);
-            reused = git::real_of(&path) != git::real_of(&into);
+            reused = !is_own(&path, &main, &branch);
             path
         } else {
-            if into.exists() {
-                return Err(explained(
-                    format!("{} is in the way", term::tilde(&into)),
-                    Some("nit puts the pull request in a worktree there, and something else already is.".into()),
-                    "Move it aside, or run nit from inside it.",
-                ));
-            }
+            let into = free_worktree(&main, &branch, &list);
             let on_forge = |sha| on_github(&api, &repo, sha);
             check_out(root, &into, &pr, local_branch, &env, on_forge).await?;
             into
@@ -406,22 +456,13 @@ async fn by_git(
         run_checkout_command(root, &command, &env).await?
     } else {
         let main = main_checkout(root).await;
-        let list = git::out(root, ["worktree", "list", "--porcelain"]).await;
-        let into = own_worktree(&main, &local);
+        let list = worktrees(root, &main, &local).await;
         let path = if let Some(path) = worktree_with(&list, &local, &local) {
             behind = reuse(&path, number, &from, None, never).await;
-            reused = git::real_of(&path) != git::real_of(&into);
+            reused = !is_own(&path, &main, &local);
             path
         } else {
-            if into.exists() {
-                return Err(explained(
-                    format!("{} is in the way", term::tilde(&into)),
-                    Some(format!(
-                        "nit puts the {what} in a worktree there, and something else already is."
-                    )),
-                    "Move it aside, or run nit from inside it.",
-                ));
-            }
+            let into = free_worktree(&main, &local, &list);
             term::try_task(
                 &format!("Fetching {what} by git"),
                 pull_into(root, &into, number, &from, &never),
@@ -868,7 +909,9 @@ where
                 .status()
                 .await
                 .is_ok_and(|s| s.success());
-            if checked {
+            // Its word isn't enough: a worktree still where it was made would be reviewed as the
+            // pull request.
+            if checked && git::current_branch(into).await == branch {
                 return Ok(());
             }
             // Its branch is gone or unreachable: the pull request's ref still has its commits.
@@ -1196,6 +1239,50 @@ mod tests {
             std::fs::read_to_string(into.join("a.txt")).unwrap(),
             "rewritten\n"
         );
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_its_name_already_there_is_left_alone_and_the_next_name_used() {
+        use crate::git::tests::git;
+        let (dir, _origin, app) = hosted("refs/pull/7/head");
+        let app = git::real_of(&app);
+        let taken = dir.path().join("app-pr-7");
+        std::fs::create_dir(&taken).unwrap();
+        std::fs::write(taken.join("mine.txt"), "mine\n").unwrap();
+
+        let open = || by_git(&app, "github", "https://h/o/r", 7, None);
+        let opened = open().await.unwrap();
+        let next = dir.path().join("app-pr-7-2");
+        assert_eq!(git::real_of(&opened.path), git::real_of(&next));
+        assert!(taken.join("mine.txt").is_file());
+        // Asked again: that one, still nit's own.
+        let again = open().await.unwrap();
+        assert_eq!((again.path, again.reused), (opened.path, false));
+
+        // One made for the pull request that was cut off before its commits were in.
+        git(&app, &["branch", "feat"]);
+        let half = dir.path().join("app-feat");
+        git(
+            &app,
+            &["worktree", "add", "-q", "--detach", half.to_str().unwrap()],
+        );
+        let (made, reused) = checkout_branch(&app, "feat").await.unwrap();
+        assert_eq!(
+            git::real_of(&made),
+            git::real_of(&dir.path().join("app-feat-2"))
+        );
+        assert!(!reused);
+
+        // Their folders deleted by hand: git still holds the names, and the branch, until asked.
+        std::fs::remove_dir_all(&half).unwrap();
+        std::fs::remove_dir_all(&made).unwrap();
+        let list = git::out(&app, ["worktree", "list", "--porcelain"]).await;
+        let free = free_worktree(&app, "feat", &list);
+        assert_eq!(free.file_name().unwrap(), "app-feat-3");
+        assert!(!is_own(&dir.path().join("app-feat-x"), &app, "feat"));
+        let (again, reused) = checkout_branch(&app, "feat").await.unwrap();
+        assert_eq!(git::real_of(&again), git::real_of(&half));
+        assert!(!reused);
     }
 
     /// A clone (`app`) of an origin whose default branch is `trunk`, with a change to a.txt on

@@ -470,6 +470,9 @@ pub struct JobProgress {
     pub done: usize,
     /// Changed files read so far, by any part.
     pub read: usize,
+    /// Those files, in the order they were first read.
+    #[serde(default)]
+    pub seen: Vec<String>,
     /// Changed files the parts review.
     pub files: usize,
 }
@@ -537,6 +540,9 @@ pub enum LiveEvent {
         /// only a refresh brings here.
         seen: Option<u64>,
     },
+    /// A merge, rebase, cherry-pick or revert stopped or ended in the checkout: the page asks for
+    /// what is in conflict again.
+    Conflicts,
     /// The pull request's conversation, state or checks changed: its new state, applied live.
     Github {
         github: Value,

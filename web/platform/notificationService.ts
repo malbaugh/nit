@@ -33,8 +33,13 @@ export interface INotificationService {
   info(message: string, undo?: () => void): void;
   /** A toast with a button ("Open" after posting a review). */
   notify(message: string, action?: { label: string; run: () => void }): void;
-  /** Something went wrong: shown longer, with a warning mark, wrapped instead of cut off. */
-  error(message: string): void;
+  /**
+   * Something went wrong: shown longer, with a warning mark, wrapped instead of cut off. `why` goes
+   * under it; with `again`, the toast offers to try again.
+   */
+  error(message: string, more?: { why?: string; again?: () => void }): void;
+  /** Closes that error, whatever it gave as why: you are trying again some other way. */
+  retractError(message: string): void;
   readonly canUndo: boolean;
   /** Runs the last undoable action and closes its toast. */
   undoLast(): void;
@@ -45,6 +50,7 @@ export const INotificationService = createServiceId<INotificationService>("notif
 export class NotificationService implements INotificationService {
   private _lastUndo: (() => void) | null = null;
   private _lastUndoToastId: string | null = null;
+  private readonly _errorsShown = new Map<string, { message: string; id: string }>();
 
   constructor(readonly toastManager: ToastManager = Toast.createToastManager()) {}
 
@@ -71,14 +77,40 @@ export class NotificationService implements INotificationService {
     });
   }
 
-  error(message: string) {
+  error(message: string, { why, again }: { why?: string; again?: () => void } = {}) {
+    // Still on screen: a second copy of it says nothing new.
+    const said = `${message} ${why ?? ""}`;
+    if (this._errorsShown.has(said)) return;
     // Read out at once, not after what's being said now (Base UI's assertive region).
-    this.toastManager.add({
+    const id: string = this.toastManager.add({
+      onRemove: () => {
+        if (this._errorsShown.get(said)?.id === id) this._errorsShown.delete(said);
+      },
       title: message,
+      description: why,
+      actionProps: again
+        ? {
+            children: "Try again",
+            onClick: () => {
+              this.retractError(message);
+              again();
+            },
+          }
+        : undefined,
       timeout: ERROR_TIMEOUT_MS,
       priority: "high",
       data: { kind: "error" } satisfies ToastLook,
     });
+    this._errorsShown.set(said, { message, id });
+  }
+
+  retractError(message: string) {
+    for (const [said, shown] of this._errorsShown) {
+      if (shown.message !== message) continue;
+      // Forgotten before it has left the screen: failing the same way again is news.
+      this._errorsShown.delete(said);
+      this.toastManager.close(shown.id);
+    }
   }
 
   undoLast() {

@@ -35,12 +35,10 @@ export function UpdateBadge() {
       : `nit ${latest} is out`;
   return (
     <Popover.Root open={open} onOpenChange={(updateOpen) => setState({ updateOpen })}>
-      <Tooltip label={label}>
+      <Tooltip label={label} side="top">
         <Popover.Trigger
-          className={`flex h-5 shrink-0 items-center gap-1 rounded-chip px-1.5 text-micro font-medium outline-none transition-colors focus-visible:shadow-focus-field ${
-            failed && !updating
-              ? "bg-red-tint text-red-ink hover:bg-red-tint/80"
-              : "bg-accent-tint text-accent-ink hover:bg-accent-tint/80"
+          className={`flex h-5 shrink-0 items-center gap-1 rounded-chip px-1.5 text-micro font-medium outline-none focus-visible:shadow-focus-field ${
+            failed && !updating ? "text-red-ink hover:bg-hover" : "text-accent-ink hover:bg-hover"
           }`}
         >
           {updating ? (
@@ -54,7 +52,7 @@ export function UpdateBadge() {
         </Popover.Trigger>
       </Tooltip>
       <Popover.Portal>
-        <Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={8} className="z-50">
+        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50">
           <Popover.Popup className={`w-[min(300px,calc(100vw-16px))] p-3 ${POPUP}`}>
             {updating ? <Progress /> : failed ? <Failed reason={failed} /> : <Offer />}
           </Popover.Popup>
@@ -116,9 +114,9 @@ function Progress() {
         <span className="shrink-0 text-caption text-ink-3 tabular-nums">{running(since, now)}</span>
       </div>
       {stage === "download" && total ? (
-        <span aria-hidden className="mt-2.5 mb-2 block h-1 overflow-hidden rounded-full bg-field">
+        <span aria-hidden className="mt-2.5 mb-2 block h-1 overflow-hidden bg-field">
           <span
-            className="block h-full origin-left rounded-full bg-accent transition"
+            className="block h-full origin-left bg-accent transition-transform duration-150"
             style={{ scale: `${Math.min(1, done / total)} 1` }}
           />
         </span>

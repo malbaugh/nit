@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { Children, type ReactNode, useEffect, useState } from "react";
 import { disposableInterval } from "../base/async";
 
 /** The pixel grid drawn beside work under way (`.pixels`, overlays.css). */
@@ -11,9 +11,15 @@ export const Pixels = () => (
   </span>
 );
 
-/** Words for work under way, with a light passing over them (`.shimmer`, overlays.css). */
+/**
+ * Words for work under way, with a light passing over them (`.shimmer`, overlays.css). The light is
+ * the same words again, drawn brighter by the style alone, so they are read and found once.
+ */
 export const Shimmer = ({ children, className = "" }: { children: ReactNode; className?: string }) => (
-  <span className={`shimmer ${className}`}>{children}</span>
+  <span className={`shimmer inline-block ${className}`}>
+    {children}
+    <span aria-hidden data-words={Children.toArray(children).join("")} />
+  </span>
 );
 
 /** A wait told in words, such as "Reading the notes": the pixel loader, then the words shimmering. */

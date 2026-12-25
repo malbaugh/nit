@@ -1,6 +1,6 @@
 import { createContext, use } from "react";
 import { pageReview } from "../platform/api";
-import { Select } from "./SettingsControls";
+import { Select } from "../ui/Select";
 
 /**
  * The repository Settings shows what's its own for (its language servers, its commands, what

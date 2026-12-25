@@ -83,9 +83,10 @@ export function WhatsNew() {
         )}
       </SidePanelBody>
       {canInstall ? (
-        <footer className="flex shrink-0 justify-end px-6 py-3 shadow-hairline-t">
+        <footer className="flex h-9 shrink-0 items-center justify-end pr-2 pl-3 shadow-hairline-t">
           <Button
             tone="primary"
+            size="sm"
             onClick={() => {
               close();
               return updates.startUpdate();

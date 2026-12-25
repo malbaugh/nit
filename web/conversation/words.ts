@@ -20,3 +20,8 @@ export function wordsHtml(source: string, incomplete = false) {
   // Words answers with bytes in its own memory, which the next render writes over: read them now.
   return words.renderToHtml && new TextDecoder().decode(words.renderToHtml(source, { incomplete }));
 }
+
+/** The languages of a Markdown text's code blocks, as they are named there. */
+export const fencedLanguages = (source: string) => [
+  ...new Set([...source.matchAll(/^\s*(?:```|~~~)([\w+#-]+)/gm)].map((m) => m[1])),
+];

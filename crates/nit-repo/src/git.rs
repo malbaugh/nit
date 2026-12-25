@@ -263,31 +263,58 @@ pub async fn resolve_base(root: &Path, named: Option<&str>) -> anyhow::Result<St
     .into())
 }
 
-/// The branches a review can be compared with, the most recently committed to first: this
-/// clone's own, and those of its remotes as last fetched. The one checked out is left out.
-pub async fn branches(root: &Path) -> Vec<String> {
-    let here = current_branch(root).await;
-    let refs = out(
+/// A branch and the commit it ends in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Branch {
+    pub name: String,
+    pub subject: String,
+    /// When that commit was made, in milliseconds.
+    pub at: i64,
+    /// The branch checked out has all of it: there is nothing on it to review from here.
+    pub merged: bool,
+}
+
+/// The branches there are beside the one checked out, the most recently committed to first:
+/// this clone's own, and those of its remotes as last fetched.
+pub async fn branches(root: &Path) -> Vec<Branch> {
+    let merged = [
+        "for-each-ref",
+        "--merged=HEAD",
+        "--format=%(refname)",
+        "refs/heads",
+        "refs/remotes",
+    ];
+    let listed = out(
         root,
         [
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(refname)%09%(symref)",
+            "--format=%(refname)%09%(symref)%09%(committerdate:unix)%09%(contents:subject)",
             "refs/heads",
             "refs/remotes",
         ],
-    )
-    .await;
-    refs.lines()
+    );
+    let (here, merged, listed) = tokio::join!(current_branch(root), out(root, merged), listed);
+    let merged: HashSet<&str> = merged.lines().collect();
+    listed
+        .lines()
         .filter_map(|l| {
             // A symbolic ref (`origin/HEAD`) is another branch's name, which is listed as itself.
-            let (name, symbolic) = l.split_once('\t').unwrap_or((l, ""));
-            let name = match name.strip_prefix("refs/heads/") {
+            let mut parts = l.splitn(4, '\t');
+            let (full, symbolic) = (parts.next()?, parts.next()?);
+            let at = parts.next()?.parse::<i64>().unwrap_or_default() * 1000;
+            let subject = parts.next().unwrap_or_default().to_owned();
+            let name = match full.strip_prefix("refs/heads/") {
                 Some(own) if own == here => return None,
                 Some(own) => own,
-                None => name.strip_prefix("refs/remotes/")?,
+                None => full.strip_prefix("refs/remotes/")?,
             };
-            symbolic.is_empty().then(|| name.to_owned())
+            symbolic.is_empty().then(|| Branch {
+                name: name.to_owned(),
+                subject,
+                at,
+                merged: merged.contains(full),
+            })
         })
         .collect()
 }
@@ -1072,9 +1099,335 @@ pub async fn ls_files(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// One commit, as a list of them shows it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
+    pub author: String,
+    pub email: String,
+    /// When it was made, in milliseconds.
+    pub at: i64,
+    /// The commits it was made on: two or more for a merge.
+    pub parents: Vec<String>,
+    /// The branches and tags that point at it.
+    pub refs: Vec<Ref>,
+    /// What its message says after the subject.
+    pub body: String,
+    /// Lines it added and removed; none for a merge.
+    pub add: u32,
+    pub del: u32,
+    /// The files it changed, by path; none for a merge.
+    pub files: Vec<CommitFile>,
+}
+
+/// A branch or a tag, by the name people call it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Ref {
+    pub name: String,
+    pub at: RefAt,
+}
+
+/// Where a name is kept: a branch here, one on a remote, or a tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RefAt {
+    Here,
+    Remote,
+    Tag,
+}
+
+/// The names in a `%D` written with `--decorate=full`: "HEAD -> refs/heads/x, tag: refs/tags/v1".
+/// Refs of other kinds (a stash, nit's own) are left out, and so is a remote's HEAD.
+fn refs(decoration: &str) -> Vec<Ref> {
+    decoration
+        .split(", ")
+        .filter_map(|d| {
+            let full = d.rsplit(' ').next()?;
+            let (name, at) = if let Some(name) = full.strip_prefix("refs/heads/") {
+                (name, RefAt::Here)
+            } else if let Some(name) = full.strip_prefix("refs/tags/") {
+                (name, RefAt::Tag)
+            } else {
+                let name = full.strip_prefix("refs/remotes/")?;
+                (Some(name).filter(|n| !n.ends_with("/HEAD"))?, RefAt::Remote)
+            };
+            Some(Ref {
+                name: name.to_owned(),
+                at,
+            })
+        })
+        .collect()
+}
+
+/// A file a commit changed, under the name the commit left it with.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CommitFile {
+    pub path: String,
+    pub add: u32,
+    pub del: u32,
+}
+
+/// The newest `limit` commits of `range` (`main..HEAD`, `HEAD`), newest first, and none before a
+/// commit made on it.
+pub async fn commits(root: &Path, range: &str, limit: usize) -> Vec<Commit> {
+    let limit = format!("--max-count={limit}");
+    let log = [
+        "log",
+        "--date-order",
+        "--decorate=full",
+        "--numstat",
+        "-z",
+        "--format=%x1e%H%x1f%s%x1f%an%x1f%ae%x1f%P%x1f%D%x1f%ct%x1f%b%x1f",
+        &limit,
+        range,
+        "--",
+    ];
+    out(root, log)
+        .await
+        .split('\u{1e}')
+        .filter_map(|commit| {
+            let mut parts = commit.split('\u{1f}');
+            let (sha, subject, author) = (parts.next()?, parts.next()?, parts.next()?);
+            let (email, parents, decoration) = (parts.next()?, parts.next()?, parts.next()?);
+            let at = parts.next()?.trim().parse::<i64>().ok()? * 1000;
+            let body = parts.next()?.trim().to_owned();
+            let files = commit_files(parts.next().unwrap_or_default());
+            Some(Commit {
+                sha: sha.to_owned(),
+                subject: subject.to_owned(),
+                author: author.to_owned(),
+                email: email.to_owned(),
+                at,
+                parents: parents.split_whitespace().map(str::to_owned).collect(),
+                refs: refs(decoration),
+                body,
+                add: files.iter().map(|f| f.add).sum(),
+                del: files.iter().map(|f| f.del).sum(),
+                files,
+            })
+        })
+        .collect()
+}
+
+/// The files of a `--numstat -z`: "12\t1\tpath\0", and "12\t1\t\0old\0new\0" for a renamed one. A
+/// binary file counts no lines ("-").
+fn commit_files(stat: &str) -> Vec<CommitFile> {
+    let mut fields = stat.split('\0');
+    let mut files = Vec::new();
+    while let Some(field) = fields.next() {
+        let mut counts = field.trim_start_matches('\n').splitn(3, '\t');
+        let (Some(add), Some(del), Some(path)) = (counts.next(), counts.next(), counts.next())
+        else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            fields.nth(1).unwrap_or_default()
+        } else {
+            path
+        };
+        files.push(CommitFile {
+            path: path.to_owned(),
+            add: add.parse().unwrap_or(0),
+            del: del.parse().unwrap_or(0),
+        });
+    }
+    files
+}
+
+/// What one commit changed, against the commit it was made on, as a patch. `sha` is hex.
+pub async fn commit_patch(root: &Path, sha: &str) -> String {
+    let patch = async |from: &str| run(root, PATCH.into_iter().chain(["-M", from, sha])).await;
+    let printed = match patch(&format!("{sha}^")).await {
+        Some(o) if o.status.success() => Some(o),
+        // The first commit of all: made on nothing.
+        _ => {
+            let nothing = out(root, ["hash-object", "-t", "tree", "/dev/null"]).await;
+            patch(&nothing).await
+        }
+    };
+    printed.map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// The commit that last changed each line of a file, as the checkout has it.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Blame {
+    pub commits: Vec<Blamed>,
+    /// For each line, its place in `commits`; none for a line that isn't committed.
+    pub lines: Vec<Option<usize>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Blamed {
+    pub sha: String,
+    pub subject: String,
+    pub author: String,
+    /// When it was made, in milliseconds.
+    pub at: i64,
+}
+
+pub async fn blame(root: &Path, path: &str) -> Blame {
+    let printed = run(root, ["blame", "--porcelain", "--", path]).await;
+    printed.map_or_default(|o| blamed(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// `git blame --porcelain`: each line is "<sha> <old line> <line>", then, the first time a commit
+/// comes up, a line for each thing known of it, then a tab and the line's own text.
+fn blamed(porcelain: &str) -> Blame {
+    let mut blame = Blame::default();
+    let mut places: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut at = None;
+    for line in porcelain.lines() {
+        if line.starts_with('\t') {
+            blame.lines.push(at.take());
+            continue;
+        }
+        let (key, said) = line.split_once(' ').unwrap_or((line, ""));
+        if key.len() >= 40 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            at = (!key.bytes().all(|b| b == b'0')).then(|| {
+                *places.entry(key).or_insert_with(|| {
+                    blame.commits.push(Blamed {
+                        sha: key.to_owned(),
+                        ..Blamed::default()
+                    });
+                    blame.commits.len() - 1
+                })
+            });
+            continue;
+        }
+        let Some(commit) = at.and_then(|i| blame.commits.get_mut(i)) else {
+            continue;
+        };
+        match key {
+            "author" => said.clone_into(&mut commit.author),
+            "summary" => said.clone_into(&mut commit.subject),
+            "committer-time" => commit.at = said.parse::<i64>().unwrap_or(0) * 1000,
+            _ => {}
+        }
+    }
+    blame
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_merge_names_both_the_commits_it_joins_and_a_commit_the_names_on_it() {
+        let dir = repo();
+        let d = dir.path();
+        git(d, &["checkout", "-q", "-b", "side"]);
+        std::fs::write(d.join("side.txt"), "s\n").unwrap();
+        git(d, &["add", "."]);
+        git(d, &["commit", "-q", "-m", "side"]);
+        git(d, &["checkout", "-q", "main"]);
+        git(d, &["merge", "-q", "--no-ff", "-m", "joined", "side"]);
+        git(d, &["tag", "v1"]);
+        git(d, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(d, &["update-ref", "refs/nit/kept", "HEAD"]);
+        let said = commits(d, "HEAD", 5).await;
+        let tip = |r: &str| git(d, &["rev-parse", r]).trim().to_owned();
+        assert_eq!(said[0].parents, [tip("main^1"), tip("side")]);
+        let named =
+            |c: &Commit| -> Vec<_> { c.refs.iter().map(|r| (r.name.clone(), r.at)).collect() };
+        let mut on_tip = named(&said[0]);
+        on_tip.sort_by_key(|(name, _)| name.clone());
+        assert_eq!(
+            on_tip,
+            [
+                ("main".to_owned(), RefAt::Here),
+                ("origin/main".to_owned(), RefAt::Remote),
+                ("v1".to_owned(), RefAt::Tag),
+            ]
+        );
+        assert_eq!(named(&said[1]), [("side".to_owned(), RefAt::Here)]);
+        assert_eq!(said[1].email, "t@t");
+    }
+
+    #[tokio::test]
+    async fn a_commits_patch_is_what_it_changed_alone_the_first_ones_too() {
+        let dir = repo();
+        let d = dir.path();
+        std::fs::write(d.join("a.txt"), "two\n").unwrap();
+        git(d, &["commit", "-qam", "second"]);
+        let sha = |r: &str| git(d, &["rev-parse", r]).trim().to_owned();
+        let second = commit_patch(d, &sha("HEAD")).await;
+        assert!(second.contains("-one\n+two"), "{second}");
+        let first = commit_patch(d, &sha("HEAD^")).await;
+        assert!(
+            first.contains("new file mode") && first.contains("+one"),
+            "{first}"
+        );
+    }
+
+    #[tokio::test]
+    async fn blame_says_who_last_changed_each_line_and_nothing_of_one_not_committed() {
+        let dir = repo();
+        let d = dir.path();
+        std::fs::write(d.join("a.txt"), "one\ntwo\n").unwrap();
+        git(d, &["commit", "-qam", "adds two"]);
+        std::fs::write(d.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let said = blame(d, "a.txt").await;
+        let of = |line: usize| said.lines[line].map(|i| said.commits[i].subject.as_str());
+        assert_eq!(
+            [of(0), of(1), of(2)],
+            [Some("init"), Some("adds two"), None]
+        );
+        assert_eq!(said.commits[0].author, "t");
+        assert!(said.commits[0].at > 0);
+        assert_eq!(blame(d, "gone.txt").await, Blame::default());
+    }
+
+    #[tokio::test]
+    async fn commits_come_newest_first_with_the_lines_each_changed() {
+        let dir = repo();
+        let d = dir.path();
+        std::fs::write(d.join("f.txt"), "a\nb\n").unwrap();
+        git(d, &["add", "."]);
+        git(d, &["commit", "-q", "-m", "two lines, one comma"]);
+        std::fs::write(d.join("f.txt"), "a\nc\nd\n").unwrap();
+        git(d, &["commit", "-qam", "one changed, one new"]);
+        git(d, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
+        let said: Vec<_> = commits(d, "HEAD", 3)
+            .await
+            .into_iter()
+            .map(|c| (c.subject, c.add, c.del))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("nothing".to_owned(), 0, 0),
+                ("one changed, one new".to_owned(), 2, 1),
+                ("two lines, one comma".to_owned(), 2, 0),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_commit_says_which_files_it_changed_and_what_its_message_goes_on_to_say() {
+        let dir = repo();
+        let d = dir.path();
+        std::fs::write(d.join("a b.txt"), "1\n2\n3\n4\n5\n").unwrap();
+        std::fs::write(d.join("bin"), [0u8, 159, 146, 150]).unwrap();
+        git(d, &["add", "."]);
+        git(
+            d,
+            &["commit", "-q", "-m", "Two files", "-m", "Why.\n\n- one"],
+        );
+        git(d, &["mv", "a b.txt", "c.txt"]);
+        std::fs::write(d.join("c.txt"), "1\n2\n3\n4\n5\n6\n").unwrap();
+        git(d, &["commit", "-qam", "Renamed"]);
+        let file = |path: &str, add, del| CommitFile {
+            path: path.to_owned(),
+            add,
+            del,
+        };
+        let said = commits(d, "HEAD", 2).await;
+        assert_eq!(said[0].files, [file("c.txt", 1, 0)]);
+        assert_eq!(said[0].body, "");
+        assert_eq!(said[1].files, [file("a b.txt", 5, 0), file("bin", 0, 0)]);
+        assert_eq!(said[1].body, "Why.\n\n- one");
+    }
 
     #[tokio::test]
     async fn a_line_is_followed_through_the_lines_added_and_taken_above_it() {
@@ -1286,9 +1639,29 @@ pub(crate) mod tests {
                 "refs/remotes/origin/main",
             ],
         );
-        let mut found = branches(root).await;
-        found.sort();
-        assert_eq!(found, ["feature/a", "origin/main"]);
+        let found = branches(root).await;
+        let mut names: Vec<_> = found.iter().map(|b| b.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["feature/a", "origin/main"]);
+        let subject = git(root, &["log", "-1", "--format=%s"]);
+        assert!(
+            found
+                .iter()
+                .all(|b| b.subject == subject.trim() && b.at > 0),
+            "each with its last commit: {found:?}"
+        );
+        assert!(
+            found.iter().all(|b| b.merged),
+            "both are where main is: {found:?}"
+        );
+        git(root, &["checkout", "-q", "feature/a"]);
+        std::fs::write(root.join("new.txt"), "new").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "Ahead"]);
+        git(root, &["checkout", "-q", "main"]);
+        let ahead = branches(root).await;
+        let ahead = ahead.iter().find(|b| b.name == "feature/a").unwrap();
+        assert_eq!((ahead.subject.as_str(), ahead.merged), ("Ahead", false));
     }
 
     #[tokio::test]

@@ -1,12 +1,13 @@
 import { Popover } from "@base-ui/react/popover";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { api, INTEL_ASKED, type IntelProvider } from "../../platform/api";
-import { LIVE } from "../../platform/query";
+import { INTEL_ASKED, type IntelProvider } from "../../platform/api";
+import { intelStatusQuery } from "../../platform/query";
 import { useServerSwitch } from "../../platform/useServerSwitch";
-import { NavArrowUp, WarningTriangle } from "../../ui/icons";
+import { WarningTriangle } from "../../ui/icons";
 import { POPUP } from "../../ui/Menu";
 import { Switch } from "../../ui/Switch";
+import { statusItem } from "../../ui/statusItem";
 import { Tooltip } from "../../ui/Tooltip";
 import { InstallMenu } from "./InstallMenu";
 
@@ -14,7 +15,7 @@ import { InstallMenu } from "./InstallMenu";
 export const MOVING = new Set<IntelProvider["state"]>(["installing", "starting", "loading", "restarting"]);
 
 /** A state in words: for tooltips and screen readers. On screen the dot says it. */
-export const STATE: Record<IntelProvider["state"], string> = {
+const STATE: Record<IntelProvider["state"], string> = {
   "not-installed": "Not installed",
   installing: "Installing",
   disabled: "Off for this repository",
@@ -24,19 +25,6 @@ export const STATE: Record<IntelProvider["state"], string> = {
   ready: "Ready",
   restarting: "Restarting",
   off: "Stopped",
-};
-
-/** The same states in a few words, beside the dot on the outline's line. */
-const LINE: Record<IntelProvider["state"], string> = {
-  "not-installed": "not installed",
-  installing: "installing",
-  disabled: "off",
-  idle: "server on, starts when asked",
-  starting: "server starting",
-  loading: "loading the project",
-  ready: "server ready",
-  restarting: "server restarting",
-  off: "server stopped",
 };
 
 const HOLLOW = "inset-ring inset-ring-ink-3";
@@ -53,26 +41,17 @@ const DOT: Record<IntelProvider["state"], string> = {
 };
 
 /**
- * Why a server doesn't run, where the state alone doesn't say: its switch or its install failed, it
- * stopped, or it is one of yours whose program isn't there (nit's own have a command that installs
- * them instead).
+ * Why a server doesn't run, where its state alone doesn't say: its install failed, it stopped, or it
+ * is one of yours whose program isn't there (nit's own have a command that installs them instead).
  */
-export function whyNot(p: IntelProvider, failed?: string) {
-  const wrong = failed ?? p.installFailed ?? (p.state === "off" ? p.note : null);
-  const why = wrong ?? (p.state === "not-installed" && !p.install ? p.note : null);
-  if (!why) return null;
-  return (
-    <p
-      role={wrong ? "alert" : undefined}
-      className={`text-caption whitespace-normal text-pretty wrap-anywhere ${wrong ? "text-red" : "text-ink-2"}`}
-    >
-      {why}
-    </p>
-  );
-}
+export const whyNot = (p: IntelProvider): string | null =>
+  p.installFailed ?? (p.state === "off" || (p.state === "not-installed" && !p.install) ? (p.note ?? null) : null);
 
-export const Dot = ({ state }: { state: IntelProvider["state"] }) => (
-  <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${DOT[state]}`} />
+/** Its state in words, which an install that failed is one of. */
+export const stateOf = (p: IntelProvider) => (p.installFailed ? "Install failed" : STATE[p.state]);
+
+export const Dot = ({ of }: { of: Pick<IntelProvider, "state" | "installFailed"> }) => (
+  <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${of.installFailed ? "bg-red" : DOT[of.state]}`} />
 );
 
 /**
@@ -83,9 +62,7 @@ export const Dot = ({ state }: { state: IntelProvider["state"] }) => (
 export function IntelStatus({ path }: { path: string | undefined }) {
   const [open, setOpen] = useState(false);
   const status = useQuery({
-    queryKey: ["intel-status", path ?? ""],
-    queryFn: () => api.intelStatus(path),
-    ...LIVE,
+    ...intelStatusQuery(path),
     // The last file's answer stands until this one's is in: they are mostly the same.
     placeholderData: keepPreviousData,
     // Asked again only while the popover is open or a server is on its way up.
@@ -99,46 +76,37 @@ export function IntelStatus({ path }: { path: string | undefined }) {
     return () => window.removeEventListener(INTEL_ASKED, again);
   }, [refetch]);
 
+  // Not known yet is not "none": nothing is said until it is.
+  const isKnown = status.data !== undefined;
   const providers = status.data?.providers ?? [];
   const answering = providers.find((p) => p.id === status.data?.file?.provider);
   // The server that would answer for this file once turned on.
   const ext = path?.slice(path.lastIndexOf(".") + 1).toLowerCase() ?? "";
   const could = providers.find((p) => p.source === "lsp" && p.state === "disabled" && p.languages.includes(ext));
 
-  // A few words beside the dot, for the line under the outline.
-  const hint = !answering
-    ? "No language servers configured"
-    : answering.source === "lsp"
-      ? LINE[answering.state]
-      : could
-        ? `${could.name} server off`
-        : "no language server configured";
+  const { flipped, flip, install } = useServerSwitch(status.data?.providers, refetch);
 
-  const { flipped, failed, flip, install } = useServerSwitch(refetch);
-
+  if (!isKnown) return null;
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         title={
           answering
-            ? `${answering.name}: ${STATE[answering.state].toLowerCase()}${could ? `. ${could.name} server is off for this repository` : ""}${answering.warning ? `. ${answering.warning}` : ""}`
+            ? `${answering.name}: ${stateOf(answering).toLowerCase()}${could ? `. ${could.name} server is off for this repository` : ""}${answering.warning ? `. ${answering.warning}` : ""}`
             : "No language servers configured for this file"
         }
-        className="flex h-9 w-full shrink-0 items-center gap-2 px-3 text-left text-caption text-ink-2 shadow-hairline-t outline-none transition-colors hover:bg-hover hover:text-ink focus-visible:bg-hover focus-visible:text-ink data-popup-open:bg-hover data-popup-open:text-ink"
+        className={statusItem()}
       >
-        <Dot state={answering?.state ?? "disabled"} />
-        {answering ? <span className="shrink-0">{answering.name}</span> : null}
-        <span className="min-w-0 truncate text-ink-3">{hint}</span>
+        <Dot of={answering ?? { state: "disabled" }} />
+        <span className="max-w-40 truncate">{answering?.name ?? "No language server"}</span>
         {answering?.warning ? (
           <WarningTriangle aria-label={answering.warning} width={12} height={12} className="shrink-0 text-orange" />
         ) : null}
-        <NavArrowUp width={14} height={14} className="ml-auto shrink-0 text-ink-3" />
       </Popover.Trigger>
       <Popover.Portal>
-        {/* As wide as the outline it opens from, less a margin: never over the code beside it. */}
-        <Popover.Positioner side="top" align="center" sideOffset={6} collisionPadding={8} className="z-50">
+        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50">
           <Popover.Popup
-            className={`max-h-[min(70vh,var(--available-height))] w-[min(320px,calc(var(--anchor-width)-16px))] overflow-y-auto p-1 @container ${POPUP}`}
+            className={`max-h-[min(70vh,var(--available-height))] w-[min(320px,calc(100vw-16px))] overflow-y-auto overscroll-y-none p-1 @container ${POPUP}`}
           >
             <div className="flex items-baseline justify-between gap-2 px-2 pt-1 pb-1 text-micro text-ink-3">
               <Popover.Title className="shrink-0 font-medium">Language servers</Popover.Title>
@@ -149,18 +117,18 @@ export function IntelStatus({ path }: { path: string | undefined }) {
                 const installing = p.state === "installing";
                 const missing = installing || p.state === "not-installed";
                 const on = flipped[p.id] ?? p.enabled;
-                const why = whyNot(p, failed[p.id]);
+                const why = whyNot(p);
                 return (
                   <li key={p.id} className="relative rounded-control px-2">
                     {/* The one answering for the open file. */}
                     {p.id === answering?.id ? (
-                      <span aria-hidden className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-accent" />
+                      <span aria-hidden className="absolute inset-y-1.5 left-0 w-0.5 bg-accent" />
                     ) : null}
                     <div className="flex h-7 min-w-0 items-center gap-2 text-body">
                       <Tooltip
                         side="top"
                         label={[
-                          STATE[p.state],
+                          why ? `${stateOf(p)}: ${why}` : stateOf(p),
                           p.program,
                           p.languages.map((l) => (p.source === "lsp" ? `.${l}` : l)).join(" "),
                         ]
@@ -168,9 +136,12 @@ export function IntelStatus({ path }: { path: string | undefined }) {
                           .join(" · ")}
                       >
                         <span className="flex min-w-0 items-center gap-2">
-                          <Dot state={p.state} />
+                          <Dot of={p} />
                           <span className={`truncate ${missing ? "text-ink-3" : "text-ink"}`}>{p.name}</span>
-                          <span className="sr-only">{STATE[p.state]}</span>
+                          <span className="sr-only">
+                            {stateOf(p)}
+                            {why ? `: ${why}` : null}
+                          </span>
                         </span>
                       </Tooltip>
                       {p.version ? (
@@ -205,8 +176,6 @@ export function IntelStatus({ path }: { path: string | undefined }) {
                         )}
                       </span>
                     </div>
-                    {/* Worth words; nothing else is. */}
-                    {why ? <div className="pb-1.5 pl-3.5">{why}</div> : null}
                   </li>
                 );
               })}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { CoReviewButton } from "../ai/CoReviewButton";
 import { CoReviewLine } from "../ai/CoReviewLine";
 import { ProChip, useProGate } from "../ai/ProChip";
@@ -8,36 +8,26 @@ import { baseLabel, baseName, otherThanPullRequest } from "../platform/bases";
 import { IClipboardService } from "../platform/clipboardService";
 import { IDraftsService } from "../platform/draftsService";
 import { IJobService } from "../platform/jobService";
+import { textOfLines } from "../platform/lines";
+import { INavigationService } from "../platform/navigationService";
 import { getState, setState, useStore } from "../platform/state";
-import type { AskThread, Draft } from "../platform/types";
+import type { AskThread, Draft, Side, Thread } from "../platform/types";
 import { useService } from "../platform/useService";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
-import {
-  ChatLines,
-  Copy,
-  EditPencil,
-  GitPullRequest,
-  Lock,
-  OpenNewWindow,
-  Sparks,
-  WarningTriangle,
-  Xmark,
-} from "../ui/icons";
+import { ChatLines, Copy, EditPencil, Lock, Sparks, WarningTriangle } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { basename, dirname } from "../ui/paths";
-import { SidePanel, SidePanelBody } from "../ui/SidePanel";
+import { SidePanelBody } from "../ui/SidePanel";
 import { Tooltip } from "../ui/Tooltip";
-import { ReviewSubmit } from "./ReviewSubmit";
 import { draftsAsMarkdown, splitLabel } from "./review";
-import { openSheet } from "./sheets";
 
 const labelTone: Record<string, string> = {
-  blocking: "bg-red-tint text-red-ink",
-  issue: "bg-red-tint text-red-ink",
-  question: "bg-accent-tint text-accent-ink",
-  suggestion: "bg-green-tint text-green-ink",
-  praise: "bg-green-tint text-green-ink",
+  blocking: "text-red-ink inset-ring inset-ring-red/45",
+  issue: "text-red-ink inset-ring inset-ring-red/45",
+  question: "text-accent-ink inset-ring inset-ring-accent/45",
+  suggestion: "text-green-ink inset-ring inset-ring-green/45",
+  praise: "text-green-ink inset-ring inset-ring-green/45",
 };
 
 const where = (d: Draft) =>
@@ -71,9 +61,6 @@ function copyAll(clipboard: IClipboardService) {
   );
 }
 
-/**
- * Every draft in the review, grouped by file: check your review before it leaves your machine.
- */
 /** Hands the comments to Claude instead of (or before) posting them. */
 function ApplyButton({ primary = false }: { primary?: boolean }) {
   const agentService = useService(IAgentService);
@@ -96,6 +83,7 @@ function ApplyButton({ primary = false }: { primary?: boolean }) {
     >
       <Button
         tone={primary ? "primary" : "secondary"}
+        size="sm"
         disabled={!count || running}
         explained
         onClick={() => gate(() => agentService.apply())}
@@ -107,17 +95,8 @@ function ApplyButton({ primary = false }: { primary?: boolean }) {
   );
 }
 
-export function ReviewSheet() {
-  const open = useStore((s) => s.reviewOpen);
-  // What it shows is read inside: closed, the sheet doesn't follow each key typed in a comment.
-  return (
-    <SidePanel open={open} onOpenChange={(o) => setState({ reviewOpen: o })} width="w-[460px]">
-      <ReviewSheetBody />
-    </SidePanel>
-  );
-}
-
-function ReviewSheetBody() {
+/** Every comment of the review, by file: yours before they are posted, and the pull request's open threads. */
+export function CommentsPane() {
   const draftsService = useService(IDraftsService);
   const clipboard = useService(IClipboardService);
   const everyDraft = useStore((s) => s.drafts);
@@ -130,20 +109,28 @@ function ReviewSheetBody() {
   const signedOut = useStore((s) => s.github?.status === "unavailable" && !!s.github.signedOut);
   // What AI proposed isn't a comment of yours until you accept it: counted apart, as the file list does.
   const mine = drafts.filter((d) => !d.proposal).length;
-  const proposed = drafts.length - mine;
   const otherBase = useStore(otherThanPullRequest);
   const base = useStore((s) => s.data?.base ?? "");
   const behind = pr && (pr.local.dirty || pr.local.headSha !== pr.pr.headSha);
 
   // Your comments, and beside them your conversations with Claude: kept for you, never posted.
   const asks = useStore((s) => s.asks);
+  const threads = useMemo(() => (pr?.threads ?? []).filter((t) => !t.resolved), [pr]);
+  const threadsBy = useMemo(() => Map.groupBy(threads, (t) => t.path), [threads]);
   const groups = useMemo(() => {
     const order = new Map(files.map((f, i) => [f.name, i]));
     const byFile = Map.groupBy(drafts, (d) => d.path);
-    return [...byFile.entries()]
-      .sort(([a], [b]) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9))
-      .map(([path, list]) => ({ path, list: list.toSorted((a, b) => a.start - b.start) }));
-  }, [drafts, files]);
+    return [...new Set([...threadsBy.keys(), ...byFile.keys()])]
+      .sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9))
+      .map((path) => ({
+        path,
+        // One list by line, whoever wrote it: it reads down the file.
+        list: [
+          ...(byFile.get(path) ?? []).map((draft) => ({ draft, thread: null, line: draft.start })),
+          ...(threadsBy.get(path) ?? []).map((thread) => ({ draft: null, thread, line: thread.line ?? 0 })),
+        ].toSorted((a, b) => a.line - b.line),
+      }));
+  }, [drafts, files, threadsBy]);
   const questions = useMemo(() => {
     const order = new Map(files.map((f, i) => [f.name, i]));
     return asks.toSorted((a, b) => (order.get(a.path) ?? 1e9) - (order.get(b.path) ?? 1e9) || a.start - b.start);
@@ -164,47 +151,12 @@ function ReviewSheetBody() {
     return () => scrolling.dispose();
   }, [at]);
 
-  const go = (d: Draft) => {
-    setState({ reviewOpen: false });
-    draftsService.focusDraft(d.id);
-  };
+  const go = (d: Draft) => draftsService.focusDraft(d.id);
 
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center gap-3 px-4 shadow-hairline-b">
-        <div className="min-w-0 flex-1">
-          <SidePanel.Title className="text-title font-medium text-ink">Review</SidePanel.Title>
-          <SidePanel.Description className="truncate text-caption text-ink-3 tabular-nums">
-            {pr ? (
-              <a
-                href={pr.pr.url}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="inline-flex items-center gap-1 hover:text-ink-2"
-              >
-                #{pr.pr.number} {pr.pr.title} <OpenNewWindow width={12} height={12} />
-              </a>
-            ) : (
-              <>
-                {mine} {mine === 1 ? "comment" : "comments"}
-                {proposed ? ` · ${proposed} proposed` : ""} in {groups.length} {groups.length === 1 ? "file" : "files"}
-              </>
-            )}
-          </SidePanel.Description>
-        </div>
-        {pr ? (
-          <IconButton label="Pull request: description, checks, your review" onClick={() => openSheet("pr")}>
-            <GitPullRequest />
-          </IconButton>
-        ) : null}
-        <Kbd k="Esc" quiet />
-        <IconButton label="Close" keys="Esc" onClick={() => setState({ reviewOpen: false })}>
-          <Xmark />
-        </IconButton>
-      </header>
-
       {behind || otherBase ? (
-        <div className="flex gap-2 bg-orange-tint px-4 py-2.5 text-caption text-ink-2 shadow-hairline-b">
+        <div className="flex gap-2 bg-orange-tint px-3 py-2 text-caption text-ink-2 shadow-hairline-b">
           <WarningTriangle width={14} height={14} className="mt-px shrink-0 text-orange-ink" />
           <span>
             {otherBase
@@ -216,16 +168,13 @@ function ReviewSheetBody() {
           </span>
         </div>
       ) : null}
-      <SidePanelBody className="flex flex-col gap-2 px-4 py-3">
-        <div className="empty:hidden">
+      <SidePanelBody className="flex flex-col gap-3 px-1.5 py-2">
+        <div className="px-1.5 empty:hidden">
           <CoReviewLine />
         </div>
-        {groups.length || questions.length ? null : (
-          <div className="flex flex-col items-center gap-1 px-6 py-16 text-center">
-            <span className="mb-2 flex size-9 items-center justify-center rounded-card bg-field text-ink-3 inset-ring inset-ring-line">
-              <ChatLines width={16} height={16} />
-            </span>
-            <span className="text-ink-2">{pr ? "No pending comments" : "No comments yet"}</span>
+        {groups.length || questions.length || threads.length ? null : (
+          <div className="flex flex-col items-center gap-1 px-6 py-8 text-center">
+            <span className="text-ink-2">No comments yet</span>
             <span className="text-caption text-ink-3">
               Press <Kbd k="c" bound /> on a line to start one.
               {pr ? " A review can approve or request changes without any." : null}
@@ -233,61 +182,24 @@ function ReviewSheetBody() {
           </div>
         )}
         {groups.map(({ path, list }) => (
-          // Each file a card, its comments rows in it.
-          <section key={path} className="rounded-card bg-inset p-1 ring ring-line">
-            <div className="flex h-7 items-baseline gap-1.5 px-2 pt-1.5">
-              <span className="shrink-0 text-body font-medium text-ink">{basename(path)}</span>
-              <span className="min-w-0 truncate text-caption text-ink-3">{dirname(path).replace(/\/$/, "")}</span>
-              <span className="ml-auto shrink-0 text-caption text-ink-3 tabular-nums">{list.length}</span>
-            </div>
-            {list.map((d) => {
-              const { label, rest } = splitLabel(d.body);
-              return (
-                <button
-                  key={d.id}
-                  type="button"
-                  onClick={() => go(d)}
-                  className="flex w-full items-start gap-3 rounded-control px-2 py-2 text-left transition-colors hover:wash-hover"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="line-clamp-2 text-body leading-5 text-ink">
-                      {label ? (
-                        <span
-                          className={`mr-1.5 inline-flex h-4.5 items-center rounded-chip px-1.5 align-[1px] text-micro font-medium ${labelTone[label] ?? "bg-selected text-ink-2"}`}
-                        >
-                          {label}
-                        </span>
-                      ) : null}
-                      {gist(rest) || (d.suggestion !== null ? "Suggested change" : "Empty comment")}
-                    </span>
-                    {d.suggestion !== null && gist(rest) ? (
-                      <span className="mt-1 flex items-center gap-1 text-caption text-green">
-                        <EditPencil width={12} height={12} /> Suggests a change
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="flex h-5 shrink-0 items-center gap-1.5 text-caption whitespace-nowrap text-ink-3 tabular-nums">
-                    {d.proposal ? (
-                      <Tooltip label="Proposed by AI: accept it on the card to post it">
-                        <Sparks width={14} height={14} className="text-accent-ink" />
-                      </Tooltip>
-                    ) : null}
-                    {where(d)}
-                  </span>
-                </button>
-              );
-            })}
+          <section key={path}>
+            <FileHeading path={path} />
+            {list.map((c) =>
+              c.draft ? (
+                <DraftRow key={c.draft.id} d={c.draft} onOpen={() => go(c.draft)} />
+              ) : (
+                <ThreadRow key={c.thread.id} t={c.thread} />
+              ),
+            )}
           </section>
         ))}
         {questions.length ? (
-          <section ref={questionsRef} className="rounded-card bg-inset p-1 ring ring-line">
-            <div className="flex h-7 items-center gap-1.5 px-2 pt-1">
-              <Sparks width={14} height={14} className="text-accent-ink" />
-              <span className="text-body font-medium text-ink">Your questions</span>
-              <span className="text-caption text-ink-3 tabular-nums">{questions.length}</span>
-              <span className="ml-auto flex items-center gap-1 text-caption text-ink-3">
-                <Lock width={12} height={12} /> Only you see these
-              </span>
+          <section ref={questionsRef}>
+            <div className="flex h-7 items-center gap-1.5 px-2 text-caption">
+              <span className="font-medium text-ink">Your questions</span>
+              <Tooltip label="Only you see these: they are never posted">
+                <Lock width={12} height={12} className="text-ink-3" />
+              </Tooltip>
             </div>
             {questions.map((t) => (
               <AskRow key={t.id} t={t} />
@@ -296,43 +208,154 @@ function ReviewSheetBody() {
         ) : null}
       </SidePanelBody>
 
-      {pr ? (
-        <footer className="shrink-0 bg-inset shadow-hairline-t">
-          <div className="flex h-11 items-center justify-end gap-1.5 px-4 shadow-hairline-b">
-            <IconButton label="Copy as Markdown" onClick={() => copyAll(clipboard)} side="top">
-              <Copy />
-            </IconButton>
-            <CoReviewButton />
-            <ApplyButton />
-          </div>
-          <div className="px-4 pt-3 pb-3">
-            <ReviewSubmit gh={pr} />
-          </div>
-        </footer>
-      ) : (
-        <footer className="@container/foot flex h-12 shrink-0 items-center justify-end gap-3 bg-inset px-4 shadow-hairline-t">
-          {/* A sheet on a phone is 380px: the status gives way, then the copy button's label. */}
-          <span
-            className="min-w-0 flex-1 truncate text-caption text-ink-3 @max-[26rem]/foot:hidden"
-            title={gh?.status === "unavailable" ? gh.reason : ""}
-          >
-            {gh?.status === "unavailable" ? gh.reason : "Looking for the pull request…"}
-          </span>
-          {signedOut ? (
-            <Button tone="secondary" onClick={() => setState({ settingsOpen: true, settingsSection: "github" })}>
-              Sign in to GitHub
-            </Button>
-          ) : null}
-          <Tooltip label={drafts.length ? "Every comment, as Markdown" : "No comments to copy yet"} side="top">
-            <Button tone="secondary" onClick={() => copyAll(clipboard)} disabled={!drafts.length} explained>
-              <Copy width={14} height={14} /> <span className="@max-[26rem]/foot:sr-only">Copy as Markdown</span>
-            </Button>
-          </Tooltip>
+      <footer className="flex h-9 shrink-0 items-center gap-1 pr-2 pl-1.5 shadow-hairline-t">
+        <IconButton
+          label={mine ? "Copy as Markdown" : "Copy as Markdown: no comments yet"}
+          size="sm"
+          disabled={!mine}
+          explained
+          onClick={() => copyAll(clipboard)}
+          side="top"
+        >
+          <Copy />
+        </IconButton>
+        {signedOut ? (
+          <Button tone="ghost" size="sm" onClick={() => setState({ settingsOpen: true, settingsSection: "github" })}>
+            Sign in to GitHub
+          </Button>
+        ) : null}
+        <span className="ml-auto flex items-center gap-1.5">
           <CoReviewButton />
-          <ApplyButton primary />
-        </footer>
-      )}
+          <ApplyButton />
+        </span>
+      </footer>
     </>
+  );
+}
+
+/** The file a group of comments is in: its name, then the folder for as far as it fits. */
+const FileHeading = ({ path }: { path: string }) => (
+  <h3 className="flex h-7 items-center gap-1.5 px-2 text-caption" title={path}>
+    <span className="shrink-0 font-medium text-ink">{basename(path)}</span>
+    <span className="min-w-0 truncate text-ink-3">{dirname(path).replace(/\/$/, "")}</span>
+  </h3>
+);
+
+/** The line a comment is on, as the diff shows it: a tint for its side, and the code. */
+function QuotedLine({ side, text }: { side: Side; text: string }) {
+  return (
+    <span
+      className={`mt-1 block truncate rounded-chip px-1.5 font-mono text-micro/5 text-ink-2 ${side === "additions" ? "bg-green-tint" : "bg-red-tint"}`}
+    >
+      {text.trim()}
+    </span>
+  );
+}
+
+/** A comment in the list: who and where, the line it is on, then the start of what it says. */
+function CommentRow({
+  who,
+  mark,
+  where,
+  on,
+  children,
+  onOpen,
+}: {
+  who: string;
+  /** What is still to happen with it, before the name. */
+  mark?: ReactNode;
+  where: ReactNode;
+  /** The line it is on; none for a comment on the whole file, or when that line is gone. */
+  on?: { side: Side; text: string };
+  children: ReactNode;
+  onOpen: () => void;
+}) {
+  return (
+    <button type="button" onClick={onOpen} className="block w-full rounded-control px-2 py-2 text-left hover:bg-hover">
+      <span className="flex h-4.5 items-center gap-1.5 text-caption text-ink-3 tabular-nums">
+        {mark}
+        <span className="min-w-0 flex-1 truncate text-ink-2">{who}</span>
+        {where}
+      </span>
+      {on?.text.trim() ? <QuotedLine side={on.side} text={on.text} /> : null}
+      <span className="mt-1 line-clamp-2 text-body text-ink">{children}</span>
+    </button>
+  );
+}
+
+/** A comment of yours that isn't posted yet, or one AI proposes. */
+function DraftRow({ d, onOpen }: { d: Draft; onOpen: () => void }) {
+  const { label, rest } = splitLabel(d.body);
+  return (
+    <CommentRow
+      who={d.proposal ? "AI" : "You"}
+      mark={
+        d.proposal ? (
+          <Tooltip label="Proposed by AI: accept it on the card to post it">
+            <Sparks width={12} height={12} className="text-accent-ink" />
+          </Tooltip>
+        ) : (
+          <Tooltip label="Pending: it posts with your review">
+            <span role="img" aria-label="Pending" className="size-1.5 rounded-full bg-accent-ink" />
+          </Tooltip>
+        )
+      }
+      where={
+        <>
+          {d.suggestion !== null ? (
+            <Tooltip label="Suggests a change">
+              <EditPencil width={12} height={12} className="text-green" />
+            </Tooltip>
+          ) : null}
+          <span>{where(d)}</span>
+        </>
+      }
+      on={d.anchor.length ? { side: d.side, text: d.anchor.at(-1) ?? "" } : undefined}
+      onOpen={onOpen}
+    >
+      {label ? (
+        <span
+          className={`mr-1.5 inline-flex h-4.5 items-center rounded-chip px-1.5 align-[1px] text-micro font-medium ${labelTone[label] ?? "bg-selected text-ink-2"}`}
+        >
+          {label}
+        </span>
+      ) : null}
+      {gist(rest) || (d.suggestion !== null ? "Suggested change" : "Empty comment")}
+    </CommentRow>
+  );
+}
+
+/** An open thread of the pull request. A click goes to its line. */
+function ThreadRow({ t }: { t: Thread }) {
+  const navigation = useService(INavigationService);
+  const text = useStore((s) => {
+    const file = t.line !== null && !t.outdated ? s.files.find((f) => f.name === t.path) : undefined;
+    return file && t.line !== null ? textOfLines(file, t.side, t.line, t.line) : null;
+  });
+  const first = t.comments[0];
+  if (!first) return null;
+  return (
+    <CommentRow
+      who={first.author}
+      on={text === null ? undefined : { side: t.side, text }}
+      where={
+        <>
+          {t.comments.length > 1 ? (
+            <span className="flex items-center gap-1">
+              <ChatLines width={12} height={12} />
+              {t.comments.length}
+            </span>
+          ) : null}
+          <span>{t.line ?? "File"}</span>
+        </>
+      }
+      onOpen={() => {
+        navigation.openLocation({ path: t.path, line: t.line ?? 1, side: t.side });
+        setState({ focused: t.id });
+      }}
+    >
+      {gist(first.body)}
+    </CommentRow>
   );
 }
 
@@ -343,15 +366,12 @@ function AskRow({ t }: { t: AskThread }) {
   return (
     <button
       type="button"
-      onClick={() => {
-        setState({ reviewOpen: false });
-        jobs.reopen(t);
-      }}
-      className="block w-full rounded-control px-2 py-2 text-left transition-colors hover:bg-hover"
+      onClick={() => jobs.reopen(t)}
+      className="block w-full rounded-control px-2 py-1 text-left hover:bg-hover"
     >
       <span className="block truncate text-body text-ink">{last?.question}</span>
-      <span className="mt-0.5 line-clamp-2 text-body text-ink-3">{gist(last?.answer ?? "")}</span>
-      <span className="mt-1 flex items-center gap-1.5 text-caption text-ink-3 tabular-nums">
+      <span className="line-clamp-2 text-caption text-ink-3">{gist(last?.answer ?? "")}</span>
+      <span className="flex items-center gap-1.5 text-caption text-ink-3 tabular-nums">
         <span className="font-mono">
           {basename(t.path)}:{t.start === t.end ? t.start : `${t.start}–${t.end}`}
         </span>

@@ -1,9 +1,45 @@
-/* Motion: reduced motion, the theme switch's crossfade. */
+/* Motion: what a key did, reduced motion, the theme switch's crossfade. */
 
+/* What a key did shows at once (ui/hand.ts). A toast arrives by itself, whatever you were doing. */
+[data-by-keys] :not(.toast, .toast *),
+[data-by-keys] ::before,
+[data-by-keys] ::after {
+  /* biome-ignore lint/complexity/noImportantStyles: must beat every component's transition */
+  transition-duration: 0ms !important;
+}
+
+/* Less motion: nothing moves or fades between states. What waits still says so, standing still or,
+   for the ring that would otherwise look stuck, breathing. */
 @media (prefers-reduced-motion: reduce) {
-  * {
+  :root {
+    --turn: 0ms;
+  }
+  *,
+  ::before,
+  ::after {
     /* biome-ignore lint/complexity/noImportantStyles: must beat every component's transition */
     transition-duration: 0ms !important;
+  }
+  .coming,
+  .loading {
+    animation-duration: 1ms;
+  }
+  .animate-pulse,
+  .pixels i {
+    animation: none;
+  }
+  .pixels i {
+    opacity: 0.6;
+  }
+  .shimmer {
+    color: var(--ink);
+  }
+  .shimmer > [data-words] {
+    display: none;
+  }
+  .animate-spin {
+    opacity: 0.35;
+    animation: fade-in 1s ease-in-out infinite alternate;
   }
 }
 

@@ -1,18 +1,17 @@
 import { Menu } from "@base-ui/react/menu";
-import { useState } from "react";
 import { useProGate } from "../ai/ProChip";
 import { IJobService } from "../platform/jobService";
 import { isAiLockedIn } from "../platform/licenseService";
 import { INavigationService } from "../platform/navigationService";
 import { useRating } from "../platform/query";
-import { setState, useStore } from "../platform/state";
+import { useStore } from "../platform/state";
 import type { Rating, RatingRisk } from "../platform/types";
 import { useService } from "../platform/useService";
-import { Button, EXPLAINED_OFF, usePending } from "../ui/Button";
-import { IconButton } from "../ui/IconButton";
-import { NavArrowLeft, NavArrowRight, Sparks } from "../ui/icons";
+import { EXPLAINED_OFF, usePending } from "../ui/Button";
+import { Sparks } from "../ui/icons";
 import { MENU_ITEM, POPUP } from "../ui/Menu";
 import { Spinner } from "../ui/Spinner";
+import { statusItem } from "../ui/statusItem";
 import { Tooltip } from "../ui/Tooltip";
 import {
   areasLine,
@@ -90,38 +89,25 @@ const SHADE: Record<string, string> = {
 };
 
 /** The change by what it asks: code to read first, what needs no reading last. */
-export function ShareBar({ rating, legend = false }: { rating: Rating; legend?: boolean }) {
+export function ShareBar({ rating }: { rating: Rating }) {
   const shown = parts(rating);
   if (!shown.length) return null;
   const said = shown.map((p) => `${p.label} ${p.lines.toLocaleString("en")}`).join(" · ");
   return (
     <div>
       <Tooltip label={said}>
-        <div role="img" aria-label={said} className="flex h-1.5 gap-0.5 overflow-hidden rounded-full">
+        <div role="img" aria-label={said} className="flex h-1.5 gap-px">
           {shown.map((p) => (
             <span key={p.key} className={`h-full min-w-0.5 ${SHADE[p.key]}`} style={{ flexGrow: p.lines }} />
           ))}
         </div>
       </Tooltip>
-      {legend ? (
-        <dl className="mt-2.5 grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-0.5 text-caption text-ink-3">
-          {shown.map((p) => (
-            <div key={p.key} className="contents">
-              <span className={`size-2 rounded-full ${SHADE[p.key]}`} />
-              <dt className={p.key === "read" ? "text-ink" : ""}>{p.label}</dt>
-              <dd className={`text-right tabular-nums ${p.key === "read" ? "text-ink" : ""}`}>
-                {p.lines.toLocaleString("en")}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
     </div>
   );
 }
 
 /** Where a risk is: the declaration, the migration's file, or the finding's lines. */
-const placeOf = (r: RatingRisk) =>
+export const placeOf = (r: RatingRisk) =>
   r.kind === "found"
     ? { path: r.path, line: r.line, side: r.side }
     : { path: r.path, line: r.kind === "backdated" ? 1 : r.line };
@@ -185,7 +171,7 @@ function SizeLines({ rating }: { rating: Rating }) {
 }
 
 /** The large ring with the level as a number, then the level: the top of the breakdown. */
-function Head({ rating, id }: { rating: Rating; id?: string }) {
+function Head({ rating }: { rating: Rating }) {
   return (
     <div className="flex items-center gap-3.5">
       <div className="relative shrink-0">
@@ -196,25 +182,10 @@ function Head({ rating, id }: { rating: Rating; id?: string }) {
         </span>
       </div>
       <div className="min-w-0">
-        <h3 id={id} className="text-caption text-ink-3">
-          Review effort
-        </h3>
+        <h3 className="text-caption text-ink-3">Review effort</h3>
         <div className="text-display font-semibold text-ink">{LEVEL[rating.level]}</div>
       </div>
     </div>
-  );
-}
-
-/** The level and what nit found, in words: the file list's row that opens the breakdown. */
-function LevelRow({ rating }: { rating: Rating }) {
-  const said = rating.risks.length ? rating.risks.map(riskChip).join(" · ") : readLine(rating);
-  return (
-    <>
-      <Ring rating={rating} />
-      <span className="shrink-0 font-medium text-ink">{LEVEL[rating.level]}</span>
-      <span className="min-w-0 truncate text-ink-2">{said}</span>
-      <NavArrowRight width={12} height={12} className="ml-auto shrink-0 text-ink-3" />
-    </>
   );
 }
 
@@ -223,28 +194,23 @@ function LevelRow({ rating }: { rating: Rating }) {
  * the arrow keys move between them. `wide` says the level and the risks in words, on a row of
  * its own; a risk tints it.
  */
-export function RatingButton({ wide = false }: { wide?: boolean }) {
+export function RatingButton() {
   const navigation = useService(INavigationService);
   const rating = useRating();
   const look = useLookForRisks();
-  if (!rating) return null;
-  const tone = rating.risks.length
-    ? "bg-orange-tint/60 inset-ring inset-ring-orange/25 hover:bg-orange-tint"
-    : "hover:bg-hover";
-  const trigger = wide ? (
-    <Menu.Trigger
-      aria-label={levelLabel(rating)}
-      className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-control px-2 text-left text-caption transition active:scale-99 data-popup-open:bg-selected ${tone}`}
-    >
-      <LevelRow rating={rating} />
-    </Menu.Trigger>
-  ) : (
-    <Tooltip label={levelLabel(rating)}>
-      <Menu.Trigger
-        aria-label={levelLabel(rating)}
-        className="flex h-5 shrink-0 items-center rounded-chip px-1 transition-colors hover:bg-hover active:scale-97 data-popup-open:bg-selected"
-      >
-        <Level rating={rating} wordFrom="hidden @[360px]/stats:inline" />
+  const isEmpty = useStore((s) => s.files.length === 0);
+  if (!rating || isEmpty) return null;
+  const said = rating.risks.length ? rating.risks.map(riskChip).join(", ") : readLine(rating);
+  const trigger = (
+    <Tooltip label={levelLabel(rating)} side="top">
+      <Menu.Trigger aria-label={levelLabel(rating)} className={statusItem()}>
+        <Ring rating={rating} size={12} />
+        <span className="shrink-0">{LEVEL[rating.level]}</span>
+        <span
+          className={`max-w-56 truncate @max-2xl/status:hidden ${rating.risks.length ? "text-orange-ink" : "text-ink-3"}`}
+        >
+          {said}
+        </span>
       </Menu.Trigger>
     </Tooltip>
   );
@@ -252,7 +218,7 @@ export function RatingButton({ wide = false }: { wide?: boolean }) {
     <Menu.Root>
       {trigger}
       <Menu.Portal>
-        <Menu.Positioner className="z-50 outline-none" sideOffset={4} align={wide ? "start" : "end"}>
+        <Menu.Positioner className="z-50 outline-none" side="top" sideOffset={6} align="start">
           <Menu.Popup className={`${POPUP} w-[340px] p-1`}>
             <div className="px-2.5 pt-2 pb-2.5">
               <Head rating={rating} />
@@ -294,93 +260,24 @@ export function RatingButton({ wide = false }: { wide?: boolean }) {
   );
 }
 
-/**
- * The risks, one at a time: what it is in a few words, the sentence,
- * why it matters, and the place to look.
- */
-function Insights({ risks, onOpen }: { risks: RatingRisk[]; onOpen: (r: RatingRisk) => void }) {
-  const [at, setAt] = useState(0);
-  const i = Math.min(at, risks.length - 1);
-  const r = risks[i];
-  if (!r) return null;
-  return (
-    <div className="mt-3">
-      <div className="flex h-6 items-center gap-1.5 text-caption">
-        <span className="font-medium text-ink-2">Risks</span>
-        <span className="text-ink-3 tabular-nums">{risks.length}</span>
-        <span className="flex-1" />
-        {risks.length > 1 ? (
-          <>
-            <span className="text-ink-3 tabular-nums">
-              {i + 1} of {risks.length}
-            </span>
-            <IconButton size="sm" label="Previous risk" disabled={i === 0} onClick={() => setAt(i - 1)}>
-              <NavArrowLeft />
-            </IconButton>
-            <IconButton size="sm" label="Next risk" disabled={i === risks.length - 1} onClick={() => setAt(i + 1)}>
-              <NavArrowRight />
-            </IconButton>
-          </>
-        ) : null}
-      </div>
-      <div className="mt-1 rounded-control bg-inset px-3 py-2.5 inset-ring inset-ring-line">
-        <div className="flex h-6 items-center gap-2">
-          <span className="flex h-5 items-center rounded-chip bg-orange-tint px-1.5 text-micro font-medium text-orange-ink tabular-nums">
-            {riskChip(r)}
-          </span>
-          <span className="flex-1" />
-          <Button tone="ghost" size="sm" onClick={() => onOpen(r)}>
-            Open
-          </Button>
-        </div>
-        <p className="mt-1.5 text-body text-pretty text-ink">{riskLine(r)}</p>
-        <p className="mt-1 text-caption text-pretty text-ink-3">{riskWhy(r)}</p>
-      </div>
-    </div>
-  );
-}
-
-/** The breakdown in the pull request panel: the level, the share of the change with its legend, and each risk. */
-export function RatingCard() {
-  const navigation = useService(INavigationService);
-  const rating = useRating();
+/** Asks AI for the risks that counting can't find. Off while it works, yet in reach of the pointer: its tooltip says when. */
+export function LookForRisks() {
   const look = useLookForRisks();
   const [asking, ask] = usePending(look.look);
-  if (!rating) return null;
   return (
-    <section aria-labelledby="review-effort" className="rounded-card px-3.5 pt-3.5 pb-3 ring ring-line">
-      <Head rating={rating} id="review-effort" />
-      <div className="mt-3.5">
-        <ShareBar rating={rating} legend />
-      </div>
-      <ul className="mt-3">
-        <SizeLines rating={rating} />
-        {rating.risks.length ? null : <NoRisks />}
-      </ul>
-      {rating.risks.length ? (
-        <Insights
-          risks={rating.risks}
-          onOpen={(r) => {
-            setState({ prOpen: false });
-            navigation.openLocation(placeOf(r));
-          }}
-        />
-      ) : null}
-      <Tooltip label={look.why}>
-        {/* Off while AI works, yet in reach of the pointer: its tooltip says when it can be asked. */}
-        <button
-          type="button"
-          aria-disabled={look.running || undefined}
-          aria-busy={asking || undefined}
-          onClick={look.running ? undefined : ask}
-          className={`mt-2 flex h-6 items-center gap-1.5 rounded-control px-1.5 text-caption text-ink-2 transition-colors ${
-            look.running ? EXPLAINED_OFF : "hover:bg-hover hover:text-ink"
-          }`}
-        >
-          {look.running || asking ? <Spinner /> : <Sparks width={14} height={14} />}
-          {look.label}
-        </button>
-      </Tooltip>
-    </section>
+    <Tooltip label={look.why}>
+      <button
+        type="button"
+        aria-disabled={look.running || undefined}
+        aria-busy={asking || undefined}
+        onClick={look.running ? undefined : ask}
+        className={`-mr-1.5 flex h-6 items-center gap-1.5 rounded-control px-1.5 text-caption text-ink-3 ${
+          look.running ? EXPLAINED_OFF : "hover:bg-hover hover:text-ink"
+        }`}
+      >
+        {look.running || asking ? <Spinner /> : <Sparks width={14} height={14} />}
+        {look.label}
+      </button>
+    </Tooltip>
   );
 }

@@ -4,7 +4,7 @@ See where a name is defined and everywhere it's used, in the diff and in any fil
 
 ## From the keyboard
 
-Put the cursor on a line and press `key:definition`. If the line holds several names, pick one. When there is one place to go, nit goes there; otherwise the places show in a card under the line. `key:references` finds everywhere the name is used, and `key:back` brings you back.
+Put the cursor on a line and press `key:definition`. If the line holds several names, pick one. When there is one place to go, nit goes there; otherwise the places show in a card under the line. `key:references` finds everywhere the name is used: the uses are listed by file, with the code around the one you're on beside them. `kbd:ArrowDown` reads the next without leaving your line, `kbd:Enter` opens it, and `key:back` brings you back.
 
 ⌘-click a name (Ctrl-click on Linux) to look it up at once.
 

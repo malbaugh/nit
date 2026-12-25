@@ -1,46 +1,23 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { CoReviewLine } from "../ai/CoReviewLine";
 import { HelpLink } from "../docs/HelpLink";
 import { IClipboardService } from "../platform/clipboardService";
 import { IGitHubService } from "../platform/gitHubService";
 import { appScheme, changeLink, hostName, nitLink } from "../platform/hostLinks";
-import { getState, setState, useStore } from "../platform/state";
-import type { Check, CheckAnnotation, GitHubState, HostWeb } from "../platform/types";
+import { type State, setState, useStore } from "../platform/state";
+import type { Check, GitHubState, HostWeb } from "../platform/types";
 import { useService } from "../platform/useService";
-import { RatingCard } from "../review/RatingView";
+import { ReadingList, ReadingListPlace } from "../review/files/ReadingList";
 import { OneAsk } from "../ui/Asks";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
-import {
-  ArrowRight,
-  CheckCircle,
-  GitPullRequest,
-  InfoCircle,
-  Link,
-  MinusCircle,
-  OpenNewWindow,
-  WarningTriangle,
-  Xmark,
-  XmarkCircle,
-} from "../ui/icons";
-import { Kbd } from "../ui/Kbd";
-import { SidePanel, SidePanelBody } from "../ui/SidePanel";
-import { Spinner } from "../ui/Spinner";
+import { GitPullRequest, InfoCircle, Link, OpenNewWindow, WarningTriangle, XmarkCircle } from "../ui/icons";
 import { Tooltip } from "../ui/Tooltip";
 import { ago } from "./Comments";
 import { Markdown } from "./Markdown";
+import { MergeTrack } from "./MergeTrack";
 import { MessageLine, MessageSlot } from "./Message";
-import { Decision, MyReviewLine, ReviewSubmit, ShowPending } from "./ReviewSubmit";
 import { openSheet } from "./sheets";
-
-type Ready = Extract<GitHubState, { status: "ready" }>;
-
-const CHECK_ICON: Record<Check["state"], React.ReactNode> = {
-  success: <CheckCircle width={14} height={14} className="text-green" />,
-  failure: <XmarkCircle width={14} height={14} className="text-red" />,
-  pending: <Spinner className="border-t-orange" />,
-  neutral: <MinusCircle width={14} height={14} className="text-ink-3" />,
-};
 
 /** The one dot the header shows: red if anything failed, amber while anything runs, else green. */
 function overall(checks: Check[]): Check["state"] | null {
@@ -66,10 +43,10 @@ const CHECKS: Record<Check["state"], string> = {
 };
 
 const PR_STATE = {
-  OPEN: { label: "Open", tone: "bg-green-tint text-green-ink" },
-  DRAFT: { label: "Draft", tone: "bg-selected text-ink-2" },
-  MERGED: { label: "Merged", tone: "bg-accent-tint text-accent-ink" },
-  CLOSED: { label: "Closed", tone: "bg-red-tint text-red-ink" },
+  OPEN: { label: "Open", tone: "text-green-ink" },
+  DRAFT: { label: "Draft", tone: "text-ink-2" },
+  MERGED: { label: "Merged", tone: "text-accent-ink" },
+  CLOSED: { label: "Closed", tone: "text-red-ink" },
 } as const;
 
 /**
@@ -100,17 +77,15 @@ export function PullRequestButton() {
       <button
         type="button"
         onClick={() => openSheet("pr")}
-        aria-expanded={open}
+        aria-pressed={open}
         data-pr
-        aria-label={`Pull request #${gh.pr.number}, ${pr.label.toLowerCase()}${live && failed ? `, ${failed} checks failed` : ""}`}
-        className={`flex h-6 shrink-0 items-center gap-1.5 rounded-control px-1.5 text-caption tabular-nums transition-colors aria-expanded:bg-selected ${
-          live ? "text-ink-2 hover:bg-hover hover:text-ink" : `font-medium ${pr.tone} hover:wash-hover`
+        aria-label={`Pull request #${gh.pr.number}, ${pr.label.toLowerCase()}${live && failed ? `, ${failed} ${failed === 1 ? "check" : "checks"} failed` : ""}`}
+        className={`flex h-6 shrink-0 items-center gap-1.5 rounded-control px-1.5 text-caption tabular-nums  ${
+          live ? "text-ink-2 hover:bg-hover hover:text-ink" : `font-medium ${pr.tone} hover:bg-hover`
         }`}
       >
         {state ? <span className={`size-1.5 rounded-full ${DOT[state]}`} /> : <GitPullRequest width={14} height={14} />}
-        {/* Its number is in the tooltip and the drawer: the branch beside it keeps the room, and in a
-            narrow file list the word goes too (the tooltip still says it). */}
-        <span className="@max-[14rem]/head:hidden">{live ? `#${gh.pr.number}` : pr.label}</span>
+        <span>{live ? `#${gh.pr.number}` : pr.label}</span>
       </button>
     </Tooltip>
   );
@@ -138,10 +113,10 @@ function PanelButton({ number, label }: { number: number; label: string }) {
       <button
         type="button"
         onClick={() => openSheet("pr")}
-        aria-expanded={open}
+        aria-pressed={open}
         data-pr
         aria-label={label}
-        className="flex h-6 shrink-0 items-center gap-1.5 rounded-control px-1.5 text-caption text-ink-2 tabular-nums transition-colors hover:bg-hover hover:text-ink aria-expanded:bg-selected"
+        className="flex h-6 shrink-0 items-center gap-1.5 rounded-control px-1.5 text-caption text-ink-2 tabular-nums hover:bg-hover hover:text-ink"
       >
         <span className="size-1.5 rounded-full bg-orange" />
         <span>#{number}</span>
@@ -150,140 +125,137 @@ function PanelButton({ number, label }: { number: number; label: string }) {
   );
 }
 
-/** The pull request, read like a document: who opened it, what it's for, and whether CI agrees. */
-export function PullRequestSheet() {
-  const open = useStore((s) => s.prOpen);
+/**
+ * What this change is, before you read it: who made it and why, then what to read in the order to
+ * read it. Beside a pull request's, what is between it and the merge. The loading frame draws it
+ * too, from the pull request as you last saw it: only the list is then still to come.
+ */
+export function Overview() {
   const gh = useStore((s) => (s.github?.status === "ready" ? s.github : null));
   const branch = useStore((s) => s.data?.branch);
-  const base = useStore((s) => s.data?.base);
+  const _base = useStore((s) => s.data?.base);
   const web = useStore((s) => s.data?.web ?? null);
-  const unread = !gh && web?.pr ? web : null;
-  const close = () => setState({ prOpen: false });
-  // Asked for while the panel couldn't show your review: it doesn't stand for a later opening.
-  useEffect(() => {
-    if (!open && getState().prAtReview) setState({ prAtReview: false });
-  }, [open]);
-  const state = gh
-    ? PR_STATE[gh.draft && gh.pr.state === "OPEN" ? "DRAFT" : (gh.pr.state as keyof typeof PR_STATE)]
-    : null;
+  const isUnanswered = useStore(unanswered);
+  const hasFiles = useStore((s) => s.files.length > 0);
+  const isLoading = useStore((s) => s.data === null);
+  const hasList = hasFiles || isLoading;
+  const rail = useStore((s) => s.widths.outline);
   return (
-    <SidePanel open={open && (!!gh || !!unread)} onOpenChange={(o) => setState({ prOpen: o })} width="w-[880px]">
-      {unread ? <Unread web={unread} close={close} /> : null}
-      {gh ? (
-        <>
-          <header className="shrink-0 px-8 pt-4 pb-5 shadow-hairline-b">
-            <div className="flex h-7 items-center gap-2">
-              <span className="text-caption text-ink-3 tabular-nums">Pull request #{gh.pr.number}</span>
-              <span className="ml-auto flex items-center gap-1">
-                <a
-                  href={gh.pr.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex h-7 items-center gap-1.5 rounded-control px-2 text-body text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                >
-                  Open on GitHub <OpenNewWindow width={12} height={12} />
-                </a>
-                <CopyNitLink url={gh.pr.url} />
-                <HelpLink page="pull-request" label="Docs: the pull request" />
-                <Kbd k="Esc" quiet />
-                <IconButton label="Close" keys="Esc" onClick={close}>
-                  <Xmark />
-                </IconButton>
-              </span>
+    <section aria-label="Overview" className="@container/page isolate min-w-0 flex-1 bg-page">
+      <div className="flex h-full @max-4xl/page:flex-col @max-4xl/page:overflow-y-auto @max-4xl/page:overscroll-y-none">
+        {/* With room for both, the description and the list are side by side, each scrolling by itself:
+            a pane with nothing to read in it would be half a window left empty. Each is isolated: a pinned header stacked over the pane beside it
+            would cut the line between them. */}
+        <div
+          className={`isolate min-w-0 flex-1 @max-4xl/page:flex-none ${gh?.body.trim() && hasList ? "@container/main" : ""}`}
+        >
+          <div className="h-full scrolls @5xl/main:flex @5xl/main:overflow-hidden @5xl/main:[scrollbar-gutter:auto] @max-4xl/page:h-auto @max-4xl/page:overflow-visible">
+            <div className="@5xl/main:isolate @5xl/main:w-2/5 @5xl/main:shrink-0 @5xl/main:scrolls">
+              {gh ? <Byline gh={gh} /> : null}
+              <div className="px-3 pt-4 pb-6">
+                <h1 className="text-display font-semibold text-balance text-ink">{gh?.pr.title ?? branch}</h1>
+                <div className="mt-4">
+                  {gh ? (
+                    gh.body.trim() ? (
+                      <section aria-label="Description" className="doc max-w-3xl">
+                        <Markdown source={gh.body} />
+                      </section>
+                    ) : (
+                      <p className="text-body text-ink-3">No description.</p>
+                    )
+                  ) : web?.pr ? (
+                    <Unread web={web} />
+                  ) : isUnanswered ? (
+                    <Unanswered>nit couldn't check whether this branch has a pull request.</Unanswered>
+                  ) : (
+                    <p className="text-body text-ink-3">
+                      When this branch has a pull request, its description and checks show here.
+                    </p>
+                  )}
+                </div>
+              </div>
+              {isLoading ? null : <CoReviewLine />}
             </div>
-            <SidePanel.Title className="mt-2 text-display font-semibold text-balance text-ink">
-              {gh.pr.title}
-            </SidePanel.Title>
-            <SidePanel.Description className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-ink-3">
-              {state ? (
-                <span className={`flex h-5 items-center gap-1 rounded-chip px-1.5 font-medium ${state.tone}`}>
-                  <GitPullRequest width={12} height={12} />
-                  {state.label}
-                </span>
-              ) : null}
-              {gh.author ? (
-                <span className="flex items-center gap-1.5">
-                  {gh.author.avatar ? <img src={gh.author.avatar} alt="" className="size-4 rounded-full" /> : null}
-                  <span className="font-medium text-ink-2">{gh.author.login}</span>
-                  <span>opened {ago(gh.openedAt)}</span>
-                </span>
-              ) : (
-                <span>Opened {ago(gh.openedAt)}</span>
-              )}
-              <Branches head={branch} base={(gh.pr.base ?? base)?.replace(/^origin\//, "")} />
-            </SidePanel.Description>
-          </header>
-          <SidePanelBody className="space-y-5 px-8 pt-5 pb-10">
-            {/* Read first, then judge: the description leads; the checks, the effort and your
-                review follow, as on GitHub. */}
-            {gh.body.trim() ? (
-              <section aria-label="Description" className="doc [--doc-gutter:2rem]">
-                <Markdown source={gh.body} />
-              </section>
-            ) : (
-              <p className="text-body text-ink-3">No description.</p>
-            )}
-            <div className="mt-8! space-y-4 pt-7 shadow-hairline-t">
-              {gh.checks.length ? <Checks checks={gh.checks} annotations={gh.annotations} /> : null}
-              <RatingCard />
-              <CoReviewLine />
-              <YourReview gh={gh} />
+            {hasFiles ? <ReadingList /> : isLoading ? <ReadingListPlace /> : null}
+          </div>
+        </div>
+        {gh ? (
+          // A third of the page while the description has the rest to itself, which is more than it reads
+          // well at. With the list beside it (@5xl/main), the list needs that room: the pane is then as
+          // wide as the one beside the code, and where it is.
+          <aside
+            aria-label="Before it merges"
+            className={`relative flex w-[max(var(--rail),min(36cqw,480px))] max-w-[36vw] shrink-0 flex-col bg-canvas shadow-hairline-l ${hasList ? "@min-[84rem]/page:w-(--rail)" : ""} @max-4xl/page:w-full @max-4xl/page:max-w-none @max-4xl/page:shadow-hairline-t`}
+            style={{ "--rail": `${rail}px` } as React.CSSProperties}
+          >
+            <h2 className="flex h-9 shrink-0 items-center px-3 text-body font-medium text-ink shadow-hairline-b">
+              Before it merges
+            </h2>
+            <div className="min-h-0 flex-1 scrolls @max-4xl/page:overflow-visible">
+              <MergeTrack gh={gh} />
             </div>
-          </SidePanelBody>
-        </>
-      ) : null}
-    </SidePanel>
-  );
-}
-
-/**
- * The branch and the one it merges into, as one quiet line: `fix/pages → main`. A long branch
- * name gives way first; its tooltip has it whole.
- */
-function Branches({ head, base }: { head?: string; base?: string }) {
-  if (!head || !base) return null;
-  return (
-    <span className="flex min-w-0 items-center gap-1 font-mono text-ink-2" title={`${head} into ${base}`}>
-      <span className="min-w-0 truncate">{head}</span>
-      <ArrowRight width={12} height={12} className="shrink-0 text-ink-3" aria-label="into" />
-      <span className="shrink-0">{base}</span>
-    </span>
-  );
-}
-
-/** Your review, from the panel: where it stands, and the box that submits it. */
-function YourReview({ gh }: { gh: Ready }) {
-  const settled = gh.pr.state === "MERGED" || gh.pr.state === "CLOSED";
-  const box = useRef<HTMLElement>(null);
-  const atReview = useStore((s) => s.prAtReview);
-  // Before the panel's own first focus, which then leaves a focus already inside it.
-  useLayoutEffect(() => {
-    if (!atReview || !box.current) return;
-    setState({ prAtReview: false });
-    box.current.querySelector<HTMLElement>("[data-pressed]")?.focus({ preventScroll: true });
-    box.current.scrollIntoView({ block: "nearest" });
-  }, [atReview]);
-  return (
-    <section ref={box} aria-label="Your review" className="rounded-card bg-inset px-3.5 pt-2.5 pb-3 ring ring-line">
-      <div className="mb-1 flex h-6 items-center justify-between gap-2">
-        <h3 className="text-caption font-medium text-ink-3">Your review</h3>
-        <Decision gh={gh} />
-      </div>
-      <MyReviewLine gh={gh} />
-      {settled ? (
-        <p className="mt-1 text-caption text-ink-3">
-          {gh.pr.state === "MERGED" ? "Merged" : "Closed"}: a review still posts.
-        </p>
-      ) : null}
-      <div className="mt-3">
-        <ReviewSubmit gh={gh} pending={<ShowPending />} />
+          </aside>
+        ) : null}
       </div>
     </section>
   );
 }
 
-/** A pull request nit found by git alone: what it can't do yet, and the way to it. */
-function Unread({ web, close }: { web: HostWeb; close: () => void }) {
+/** How the pull request stands, who opened it and when, and the ways to it. */
+function Byline({ gh }: { gh: Extract<GitHubState, { status: "ready" }> }) {
+  const state = PR_STATE[gh.draft && gh.pr.state === "OPEN" ? "DRAFT" : (gh.pr.state as keyof typeof PR_STATE)];
+  return (
+    <header className="sticky top-0 z-20 flex h-9 items-center gap-2.5 bg-page pr-1.5 pl-3 text-caption whitespace-nowrap text-ink-3 shadow-hairline-b">
+      {state ? (
+        <span className={`flex shrink-0 items-center gap-1 font-medium ${state.tone}`}>
+          <GitPullRequest width={14} height={14} />
+          {state.label}
+        </span>
+      ) : null}
+      <span className="flex min-w-0 items-center gap-1.5">
+        {gh.author?.avatar ? <img src={gh.author.avatar} alt="" className="size-4 rounded-full" /> : null}
+        {gh.author ? <span className="truncate font-medium text-ink-2">{gh.author.login}</span> : null}
+        {ago(gh.openedAt)}
+      </span>
+      <span className="flex-1" />
+      <span className="flex shrink-0 items-center">
+        <CopyNitLink url={gh.pr.url} />
+        <Tooltip label="Open on GitHub">
+          <a
+            href={gh.pr.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Open on GitHub"
+            className="flex size-6 items-center justify-center rounded-control text-ink-3 hover:bg-hover hover:text-ink active:scale-97"
+          >
+            <OpenNewWindow width={14} height={14} />
+          </a>
+        </Tooltip>
+        <HelpLink page="pull-request" label="Docs: the pull request" />
+      </span>
+    </header>
+  );
+}
+
+const unanswered = (s: State) => s.github?.status === "unavailable" && !!s.github.unanswered;
+
+/** GitHub didn't answer: what nit couldn't read (`children`), and asking again. */
+function Unanswered({ children }: { children: ReactNode }) {
+  const reason = useStore((s) => (s.github?.status === "unavailable" ? s.github.reason : ""));
+  return (
+    <div className="max-w-prose">
+      <h2 className="text-body font-medium text-ink">
+        <Tooltip label={reason}>
+          <span>GitHub didn't answer</span>
+        </Tooltip>
+      </h2>
+      <p className="mt-1 mb-3 text-body text-pretty text-ink-2">{children}</p>
+      <TryAgain />
+    </div>
+  );
+}
+
+function TryAgain() {
   const gitHub = useService(IGitHubService);
   // When Try again last asked, and whether nit could: the same answer again reads as a fresh one.
   const [checked, setChecked] = useState<{ at: number; asked: boolean } | null>(null);
@@ -291,73 +263,69 @@ function Unread({ web, close }: { web: HostWeb; close: () => void }) {
     const asked = await gitHub.checkPullRequest();
     setChecked({ at: Date.now(), asked });
   };
+  return (
+    <div className="flex items-center gap-3">
+      <Button size="sm" onClick={tryAgain}>
+        Try again
+      </Button>
+      {checked ? (
+        <output className={`text-caption tabular-nums ${checked.asked ? "text-ink-3" : "text-red"}`}>
+          {checked.asked ? "Still no answer" : "Couldn't check. Try again in a moment."} · {clock(checked.at)}
+        </output>
+      ) : null}
+    </div>
+  );
+}
+
+/** A pull request nit found by git alone: what it can't do yet, and the way to it. */
+function Unread({ web }: { web: HostWeb }) {
+  const isUnanswered = useStore(unanswered);
   const reason = useStore((s) => (s.github?.status === "unavailable" ? s.github.reason : null));
   // A sign-in only where one is missing; where GitHub just didn't answer, asking again is the way on.
   const signedOut = useStore((s) => s.github?.status === "unavailable" && !!s.github.signedOut);
   const link = changeLink(web);
   return (
-    <>
-      <header className="shrink-0 px-6 pt-4 pb-4 shadow-hairline-b">
-        <div className="flex h-7 items-center gap-2">
-          <span className="text-body text-ink-3 tabular-nums">#{web.pr}</span>
-          <span className="ml-auto flex items-center gap-1">
-            {link ? (
-              <a
-                href={link}
-                target="_blank"
-                rel="noreferrer"
-                className="flex h-7 items-center gap-1.5 rounded-control px-2 text-body text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-              >
-                Open on {hostName(web)} <OpenNewWindow width={12} height={12} />
-              </a>
-            ) : null}
-            <HelpLink page="pull-request" label="Docs: the pull request" />
-            <Kbd k="Esc" quiet />
-            <IconButton label="Close" keys="Esc" onClick={close}>
-              <Xmark />
-            </IconButton>
-          </span>
-        </div>
-        <SidePanel.Title className="mt-2 text-display font-semibold text-ink">Pull request #{web.pr}</SidePanel.Title>
-      </header>
-      <div className="space-y-3 px-6 py-5">
-        {signedOut ? (
-          <OneAsk
-            title="Sign in to GitHub to see this pull request"
-            action={
-              <Button
-                tone="primary"
-                size="sm"
-                onClick={() => setState({ prOpen: false, settingsOpen: true, settingsSection: "github" })}
-              >
-                Sign in to GitHub
-              </Button>
-            }
-            onLater={close}
-          >
-            {reason}
-          </OneAsk>
-        ) : (
+    <div className="max-w-prose space-y-3">
+      {signedOut ? (
+        <OneAsk
+          title="Sign in to GitHub to see this pull request"
+          action={
+            <Button
+              tone="primary"
+              size="sm"
+              onClick={() => setState({ settingsOpen: true, settingsSection: "github" })}
+            >
+              Sign in to GitHub
+            </Button>
+          }
+        >
+          {reason}
+        </OneAsk>
+      ) : isUnanswered ? (
+        <Unanswered>{`nit couldn't read #${web.pr}'s description, comments and checks.`}</Unanswered>
+      ) : (
+        <>
           <p className="text-body text-ink-2">{reason ?? "nit is reaching the pull request…"}</p>
-        )}
-        {signedOut ? null : web.kind === "github" && reason ? (
-          <Button tone="primary" onClick={tryAgain}>
-            Try again
-          </Button>
-        ) : null}
-        {checked ? (
-          <output className={`block text-caption ${checked.asked ? "text-ink-3" : "text-red"}`}>
-            {checked.asked ? "Still unavailable" : "Couldn't check. Try again in a moment."} · {clock(checked.at)}
-          </output>
-        ) : null}
-        <p className="text-caption text-ink-3">
-          {web.kind === "github"
-            ? "Until then there's no review to submit here: your comments stay pending. "
-            : `nit doesn't post to ${hostName(web)}. `}
-          <Kbd k="Mod+Shift+Enter" quiet /> copies them as Markdown.
-        </p>
-      </div>
-    </>
+          {web.kind === "github" && reason ? <TryAgain /> : null}
+        </>
+      )}
+      <p className="text-caption text-ink-3">
+        {web.kind === "github"
+          ? "Until then there's no review to submit here: your comments stay pending. "
+          : `nit doesn't post to ${hostName(web)}. `}
+        Copy them as Markdown under Comments.
+      </p>
+      {link ? (
+        <a
+          href={link}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1.5 text-body text-accent-ink hover:underline"
+        >
+          Open on {hostName(web)} <OpenNewWindow width={12} height={12} />
+        </a>
+      ) : null}
+    </div>
   );
 }
 
@@ -365,56 +333,7 @@ function Unread({ web, close }: { web: HostWeb; close: () => void }) {
 const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
-function Checks({ checks, annotations }: { checks: Check[]; annotations: CheckAnnotation[] }) {
-  const done = checks.filter((c) => c.state === "success").length;
-  const flagged = (name: string) => annotations.filter((a) => a.check === name && a.level !== "notice").length;
-  // What needs you (failed, still running) is listed; passed and skipped fold into one row.
-  const [all, setAll] = useState(false);
-  const quiet = checks.filter((c) => c.state === "success" || c.state === "neutral").length;
-  const shown = all ? checks : checks.filter((c) => c.state === "failure" || c.state === "pending");
-  return (
-    <section className="overflow-hidden rounded-card bg-inset py-1.5 ring ring-line">
-      <div className="px-3.5 pt-1 pb-1 text-caption font-medium text-ink-3 tabular-nums">
-        Checks · {done} of {checks.length} passed
-      </div>
-      <ul>
-        {shown.map((c, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: matrix jobs can share a name
-          <li key={i}>
-            <a
-              href={c.url ?? undefined}
-              target="_blank"
-              rel="noreferrer"
-              className="flex h-7 items-center gap-2 px-3.5 text-body hover:bg-hover"
-            >
-              <span className="flex size-4 shrink-0 items-center justify-center">{CHECK_ICON[c.state]}</span>
-              <span className="shrink-0 truncate text-ink-2">{c.name}</span>
-              {c.summary ? <span className="min-w-0 truncate text-ink-3">{c.summary}</span> : null}
-              {flagged(c.name) ? (
-                <span className="ml-auto shrink-0 text-caption text-orange tabular-nums">
-                  {flagged(c.name)} {flagged(c.name) === 1 ? "line" : "lines"}
-                </span>
-              ) : null}
-            </a>
-          </li>
-        ))}
-      </ul>
-      {quiet && !all ? (
-        <button
-          type="button"
-          onClick={() => setAll(true)}
-          className="flex h-7 w-full items-center gap-2 px-3.5 text-body text-ink-3 tabular-nums hover:bg-hover hover:text-ink-2"
-        >
-          <span className="flex size-4 shrink-0 items-center justify-center">{CHECK_ICON.success}</span>
-          {done} passed{quiet > done ? `, ${quiet - done} skipped` : ""}
-          <span className="ml-auto text-caption">Show</span>
-        </button>
-      ) : null}
-    </section>
-  );
-}
-
-const LEVEL = {
+const FLAG = {
   failure: { icon: <XmarkCircle width={14} height={14} />, ink: "text-red", tint: "bg-red-tint" },
   warning: { icon: <WarningTriangle width={14} height={14} />, ink: "text-orange", tint: "bg-orange-tint" },
   notice: { icon: <InfoCircle width={14} height={14} />, ink: "text-ink-3", tint: "bg-inset" },
@@ -424,7 +343,7 @@ const LEVEL = {
 export function CheckAnnotationRow({ id }: { id: string }) {
   const a = useStore((s) => (s.github?.status === "ready" ? s.github.annotations.find((x) => x.id === id) : null));
   if (!a) return null;
-  const l = LEVEL[a.level];
+  const l = FLAG[a.level];
   return (
     <MessageSlot>
       <CheckLine check={a.check} title={a.title} message={a.message} mark={<span className={l.ink}>{l.icon}</span>} />
@@ -466,7 +385,7 @@ function CopyNitLink({ url }: { url: string }) {
   const link = scheme ? nitLink(url, scheme) : null;
   if (!link) return null;
   return (
-    <IconButton label="Copy nit link" onClick={() => clipboard.copy(link, "nit link")}>
+    <IconButton size="sm" label="Copy nit link" onClick={() => clipboard.copy(link, "nit link")}>
       <Link />
     </IconButton>
   );

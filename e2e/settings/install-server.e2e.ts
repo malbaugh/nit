@@ -7,6 +7,7 @@ test("a language server that isn't installed installs from its menu, or says why
   nit,
   app,
   screen,
+  browser,
 }) => {
   const program = (name: string, script: string) => {
     writeFileSync(join(nit.binDir, name), `#!/bin/sh\n${script}\n`);
@@ -24,8 +25,9 @@ test("a language server that isn't installed installs from its menu, or says why
 
     await menu.click();
     await screen.getByRole("menuitem", { name: "Install" }).click();
-    const why = screen.getByRole("alert").filter({ hasText: "It didn't install: Error: No internet" });
+    const why = browser.locator(".toast").filter({ hasText: "Couldn't set up the Zig server" });
     await expect(why).toBeVisible();
+    await expect(screen.getByText(/^Install failed/)).toBeVisible();
 
     // Homebrew's part: the arguments it was given, and the program it leaves on PATH.
     const zls = join(nit.binDir, "zls");

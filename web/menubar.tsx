@@ -7,6 +7,8 @@ import { IconContext } from "./ui/icons";
 // as nit's server runs. So it is a page of its own, with the panel and nothing else: none of the
 // review's code, its services or its stores. The theme is the one the server puts in the page
 // before first paint.
+// Its rows are walked with the keyboard from the moment it opens.
+document.documentElement.setAttribute("data-keys", "");
 createRoot(document.getElementById("root") as HTMLElement).render(
   <QueryClientProvider client={new QueryClient()}>
     <IconContext.Provider value={{ size: 14 }}>

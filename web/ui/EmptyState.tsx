@@ -1,28 +1,32 @@
 import type { ReactNode } from "react";
 import { Button } from "./Button";
 
-/** Nothing to show in a whole pane. */
+/** Nothing to show in a whole pane: what is so, why, and the way on, read from one left edge. */
 export function EmptyState({
   icon,
   title,
   body,
   actions,
+  children,
 }: {
   icon: ReactNode;
   title: string;
   body: string;
   /** The way on from here: a screen that says only what is wrong leaves the reader stuck. */
   actions?: ReactNode;
+  /** What nit does about it by itself. */
+  children?: ReactNode;
 }) {
   return (
-    <div className="grid h-full place-items-center bg-page px-4">
-      <div className="flex max-w-sm flex-col items-center text-center">
-        <span className="mb-3 flex size-9 items-center justify-center rounded-card bg-field text-ink-3 inset-ring inset-ring-line">
-          {icon}
-        </span>
-        <p className="text-reading font-medium text-ink">{title}</p>
-        <p className="mt-1 text-ink-3">{body}</p>
-        {actions ? <div className="mt-4 flex flex-wrap items-center justify-center gap-2">{actions}</div> : null}
+    <div className="flex h-full justify-center overflow-y-auto overscroll-y-none bg-page px-6">
+      <div className="my-auto grid w-full max-w-sm grid-cols-[auto_minmax(0,1fr)] gap-x-3 pb-[12vh]">
+        <span className="flex h-5.5 items-center text-ink-3">{icon}</span>
+        <div className="min-w-0">
+          <p className="text-title font-semibold text-ink">{title}</p>
+          <p className="mt-0.5 text-body text-pretty wrap-break-word text-ink-3">{body}</p>
+          {actions ? <div className="mt-4 flex flex-wrap items-center gap-2">{actions}</div> : null}
+          {children ? <div className="mt-4">{children}</div> : null}
+        </div>
       </div>
     </div>
   );
@@ -43,9 +47,9 @@ export function AllReviews({ tone = "secondary" }: { tone?: "primary" | "seconda
 }
 
 /** Loads this tab again: nit may be back, or the change made. */
-export function Reload() {
+export function Reload({ tone = "primary" }: { tone?: "primary" | "secondary" }) {
   return (
-    <Button tone="primary" onClick={() => window.location.reload()}>
+    <Button tone={tone} onClick={() => window.location.reload()}>
       Reload
     </Button>
   );

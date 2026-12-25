@@ -3,7 +3,7 @@ import { Disposable, type IDisposable } from "../base/lifecycle";
 import type { api } from "./api";
 import { type DraftBackups, DraftSaver } from "./draftSaver";
 import { createServiceId } from "./instantiation";
-import { NO_PANEL } from "./navigationService";
+import { uncovering } from "./navigationService";
 import type { INotificationService } from "./notificationService";
 import { currentFileOf, type DraftsInFlight, type IReviewService } from "./reviewService";
 import type { State } from "./state";
@@ -31,6 +31,8 @@ export type DraftsSlice = Pick<
   | "reviewOpen"
   | "prOpen"
   | "agentOpen"
+  | "commitsOpen"
+  | "narrow"
   | "data"
   | "github"
 >;
@@ -457,7 +459,7 @@ export class DraftsService extends Disposable implements IDraftsService {
   private _show(draft: Draft) {
     const index = this._state.get().files.findIndex((f) => f.name === draft.path);
     if (index === -1) return this._notifications.error(`${draft.path} isn't in this review any more.`);
-    this._state.set(NO_PANEL);
+    this._state.set((s) => uncovering(s));
     const focus = () =>
       this._state.set((s) => ({
         focused: draft.id,

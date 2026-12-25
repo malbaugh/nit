@@ -36,7 +36,7 @@ export function FindingsBar() {
   return (
     <section
       aria-label="Co-review findings"
-      className="flex h-9 shrink-0 items-center gap-2 bg-accent-tint/40 px-3 text-caption shadow-hairline-b @2xl/pane:px-4"
+      className="flex h-9 shrink-0 items-center gap-2 bg-canvas px-3 text-caption shadow-hairline-b"
     >
       <Sparks width={14} height={14} className="shrink-0 text-accent-ink" aria-hidden />
       {current?.proposal ? (
@@ -134,10 +134,10 @@ function AcceptSome({ waiting }: { waiting: Draft[] }) {
             <Popover.Title className="px-3 pt-2.5 pb-1.5 text-caption text-ink-3">
               {picked.length} of {plural(waiting.length, "finding")}
             </Popover.Title>
-            <ul className="max-h-72 overflow-y-auto px-1">
+            <ul className="max-h-72 overflow-y-auto overscroll-y-none px-1">
               {waiting.map((d) => (
                 <li key={d.id}>
-                  <label className="flex h-8 cursor-pointer items-center gap-2.5 rounded-control px-2 text-caption transition-colors hover:bg-hover">
+                  <label className="flex h-8 cursor-pointer items-center gap-2.5 rounded-control px-2 text-caption hover:bg-hover">
                     <input
                       type="checkbox"
                       className="peer sr-only"
@@ -154,7 +154,7 @@ function AcceptSome({ waiting }: { waiting: Draft[] }) {
                     {/* The box nit draws: the browser's own doesn't take the theme. */}
                     <span
                       aria-hidden
-                      className="flex size-3.5 shrink-0 items-center justify-center rounded-chip text-on-accent ring ring-line-strong transition-colors peer-checked:bg-accent-solid peer-checked:ring-accent-solid peer-focus-visible:shadow-focus-field [&>svg]:opacity-0 peer-checked:[&>svg]:opacity-100"
+                      className="flex size-3.5 shrink-0 items-center justify-center rounded-chip text-on-accent ring ring-line-strong peer-checked:bg-accent-solid peer-checked:ring-accent-solid peer-focus-visible:shadow-focus-field [&>svg]:opacity-0 peer-checked:[&>svg]:opacity-100"
                     >
                       <Check width={12} height={12} />
                     </span>

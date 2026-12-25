@@ -32,6 +32,19 @@ test("an undoable toast can be undone once, from the toast or after it, and clos
   expect(added[0]).toMatchObject({ title: "Comment deleted", timeout: 4000, data: { kind: "undo" } });
 });
 
+test("Try again closes its error and runs, and the same failure is news again", () => {
+  const { manager, added, closed } = fakeToastManager();
+  const notifications = new NotificationService(manager);
+  const fail = () => notifications.error("#31 didn't open", { why: "No network", again: fail });
+  fail();
+  fail(); // still on screen
+  expect(added).toHaveLength(1);
+  expect(added[0]).toMatchObject({ description: "No network", actionProps: { children: "Try again" } });
+  added[0].actionProps?.onClick?.();
+  expect(closed).toEqual(["toast-1"]);
+  expect(added).toHaveLength(2);
+});
+
 test("an error stays longer and is marked; a notice carries its button", () => {
   const { manager, added } = fakeToastManager();
   const notifications = new NotificationService(manager);

@@ -27,7 +27,7 @@ export function InstallMenu({
       <Tooltip side="top" label="Install">
         <Menu.Trigger
           aria-label={`Install the ${server.name} server`}
-          className={`flex items-center justify-center rounded-control text-ink-3 outline-none transition active:scale-97 focus-visible:bg-selected focus-visible:text-ink hover:bg-hover hover:text-ink data-popup-open:bg-selected data-popup-open:text-ink ${className}`}
+          className={`flex items-center justify-center rounded-control text-ink-3 outline-none active:scale-97 focus-visible:bg-selected focus-visible:text-ink hover:bg-hover hover:text-ink data-popup-open:bg-selected data-popup-open:text-ink ${className}`}
         >
           <Download width={14} height={14} />
         </Menu.Trigger>

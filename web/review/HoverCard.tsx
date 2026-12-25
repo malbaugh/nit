@@ -104,7 +104,7 @@ function ExpandedHoverCard() {
   return (
     <Dialog.Root open={!!card} onOpenChange={(open) => !open && hover.closeExpandedCard()}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.28)] transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <Dialog.Backdrop className="veil fixed inset-0 z-50" />
         <Dialog.Popup
           data-modal
           // Focus goes back to the page itself, where the review's keys are heard.
@@ -122,7 +122,7 @@ function ExpandedHoverCard() {
               <Xmark />
             </IconButton>
           </header>
-          <div className="hover-card-expanded min-h-0 overflow-auto">
+          <div className="hover-card-expanded min-h-0 overflow-auto overscroll-none">
             {shown ? <Markdown source={shown.markdown} /> : null}
           </div>
         </Dialog.Popup>

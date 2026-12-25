@@ -46,7 +46,7 @@ function setUp(drafts?: ConstructorParameters<typeof LiveService>[10]) {
     { applySharedPreferences: () => heard.push("prefs") } as unknown as IPreferencesService,
     { handleHello: (build: string) => heard.push(`hello ${build}`) } as unknown as IUpdateService,
     { applyLiveUpdate: () => heard.push("github") } as unknown as IGitHubService,
-    { invalidateQueries: async () => void heard.push("config") },
+    { invalidateQueries: async (which) => void heard.push(`${which?.queryKey?.[0]}`) },
     { catchUp: () => heard.push("catch up"), handleEvent: (e: AgentEvent) => heard.push(`agent ${e.type}`) },
     environment,
     undefined,
@@ -67,10 +67,10 @@ test("each event goes to the service it belongs to, and the agent's to the agent
   const { live, store, sockets, heard, receive, openSocket } = setUp();
   const connection = live.connect();
   openSocket(sockets[0]);
-  for (const type of ["settings", "config", "github", "run"]) receive(sockets[0], { type });
+  for (const type of ["settings", "config", "conflicts", "github", "run"]) receive(sockets[0], { type });
   receive(sockets[0], { type: "hello", build: "b1" });
   receive(sockets[0], { type: "stale", commits: 2, forcePushed: false, baseMoved: false, files: false, seen: 1 });
-  expect(heard).toEqual(["catch up", "theme", "prefs", "config", "github", "agent run", "hello b1"]);
+  expect(heard).toEqual(["catch up", "theme", "prefs", "config", "conflicts", "github", "agent run", "hello b1"]);
   expect(store.get().stale).toEqual({ commits: 2, forcePushed: false, baseMoved: false, files: false, seen: 1 });
   expect(sockets[0].sent).toEqual(['{"visible":true}']);
   connection.dispose();
@@ -144,5 +144,20 @@ test("a question nobody wants any more is dropped on the server too", async () =
   await expect(answer).rejects.toThrow("newer version");
   expect(JSON.parse(sockets[0].sent[2])).toEqual({ drop: ask });
   receive(sockets[0], { type: "answer", ask, status: 200, body: {} }); // answered as it was dropped
+  connection.dispose();
+});
+
+test("a change found right after you come back to the tab is one the reload may have missed", () => {
+  const { live, sockets, visibility, receive, openSocket } = setUp();
+  let missed = 0;
+  live.onDidMissChange(() => missed++);
+  const connection = live.connect();
+  openSocket(sockets[0]);
+  const change = { type: "stale", commits: 0, forcePushed: false, baseMoved: false, files: true, seen: 1 };
+  receive(sockets[0], change);
+  expect(missed).toBe(0); // you were here all along: yours to refresh
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  receive(sockets[0], { ...change, seen: 2 });
+  expect(missed).toBe(1);
   connection.dispose();
 });

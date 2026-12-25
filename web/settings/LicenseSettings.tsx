@@ -1,118 +1,14 @@
-import { use, useState } from "react";
+import { useState } from "react";
 import { api, type LicenseStatus } from "../platform/api";
 import { ILicenseService } from "../platform/licenseService";
 import { INotificationService } from "../platform/notificationService";
 import { setState, useStore } from "../platform/state";
 import { useService } from "../platform/useService";
 import { Button } from "../ui/Button";
-import { Chip } from "../ui/Chip";
-import { ArrowUpRight, Check, Sparks } from "../ui/icons";
-import { Kbd } from "../ui/Kbd";
+import { ArrowUpRight } from "../ui/icons";
 import { Skeleton } from "../ui/Spinner";
 import { Tooltip } from "../ui/Tooltip";
-import { Card, CheckAgain, Find, Row, Section } from "./SettingsControls";
-
-/** A small drawing of a feature at work, in the page's own colours: a sample, not the review's data. */
-const SHOT = "h-24 overflow-hidden rounded-control bg-page p-3 inset-ring inset-ring-line";
-
-/**
- * What nit Pro adds, each drawn at work with its key where it has one: the page shows what a key
- * is for before it asks for one.
- */
-const FEATURES = [
-  {
-    name: "Co-review",
-    text: "A second reader goes through the whole diff and proposes comments. Nothing is posted until you accept it.",
-    shot: (
-      <div className="flex flex-col gap-1.5">
-        <span className="flex items-center gap-1.5 font-mono text-micro text-ink-3">
-          <Sparks width={12} height={12} className="text-accent-ink" />
-          sum.ts:4
-        </span>
-        <span className="truncate text-caption text-ink">A negative total rounds toward zero here.</span>
-        <span className="flex items-center gap-1.5">
-          <Chip tone="accent">Accept</Chip>
-          <Kbd k="y" />
-        </span>
-      </div>
-    ),
-  },
-  {
-    name: "Ask about any lines",
-    keys: "Mod+i",
-    text: "The answer comes in under the lines you chose, read from the code around them and the project's guidelines.",
-    shot: (
-      <div className="flex flex-col gap-1.5">
-        <span className="truncate font-mono text-micro text-ink-2">return round ? Math.round(t) : t;</span>
-        <span className="flex flex-col rounded-control bg-surface px-2 py-1.5 inset-ring inset-ring-line">
-          <span className="truncate text-micro text-ink-3">What could go wrong here?</span>
-          <span className="truncate text-caption text-ink">Callers passing cents get whole units.</span>
-        </span>
-      </div>
-    ),
-  },
-  {
-    name: "Reading order",
-    text: "The files in the order that makes the change easiest to follow, each with why it comes next.",
-    shot: (
-      <ol className="flex flex-col gap-1.5 text-micro">
-        {[
-          ["sum.ts", "the change itself"],
-          ["total.ts", "its only caller"],
-          ["sum.test.ts", "what it promises now"],
-        ].map(([file, why], n) => (
-          <li key={file} className="flex min-w-0 items-baseline gap-2">
-            <span className="w-2 shrink-0 text-ink-3 tabular-nums">{n + 1}</span>
-            <span className="shrink-0 font-mono text-ink">{file}</span>
-            <span className="truncate text-ink-3">{why}</span>
-          </li>
-        ))}
-      </ol>
-    ),
-  },
-  {
-    name: "Apply with AI",
-    keys: "Mod+Shift+a",
-    text: "Hand your comments to AI, then review what it changed.",
-    shot: (
-      <div className="flex flex-col gap-1.5">
-        <span className="flex flex-col overflow-hidden rounded-chip font-mono text-micro">
-          <span className="truncate bg-red-tint px-1.5 py-px text-red-ink">− return t;</span>
-          <span className="truncate bg-green-tint px-1.5 py-px text-green-ink">
-            + return round ? Math.round(t) : t;
-          </span>
-        </span>
-        <span className="flex items-center gap-1.5 text-micro text-ink-3">
-          <Check width={12} height={12} weight="bold" className="text-green" />2 comments applied
-        </span>
-      </div>
-    ),
-  },
-];
-
-/**
- * The four features as one ruled grid, two by two; one column in a phone's width. The rules are
- * the gaps: the list is the colour of a hairline and each cell covers it. Not drawn while searching.
- */
-export function Features() {
-  if (use(Find)) return null;
-  return (
-    <ul className="grid grid-cols-2 gap-px overflow-hidden rounded-card bg-line shadow-raised @max-[520px]/settings:grid-cols-1">
-      {FEATURES.map((f) => (
-        <li key={f.name} className="flex flex-col bg-surface p-4">
-          <div aria-hidden className={SHOT}>
-            {f.shot}
-          </div>
-          <span className="mt-3 flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{f.name}</span>
-            {f.keys ? <Kbd k={f.keys} bound /> : null}
-          </span>
-          <span className="mt-0.5 text-caption text-pretty text-ink-2">{f.text}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
+import { Card, CheckAgain, Row, Section } from "./SettingsControls";
 
 /** The edition as an indicator: a dot, one word, and only the detail words can't carry. */
 function edition(l: LicenseStatus): { dot: string; word: string; detail: string; tip: string } {
@@ -175,7 +71,7 @@ export function TrialLink() {
       href={l.buy}
       target="_blank"
       rel="noreferrer"
-      className="flex h-7 shrink-0 items-center gap-1 rounded-control bg-accent-solid px-2.5 text-body font-medium text-on-accent shadow-solid transition hover:bg-accent-solid-hover active:scale-97"
+      className="flex h-7 shrink-0 items-center gap-1 rounded-control bg-accent-solid px-2.5 text-body font-medium text-on-accent hover:bg-accent-solid-hover active:scale-97"
     >
       {l.key ? "Renew" : "Start free trial"}
       <ArrowUpRight width={12} height={12} className="text-on-accent-2" />
@@ -264,7 +160,7 @@ export function LicenseSettings() {
                   autoComplete="off"
                   aria-label="Licence key"
                   aria-invalid={!!error}
-                  className="h-7 min-w-0 flex-1 rounded-control bg-field px-2.5 font-mono text-caption text-ink inset-ring inset-ring-line outline-none transition placeholder:font-sans placeholder:text-body placeholder:text-ink-3 focus:shadow-focus-field"
+                  className="h-7 min-w-0 flex-1 rounded-control bg-field px-2.5 font-mono text-caption text-ink inset-ring inset-ring-line outline-none placeholder:font-sans placeholder:text-body placeholder:text-ink-3 focus:shadow-focus-field"
                 />
                 <Button tone="secondary" loading={busy} disabled={!key.trim()} onClick={activate}>
                   Activate

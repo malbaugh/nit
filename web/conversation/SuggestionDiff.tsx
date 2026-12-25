@@ -41,11 +41,11 @@ export function SuggestionDiff({ before, after }: { before: string[]; after: str
   const paired = before.length === after.length;
   const marks = paired ? before.map((b, i) => measureSharedEnds(b, after[i])) : [];
   return (
-    <div className="mt-2.5 overflow-hidden rounded-control ring ring-line">
+    <div className="mt-2.5 overflow-hidden rounded-control bg-inset">
       <div className="bg-inset px-2.5 py-1 font-sans text-caption font-medium text-ink-3 shadow-hairline-b">
         Suggested change
       </div>
-      <div className="overflow-x-auto font-mono text-body leading-5">
+      <div className="overflow-x-auto overscroll-x-none font-mono text-body leading-5">
         {before.map((l, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list of lines; position is the identity
           <Row key={`b${i}`} text={l} kind="old" mark={marks[i]} />

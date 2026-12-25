@@ -13,6 +13,7 @@ import type { Draft, Proposal, Reply } from "../platform/types";
 import { useService } from "../platform/useService";
 import { Button, ButtonKey } from "../ui/Button";
 import { Chip } from "../ui/Chip";
+import { Disclosure } from "../ui/Disclosure";
 import { IconButton } from "../ui/IconButton";
 import {
   ArrowUpRight,
@@ -27,7 +28,6 @@ import {
   Italic,
   Link,
   List,
-  NavArrowRight,
   NumberedListLeft,
   Page,
   Quote,
@@ -46,16 +46,7 @@ import { Waiting } from "../ui/Working";
 import { earlierOf } from "./earlier";
 import { gist } from "./gist";
 import { Markdown } from "./Markdown";
-import {
-  Mark,
-  MESSAGE_WIDTH,
-  Message,
-  MessageCard,
-  MessageFoot,
-  MessageLine,
-  MessageSlot,
-  ReplyFrame,
-} from "./Message";
+import { Mark, Message, MessageCard, MessageFoot, MessageLine, MessageSlot, ReplyFrame } from "./Message";
 import {
   applyEdit,
   continueList,
@@ -75,11 +66,11 @@ import { SuggestionDiff } from "./SuggestionDiff";
 const FOCUS_TRIES = 20;
 
 const labelTone: Record<string, string> = {
-  blocking: "bg-red-tint text-red-ink",
-  issue: "bg-red-tint text-red-ink",
-  question: "bg-accent-tint text-accent-ink",
-  suggestion: "bg-green-tint text-green-ink",
-  praise: "bg-green-tint text-green-ink",
+  blocking: "text-red-ink inset-ring inset-ring-red/45",
+  issue: "text-red-ink inset-ring inset-ring-red/45",
+  question: "text-accent-ink inset-ring inset-ring-accent/45",
+  suggestion: "text-green-ink inset-ring inset-ring-green/45",
+  praise: "text-green-ink inset-ring inset-ring-green/45",
   nit: "bg-selected text-ink-2",
   thought: "bg-selected text-ink-2",
 };
@@ -113,7 +104,7 @@ export function DraftView({ id, bare = false }: { id: string; bare?: boolean }) 
   const editing = useStore((s) => s.editing === id);
   const focused = useStore((s) => s.focused === id);
   if (!draft) return null;
-  return editing ? <Composer draft={draft} /> : <Card draft={draft} focused={focused} bare={bare} />;
+  return editing ? <Composer draft={draft} bare={bare} /> : <Card draft={draft} focused={focused} bare={bare} />;
 }
 
 /** The box grows with its text in CSS (field-sizing); this measures it only where the browser has no field-sizing. */
@@ -171,7 +162,7 @@ function shortcut(e: React.KeyboardEvent): ((s: TextSelection) => Edit) | null {
 /** How long the composer's footer says why a key did nothing there. */
 const HINT_MS = 3000;
 
-function Composer({ draft }: { draft: Draft }) {
+function Composer({ draft, bare }: { draft: Draft; bare: boolean }) {
   const suggestions = useService(ISuggestionService);
   const draftsService = useService(IDraftsService);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
@@ -281,16 +272,21 @@ function Composer({ draft }: { draft: Draft }) {
       aria-label="Comment draft"
       data-md-editor
       onKeyDown={onKeyDown}
-      className={`@container/composer min-w-0 ${MESSAGE_WIDTH} overflow-hidden rounded-card bg-surface shadow-raised transition duration-150 focus-within:shadow-focus-card`}
+      // A reply is written in its thread's card, which is the box: a second one inside it says nothing.
+      className={`@container/composer min-w-0 ${
+        bare
+          ? "relative before:absolute before:top-0 before:left-0 before:h-px before:w-screen before:bg-line"
+          : "border-y border-line bg-canvas focus-within:border-accent"
+      }`}
     >
-      <div className="flex h-9 items-center gap-2 px-2 shadow-hairline-b">
+      <div className="flex h-9 items-center gap-2 px-1.5">
         <Tabs.Root value={preview ? "preview" : "write"} onValueChange={(v) => setPreview(v === "preview")}>
           <Tabs.List aria-label="Editor mode" className="flex shrink-0 items-center gap-0.5">
             {(["write", "preview"] as const).map((t) => (
               <Tabs.Tab
                 key={t}
                 value={t}
-                className="h-6 rounded-chip px-2 text-caption font-medium text-ink-3 capitalize transition-colors hover:text-ink data-active:bg-selected data-active:text-ink"
+                className="h-6 rounded-chip px-2 text-caption font-medium text-ink-3 capitalize hover:text-ink data-active:bg-selected data-active:text-ink"
               >
                 {t}
               </Tabs.Tab>
@@ -303,7 +299,7 @@ function Composer({ draft }: { draft: Draft }) {
           {TOOLS.map((group, gi) => (
             <div
               key={group[0].label}
-              className={`flex items-center ${gi ? "ml-1 pl-1 inset-shadow-hairline-l" : ""} ${gi > 1 ? "@max-[28rem]/composer:hidden" : ""} ${gi === 1 ? "@max-[20rem]/composer:hidden" : ""}`}
+              className={`flex items-center ${gi ? "ml-2" : ""} ${gi > 1 ? "@max-[28rem]/composer:hidden" : ""} ${gi === 1 ? "@max-[20rem]/composer:hidden" : ""}`}
             >
               {group.map((t) => (
                 <IconButton
@@ -339,7 +335,7 @@ function Composer({ draft }: { draft: Draft }) {
             placeholder="Leave a comment. Markdown works. Start with nit:, question: or blocking: to label it."
             aria-label="Comment"
             rows={3}
-            className="block max-h-[50vh] min-h-[76px] w-full resize-none bg-transparent px-3 py-2.5 text-reading text-ink outline-none [field-sizing:content] placeholder:text-ink-3"
+            className="block max-h-[50vh] min-h-[76px] w-full resize-none bg-transparent px-3 pt-1 pb-2.5 text-reading text-ink outline-none [field-sizing:content] placeholder:text-ink-3"
           />
           {draft.suggestion !== null ? (
             <div className="mx-3 mb-3">
@@ -361,14 +357,10 @@ function Composer({ draft }: { draft: Draft }) {
           ) : null}
         </>
       )}
-      <div className="flex h-9 items-center gap-3 bg-inset pr-2 pl-3 text-caption whitespace-nowrap text-ink-3 shadow-hairline-t">
+      <div className="flex h-9 items-center gap-2 pr-1.5 pb-0.5 pl-3 text-caption whitespace-nowrap text-ink-3">
         {hint ? <output className="min-w-0 truncate text-ink-2">{hint.text}</output> : null}
         {hint ? null : canSuggest ? (
-          <button
-            type="button"
-            onClick={editSuggestion}
-            className="flex min-w-0 items-center gap-1.5 transition-colors hover:text-ink"
-          >
+          <button type="button" onClick={editSuggestion} className="flex min-w-0 items-center gap-1.5 hover:text-ink">
             <Kbd k="Mod+Shift+s" quiet />
             <span className="truncate">{draft.suggestion === null ? "Suggest a change" : "Edit suggestion"}</span>
           </button>
@@ -394,7 +386,7 @@ function Composer({ draft }: { draft: Draft }) {
                 side="top"
               >
                 <Button
-                  tone="secondary"
+                  tone="ghost"
                   disabled={!hasContent || posting}
                   explained={posting}
                   onClick={() => post.commentNow(draft.id)}
@@ -548,13 +540,7 @@ function Card({ draft, focused, bare = false }: { draft: Draft; focused: boolean
             </IconButton>
           </span>
         ) : (
-          <span
-            className={`flex items-center gap-0.5 transition-opacity ${
-              focused
-                ? "opacity-100"
-                : "opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100"
-            }`}
-          >
+          <span className="flex items-center gap-0.5 [&_button:not(:hover)]:text-ink-3">
             {draft.suggestion !== null ? (
               <IconButton
                 label="Apply suggestion"
@@ -683,13 +669,13 @@ function AgentThread({ draft }: { draft: Draft }) {
         // Resolve is here even mid-work: an agent that stopped never leaves a comment stuck.
         <MessageFoot>
           <Tooltip label="Resolve: the comment goes" keys="x">
-            <Button tone="ghost" onClick={() => draftsService.removeDraft(draft.id, true)}>
+            <Button tone="ghost" size="sm" onClick={() => draftsService.removeDraft(draft.id, true)}>
               <CheckCircle width={14} height={14} /> Resolve
             </Button>
           </Tooltip>
           {answered ? (
             <Tooltip label="Reply: it goes back to your agent" keys="r">
-              <Button tone="ghost" onClick={() => setState({ answering: draft.id, focused: draft.id })}>
+              <Button tone="ghost" size="sm" onClick={() => setState({ answering: draft.id, focused: draft.id })}>
                 <ChatBubble width={14} height={14} /> Reply
               </Button>
             </Tooltip>
@@ -716,10 +702,10 @@ function Earlier({ replies, open, onToggle }: { replies: Reply[]; open: boolean;
         e.stopPropagation(); // the card in focus scrolls to fit: opened, you read on from this line
         onToggle();
       }}
-      className="flex h-8 w-full items-center gap-2.5 px-3 text-left text-caption text-ink-3 transition-colors hover:bg-hover hover:text-ink-2"
+      className="flex h-8 w-full items-center gap-2.5 px-3 text-left text-caption text-ink-3 hover:bg-hover hover:text-ink-2"
     >
       <span className="flex size-5 shrink-0 items-center justify-center">
-        <NavArrowRight width={12} height={12} className={`transition-transform ${open ? "rotate-90" : ""}`} />
+        <Disclosure open={open} />
       </span>
       <span className="shrink-0 font-medium text-ink-2 tabular-nums">{replies.length} earlier</span>
       {open ? null : <span className="min-w-0 truncate">{gist(latest.body)}</span>}
@@ -744,7 +730,7 @@ function AgentReply({ id, reply, at }: { id: string; reply: Reply; at: number })
         <button
           type="button"
           onClick={() => agentService.showAnswers([{ id, at }])}
-          className="mt-2 flex h-7 max-w-full items-center gap-1.5 rounded-control bg-inset px-2 text-caption text-ink-2 inset-ring inset-ring-line transition-colors hover:bg-hover hover:text-ink"
+          className="mt-2 flex h-7 max-w-full items-center gap-1.5 rounded-control bg-inset px-2 text-caption text-ink-2 hover:bg-hover hover:text-ink"
         >
           <Page width={14} height={14} className="shrink-0 text-ink-3" />
           <span className="min-w-0 truncate font-mono">
@@ -780,7 +766,7 @@ function AnswerBox({ id }: { id: string }) {
     if (failed) setWhy(`Didn't send: ${failed}`);
   };
   return (
-    <div className="bg-inset shadow-hairline-t">
+    <div className="shadow-hairline-t">
       <textarea
         ref={ref}
         // biome-ignore lint/a11y/noAutofocus: opened by Reply, to write in
@@ -800,10 +786,10 @@ function AnswerBox({ id }: { id: string }) {
       <div className="flex min-h-9 items-center gap-1 px-2 py-1">
         {why ? <span className="min-w-0 truncate px-1 text-caption text-red-ink">{why}</span> : null}
         <span className="ml-auto flex items-center gap-1">
-          <Button tone="ghost" onClick={close}>
+          <Button tone="ghost" size="sm" onClick={close}>
             Cancel <ButtonKey>Esc</ButtonKey>
           </Button>
-          <Button tone="primary" disabled={!text.trim() || sending} onClick={() => void send()}>
+          <Button tone="primary" size="sm" disabled={!text.trim() || sending} onClick={() => void send()}>
             Send <ButtonKey tone="primary">⌘↵</ButtonKey>
           </Button>
         </span>
@@ -940,7 +926,7 @@ function ProposalFacts({ proposal, said }: { proposal: Proposal; said: string })
 /** One thing a finding rests on: what it is, then the text, then where it came from. */
 function ContextCard({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
-    <div className="rounded-control bg-inset px-2.5 py-2 text-caption leading-snug text-ink-3 inset-ring inset-ring-line">
+    <div className="rounded-control bg-inset px-2.5 py-2 text-caption leading-snug text-ink-3">
       <span className="mb-1 flex items-center gap-1.5 font-medium text-ink-2 [&_svg]:size-3.5">
         {icon}
         {title}
@@ -971,7 +957,7 @@ function SourceChip({ title, onOpen, children }: { title: string; onOpen?: () =>
         ev.stopPropagation();
         onOpen();
       }}
-      className="flex h-5 items-center gap-1 rounded-chip bg-selected px-1.5 font-mono text-micro text-ink-2 transition-colors hover:text-ink"
+      className="flex h-5 items-center gap-1 rounded-chip bg-selected px-1.5 font-mono text-micro text-ink-2 hover:text-ink"
     >
       <Page width={12} height={12} className="text-ink-3" />
       {children}
@@ -1015,7 +1001,7 @@ function AgentOutcome({ id }: { id: string }) {
   );
   if (!outcome) return null;
   return (
-    <div className="mt-2 flex items-start gap-2 rounded-control bg-inset px-2.5 py-2 text-body inset-ring inset-ring-line">
+    <div className="mt-2 flex items-start gap-2 rounded-control bg-inset px-2.5 py-2 text-body">
       <OutcomeChip status={outcome.status} />
       <span className="min-w-0 flex-1 leading-snug text-ink-2">
         <Note text={outcome.note} />

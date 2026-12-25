@@ -43,7 +43,7 @@ function Avatar({ c, size = 20 }: { c: ThreadComment; size?: number }) {
  */
 function useSuggestionBase(thread: Thread | undefined) {
   const review = useService(IReviewService);
-  const [base, setBase] = useState<string[] | null>(null);
+  const [base, setBase] = useState<{ of: string; lines: string[] } | null>(null);
   const wants =
     !!thread &&
     !thread.outdated &&
@@ -54,20 +54,21 @@ function useSuggestionBase(thread: Thread | undefined) {
   const from = thread?.startLine ?? thread?.line ?? 0;
   const to = thread?.line ?? 0;
   const path = thread?.path;
+  // Kept with the place it was read from, so another thread's lines are never drawn for this one.
+  const of = `${path}:${from}-${to}`;
   useEffect(() => {
-    setBase(null);
     const file = wants ? getState().files.find((f) => f.name === path) : undefined;
     if (!file) return;
     let alive = true;
     review.getFileContents(file).then(
-      (c) => alive && c.new !== null && setBase(c.new.split("\n").slice(from - 1, to)),
+      (c) => alive && c.new !== null && setBase({ of, lines: c.new.split("\n").slice(from - 1, to) }),
       () => {},
     );
     return () => {
       alive = false;
     };
-  }, [wants, path, from, to, review.getFileContents]);
-  return base;
+  }, [wants, of, path, from, to, review.getFileContents]);
+  return wants && base?.of === of ? base.lines : null;
 }
 
 /** A comment that arrived while the review was open, until its thread is looked at. */
@@ -107,6 +108,7 @@ export function ThreadAnnotation({ id }: { id: string }) {
       .join(","),
   );
   const atReply = useStore((s) => s.drafts.some((d) => d.replyTo === id && (d.id === s.editing || d.id === s.focused)));
+  const writing = useStore((s) => s.drafts.some((d) => d.replyTo === id && d.id === s.editing));
   const focused = useStore((s) => s.focused === id);
   const fresh = useStore((s) => s.freshComments);
   const [open, setOpen] = useState<boolean | null>(null);
@@ -125,7 +127,7 @@ export function ThreadAnnotation({ id }: { id: string }) {
       {expanded ? (
         <MessageCard
           aria-label={`Review thread by ${first?.author ?? "someone"}`}
-          focused={focused}
+          focused={focused || writing}
           onClick={() => setState({ focused: thread.id })}
         >
           {thread.comments.map((c) => (
@@ -133,7 +135,10 @@ export function ThreadAnnotation({ id }: { id: string }) {
           ))}
           {/* Your replies, not yet posted, are the thread's next messages: no card inside the card. */}
           {replyIds ? replyIds.split(",").map((rid) => <DraftView key={rid} id={rid} bare />) : null}
-          <ThreadActions thread={thread} onCollapse={thread.resolved ? () => setOpen(false) : undefined} />
+          {/* While you write a reply the composer's own foot is the card's. */}
+          {writing ? null : (
+            <ThreadActions thread={thread} onCollapse={thread.resolved ? () => setOpen(false) : undefined} />
+          )}
         </MessageCard>
       ) : (
         <MessageLine
@@ -160,12 +165,12 @@ function ThreadActions({ thread, onCollapse }: { thread: Thread; onCollapse?: ()
   return (
     <MessageFoot>
       <Tooltip label="Reply: comment now, or add it to your review" keys="r">
-        <Button tone="ghost" onClick={() => draftsService.startReply(thread.id)}>
+        <Button tone="ghost" size="sm" onClick={() => draftsService.startReply(thread.id)}>
           <ChatBubble width={14} height={14} /> Reply
         </Button>
       </Tooltip>
       <Tooltip label={thread.resolved ? "Reopen" : "Resolve"} keys="x">
-        <Button tone="ghost" onClick={() => gitHub.setThreadResolved(thread.id, !thread.resolved)}>
+        <Button tone="ghost" size="sm" onClick={() => gitHub.setThreadResolved(thread.id, !thread.resolved)}>
           {thread.resolved ? <Undo width={14} height={14} /> : <CheckCircle width={14} height={14} />}
           {thread.resolved ? "Reopen" : "Resolve"}
         </Button>
@@ -173,7 +178,7 @@ function ThreadActions({ thread, onCollapse }: { thread: Thread; onCollapse?: ()
       {thread.outdated ? <Chip>Outdated</Chip> : null}
       <span className="ml-auto flex items-center gap-1">
         {onCollapse ? (
-          <Button tone="ghost" onClick={onCollapse}>
+          <Button tone="ghost" size="sm" onClick={onCollapse}>
             Collapse
           </Button>
         ) : null}
@@ -182,7 +187,7 @@ function ThreadActions({ thread, onCollapse }: { thread: Thread; onCollapse?: ()
             href={url}
             target="_blank"
             rel="noreferrer noopener"
-            className="flex h-7 items-center gap-1.5 rounded-control px-2.5 text-caption text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+            className="flex h-6 items-center gap-1.5 rounded-control px-2 text-caption text-ink-3 hover:bg-hover hover:text-ink"
           >
             <OpenNewWindow width={14} height={14} /> GitHub
           </a>

@@ -52,3 +52,27 @@ test("a comment on a line the pull request also has is posted on the pull reques
   const posted = github.threads.find((t) => t.body === "Use cents here");
   expect(posted).toMatchObject({ path: "total.ts", line: 20, side: "RIGHT" });
 });
+
+test("a file with a comment asks for no frames once nothing on it moves", async ({ shop, github, screen, browser }) => {
+  const repo = shop.repo({ "total.ts": total }, { "total.ts": changed });
+  github.threads.push({ id: "t1", path: "total.ts", line: 20, body: "Round this to cents" });
+  await browser.addInitScript(() => {
+    const ask = window.requestAnimationFrame.bind(window);
+    Object.assign(window, { asked: 0 });
+    window.requestAnimationFrame = (run) => {
+      (window as unknown as { asked: number }).asked++;
+      return ask(run);
+    };
+  });
+  await shop.review(repo);
+  await expect(screen.getByRole("region", { name: "Review thread by ann" })).toBeVisible();
+  /** How many frames the page asks for in 400ms. */
+  const asked = () =>
+    browser.evaluate(async () => {
+      const page = window as unknown as { asked: number };
+      const before = page.asked;
+      await new Promise((done) => setTimeout(done, 400));
+      return page.asked - before;
+    });
+  await expect.poll(asked).toBeLessThan(3);
+});

@@ -1,7 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { ago } from "../conversation/Comments";
 import { titleOf } from "../conversation/review";
-import { HelpLink } from "../docs/HelpLink";
 import { IAgentService } from "../platform/agentService";
 import { IClipboardService } from "../platform/clipboardService";
 import { IDraftsService, isWaiting } from "../platform/draftsService";
@@ -10,7 +9,6 @@ import type { AgentActivity } from "../platform/state";
 import { getState, setState, useStore } from "../platform/state";
 import type { AgentOutcome, AgentRun, CoReview, Job } from "../platform/types";
 import { useService } from "../platform/useService";
-import { Lapsed } from "../ui/Asks";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import {
@@ -26,16 +24,17 @@ import {
   Sparks,
   Terminal,
   Undo,
-  Xmark,
+  WarningTriangle,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { basename } from "../ui/paths";
-import { SidePanel, SidePanelBody } from "../ui/SidePanel";
+import { SidePanelBody } from "../ui/SidePanel";
 import { Tooltip } from "../ui/Tooltip";
 import { Elapsed, Pixels, Shimmer } from "../ui/Working";
 import { CoReviewButton } from "./CoReviewButton";
 import { CoReviewCard, headline, LensChip, readLine } from "./CoReviewCard";
 import { coReviewMarkdown } from "./coReviewReport";
+import { ReadMap } from "./ReadMap";
 import { StopButton } from "./StopButton";
 
 /** What came of a comment, as the Comments list marks it: a check, a dash, a speech bubble. */
@@ -46,9 +45,9 @@ const OUTCOME_ICON: Record<AgentOutcome["status"], ReactNode> = {
 };
 
 const OUTCOME: Record<AgentOutcome["status"], { label: string; tone: string }> = {
-  done: { label: "Applied", tone: "bg-green-tint text-green-ink" },
+  done: { label: "Applied", tone: "text-green-ink inset-ring inset-ring-green/45" },
   skipped: { label: "Skipped", tone: "bg-selected text-ink-2" },
-  question: { label: "Answered", tone: "bg-accent-tint text-accent-ink" },
+  question: { label: "Answered", tone: "text-accent-ink inset-ring inset-ring-accent/45" },
 };
 
 /** Claude's note, with its `code` spans shown as code. */
@@ -153,7 +152,7 @@ function Steps({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="mx-1 flex h-7 items-center gap-1.5 rounded-control px-1.5 text-caption text-ink-3 transition-colors hover:bg-hover hover:text-ink-2"
+        className="mx-1 flex h-7 items-center gap-1.5 rounded-control px-1.5 text-caption text-ink-3 hover:bg-hover hover:text-ink-2"
       >
         <Sparks width={14} height={14} />
         {running ? (
@@ -162,7 +161,11 @@ function Steps({
           <span className="font-medium text-ink-2">Worked for {took(span.until - span.since)}</span>
         ) : null}
         <span>{label}</span>
-        <NavArrowDown width={12} height={12} className={`transition ${open ? "rotate-180" : ""}`} />
+        <NavArrowDown
+          width={12}
+          height={12}
+          className={`transition-transform duration-150 ease-in-out ${open ? "rotate-180" : ""}`}
+        />
       </button>
       {open ? (
         <ol className="mt-0.5 ml-4 border-l border-line">
@@ -171,7 +174,7 @@ function Steps({
               <button
                 type="button"
                 onClick={() => setAll(true)}
-                className="ml-4 flex h-6 items-center rounded-control px-1.5 text-caption text-ink-3 transition-colors hover:bg-hover hover:text-ink-2"
+                className="ml-4 flex h-6 items-center rounded-control px-1.5 text-caption text-ink-3 hover:bg-hover hover:text-ink-2"
               >
                 {earlier} earlier
               </button>
@@ -234,8 +237,8 @@ function summary(run: AgentRun) {
 
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="mb-3">
-      <div className="flex min-h-9 items-center gap-2 px-2 pt-1">
+    <section className="mb-2">
+      <div className="flex min-h-9 items-center gap-2 px-2">
         <h3 className="min-w-0 flex-1 text-caption font-medium text-ink-3">{title}</h3>
         {action}
       </div>
@@ -264,71 +267,57 @@ function CoReviewSummary({ job, report }: { job: Job | null; report: CoReview | 
   // The last one ended without a report of its own: say so above the report before it, if any.
   const ended = job?.state === "failed" || job?.state === "stopped" ? job : null;
   return (
-    // Not while it runs: the footer's Stop is the one thing to do then.
-    <Section title="Co-review" action={running ? null : <CoReviewButton />}>
+    <Section title="Co-review">
       {running ? (
-        <div className="mx-2 mb-1 rounded-card bg-inset px-3 py-2.5 ring ring-line">
-          <output className="flex h-5 items-center gap-2" aria-label={reviewProgress(job)}>
+        <>
+          <output className="flex h-7 items-center gap-2 px-2" aria-label={reviewProgress(job)}>
             <Pixels />
             <Shimmer className="text-body font-medium">{progress ? "Reviewing" : "Reading the diff"}</Shimmer>
             <span className="flex-1" />
             <Elapsed since={job.startedAt} className="text-caption text-ink-3" />
           </output>
           {progress?.files ? (
-            <>
-              <div
-                role="progressbar"
-                aria-label="Files read"
-                aria-valuemin={0}
-                aria-valuemax={progress.files}
-                aria-valuenow={progress.read}
-                className="mt-2.5 h-1 overflow-hidden rounded-full bg-line"
-              >
-                <div
-                  className="h-full origin-left rounded-full bg-accent transition-transform duration-300 ease-out"
-                  style={{ transform: `scaleX(${Math.min(1, progress.read / progress.files)})` }}
-                />
-              </div>
-              <div className="mt-2 flex h-4 items-center gap-2 text-caption text-ink-3 tabular-nums">
-                {progress.parts > 1 ? (
-                  <span className="flex items-center gap-1.5">
-                    Reviewers
-                    <span className="flex gap-1">
-                      {Array.from({ length: progress.parts }, (_, i) => (
-                        <span
-                          // biome-ignore lint/suspicious/noArrayIndexKey: one dot a reviewer, in order
-                          key={i}
-                          className={`size-1.5 rounded-full ${i < progress.done ? "bg-green" : "bg-line-strong"}`}
-                        />
-                      ))}
-                    </span>
-                  </span>
-                ) : null}
-                <span className="flex-1" />
-                {progress.read} of {progress.files} files
-              </div>
-            </>
+            <div
+              role="progressbar"
+              aria-label="Files read"
+              aria-valuemin={0}
+              aria-valuemax={progress.files}
+              aria-valuenow={progress.read}
+              className="mt-1 mb-2"
+            >
+              <ReadMap seen={progress.seen ?? []} now={progress.seen?.at(-1)}>
+                {`${progress.read} of ${progress.files} files read${
+                  progress.parts > 1 ? ` · ${progress.done} of ${progress.parts} reviewers done` : ""
+                }`}
+              </ReadMap>
+            </div>
           ) : null}
-        </div>
+        </>
       ) : null}
       {ended ? (
-        <div className="mx-2 mb-2">
-          <Lapsed
-            status={ended.state === "failed" ? "Failed" : "Stopped"}
-            tone={ended.state === "failed" ? "red" : "quiet"}
-            reason={ended.state === "failed" ? (ended.error ?? "It ended before its report.") : null}
-          >
-            Started {ago(ended.startedAt)}
-            {ended.endedAt ? ` · ran ${took(ended.endedAt - ended.startedAt)}` : ""}
-          </Lapsed>
+        <div className="px-2 pb-3">
+          <p className="flex min-h-7 items-center gap-2 text-body font-medium text-ink">
+            {ended.state === "failed" ? (
+              <WarningTriangle width={16} height={16} className="shrink-0 text-red" />
+            ) : (
+              <MinusCircle width={16} height={16} className="shrink-0 text-ink-3" />
+            )}
+            {ended.state === "failed" ? "It didn't finish" : "You stopped it"}
+            <span className="flex-1" />
+            <span className="text-caption font-normal text-ink-3 tabular-nums">
+              {ago(ended.startedAt)}
+              {ended.endedAt ? ` · ${took(ended.endedAt - ended.startedAt)}` : ""}
+            </span>
+          </p>
+          {ended.state === "failed" ? (
+            <p className="pl-6 text-body text-pretty text-ink-2">{ended.error ?? "It ended before its report."}</p>
+          ) : null}
         </div>
       ) : null}
       {report && !running ? (
         <>
           <p className="flex items-center gap-2 px-2 pb-1 text-body font-medium leading-snug text-ink">
-            <span className="min-w-0 flex-1">
-              {headline(report, waiting)} · {readLine(report)}
-            </span>
+            <span className="min-w-0 flex-1">{headline(report, waiting)}</span>
             <LensChip report={report} />
             <IconButton
               label="Copy as Markdown"
@@ -346,11 +335,14 @@ function CoReviewSummary({ job, report }: { job: Job | null; report: CoReview | 
               <Copy />
             </IconButton>
           </p>
+          <ReadMap
+            seen={report.covered.map((c) => c.path)}
+            notes={new Map(report.covered.map((c) => [c.path, c.note]))}
+          >
+            {readLine(report)}
+          </ReadMap>
           <CoReviewCard report={report} />
         </>
-      ) : null}
-      {!report && !running && !ended ? (
-        <p className="px-2 pb-1 text-body leading-snug text-ink-3">No co-review yet.</p>
       ) : null}
     </Section>
   );
@@ -368,19 +360,21 @@ function ApplyPlan({ run }: { run: AgentRun }) {
   const drafts = useStore((s) => s.drafts);
   const n = run.drafts.length;
   return (
-    <div className="mx-2 mb-1 rounded-card bg-inset px-3 py-2.5 ring ring-line">
-      <output className="flex h-5 items-center gap-2">
+    <div className="mb-2 px-2">
+      <output className="flex h-7 items-center gap-2">
         <Pixels />
-        <Shimmer className="text-body font-medium">Working through {n === 1 ? "it" : `${n} comments`}</Shimmer>
+        <Shimmer className="text-body font-medium">Applying {n === 1 ? "one comment" : `${n} comments`}</Shimmer>
         <span className="flex-1" />
         <Elapsed since={run.startedAt} className="text-caption text-ink-3" />
       </output>
-      <ol className="mt-2 ml-2 border-l border-line">
+      <ol>
         {run.drafts.map((id) => {
           const d = drafts.find((x) => x.id === id);
           return (
             <li key={id} className="flex h-7 min-w-0 items-center gap-2.5 text-caption">
-              <span className="-ml-1 size-2 shrink-0 rounded-full bg-inset ring ring-line-strong" aria-hidden />
+              <span className="flex w-4 shrink-0 justify-center" aria-hidden>
+                <span className="size-1.5 rounded-full bg-line-strong" />
+              </span>
               <span className="min-w-0 flex-1 truncate text-ink-2">{d ? titleOf(d.body) : "A resolved comment"}</span>
               {d ? (
                 <span className="shrink-0 font-mono text-ink-3">
@@ -396,17 +390,36 @@ function ApplyPlan({ run }: { run: AgentRun }) {
   );
 }
 
-export function AgentPanel() {
-  const open = useStore((s) => s.agentOpen);
-  // What it shows is read inside: closed, the panel follows nothing a review streams.
+const ABILITIES = [
+  {
+    icon: <Sparks />,
+    name: "Co-review",
+    what: "Reads the whole change and proposes comments. You choose which to keep.",
+  },
+  { icon: <ChatBubble />, name: "Ask", keys: "Mod+i", what: "Answers questions about the lines you're on." },
+  { icon: <EditPencil />, name: "Apply", what: "Makes the changes your comments ask for. Start it from Comments." },
+];
+
+/** What AI can do in a review where it has done nothing yet. */
+function CanDo() {
   return (
-    <SidePanel open={open} onOpenChange={(o) => setState({ agentOpen: o })} width="w-[460px]">
-      <AgentPanelBody />
-    </SidePanel>
+    <ul className="flex flex-col gap-4 px-2 pt-3">
+      {ABILITIES.map((a) => (
+        <li key={a.name} className="grid grid-cols-[16px_1fr] gap-x-2.5">
+          <span className="flex h-5 items-center text-ink-3 [&_svg]:size-4">{a.icon}</span>
+          <span className="flex h-5 items-center gap-2 text-body font-medium text-ink">
+            {a.name}
+            {a.keys ? <Kbd k={a.keys} quiet bound /> : null}
+          </span>
+          <span className="col-start-2 mt-0.5 text-caption text-pretty text-ink-2">{a.what}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
-function AgentPanelBody() {
+/** What AI did in this review: its co-review, your questions, the comments it applied. */
+export function AgentPane() {
   const jobs = useService(IJobService);
   const agentService = useService(IAgentService);
   const draftsService = useService(IDraftsService);
@@ -418,30 +431,25 @@ function AgentPanelBody() {
   const report = useStore((s) => s.data?.coreview ?? null);
   const running = run?.state === "running" || job?.state === "running";
   const reviewingNow = job?.kind === "review" && job.state === "running";
+  const isUnused = !report && !run && !job && !asks.length && !activity.length;
 
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center gap-3 px-4 shadow-hairline-b">
-        <div className="min-w-0 flex-1">
-          <SidePanel.Title className="text-title font-medium text-ink">AI</SidePanel.Title>
-          <SidePanel.Description className="truncate text-caption text-ink-3 tabular-nums">
-            {run ? summary(run) : "Your questions, co-review and applied comments"}
-          </SidePanel.Description>
-        </div>
-        <HelpLink page="ai" label="Docs: ask and co-review" />
-        <Kbd k="Esc" quiet />
-        <IconButton label="Close" keys="Esc" onClick={() => setState({ agentOpen: false })}>
-          <Xmark />
-        </IconButton>
-      </header>
-
-      <SidePanelBody className="p-2">
+      {run && run.state !== "running" ? (
+        <p className="flex h-9 shrink-0 items-center truncate px-3 text-caption text-ink-3 tabular-nums shadow-hairline-b">
+          {summary(run)}
+        </p>
+      ) : null}
+      <SidePanelBody className="px-1.5 py-1">
         {run?.state === "running" ? (
           <Section title="Apply with AI">
             <ApplyPlan run={run} />
           </Section>
         ) : null}
-        <CoReviewSummary job={job?.kind === "review" ? job : null} report={report} />
+        {report || job?.kind === "review" ? (
+          <CoReviewSummary job={job?.kind === "review" ? job : null} report={report} />
+        ) : null}
+        {isUnused ? <CanDo /> : null}
         {asks.length ? (
           <Section title="Questions">
             {asks.map((t) => (
@@ -449,7 +457,7 @@ function AgentPanelBody() {
                 key={t.id}
                 type="button"
                 onClick={() => jobs.reopen(t)}
-                className="flex w-full min-w-0 flex-col gap-0.5 rounded-control px-2 py-1.5 text-left transition-colors hover:wash-hover"
+                className="flex w-full min-w-0 flex-col gap-0.5 rounded-control px-2 py-1.5 text-left hover:wash-hover"
               >
                 <span className="truncate text-body text-ink">{t.turns.at(-1)?.question}</span>
                 <span className="truncate font-mono text-caption text-ink-3">
@@ -471,10 +479,10 @@ function AgentPanelBody() {
                   type="button"
                   disabled={!d}
                   onClick={() => {
-                    setState({ agentOpen: false, view: "review" });
+                    setState({ view: "review" });
                     if (d) draftsService.focusDraft(d.id);
                   }}
-                  className="flex w-full items-start gap-2.5 rounded-control px-2 py-1.5 text-left transition-colors enabled:hover:bg-hover"
+                  className="flex w-full items-start gap-2.5 rounded-control px-2 py-1.5 text-left enabled:hover:bg-hover"
                 >
                   <span className="flex h-5 w-4 shrink-0 items-center justify-center" title={OUTCOME[o.status].label}>
                     {OUTCOME_ICON[o.status]}
@@ -500,7 +508,7 @@ function AgentPanelBody() {
             <div className="flex flex-wrap gap-1.5 px-2 pb-1">
               {run.files.map((f) => (
                 <Tooltip key={f.path} label={f.path} side="top">
-                  <span className="flex h-6 max-w-full items-center gap-1.5 rounded-chip bg-field px-2 font-mono text-caption text-ink-2 inset-ring inset-ring-line">
+                  <span className="flex h-6 max-w-full items-center gap-1.5 rounded-chip bg-field px-2 font-mono text-caption text-ink-2">
                     <span className="truncate">{basename(f.path)}</span>
                     <span
                       className={`font-medium ${
@@ -529,32 +537,26 @@ function AgentPanelBody() {
             }
           />
         ) : null}
-
-        {!run && !running ? (
-          <Section title="Applied comments">
-            <p className="px-2 pb-1 text-body leading-snug text-ink-3">
-              Nothing applied yet. Apply with AI is in the review sheet <Kbd k="Mod+Shift+Enter" />
-            </p>
-          </Section>
-        ) : null}
       </SidePanelBody>
 
-      <footer className="flex h-12 shrink-0 items-center gap-2 bg-inset px-4 shadow-hairline-t">
+      <footer className="flex h-9 shrink-0 items-center gap-2 pr-2 pl-3 shadow-hairline-t">
         <span className="min-w-0 flex-1 truncate text-caption text-ink-3">
-          {reviewingNow ? "Reads only. No commands." : "Reads and edits files in this checkout only. No commands."}
+          {reviewingNow ? "Reads only. No commands." : running ? "Edits files here. Runs no commands." : null}
         </span>
         {running ? (
-          <StopButton tone="secondary" />
+          <StopButton tone="secondary" size="sm" />
         ) : run?.files.length && run.state !== "undone" ? (
           <>
-            <Button tone="ghost" onClick={() => agentService.undo()}>
+            <Button tone="ghost" size="sm" onClick={() => agentService.undo()}>
               <Undo width={14} height={14} /> Undo
             </Button>
-            <Button tone="primary" onClick={agentService.showChanges}>
+            <Button tone="primary" size="sm" onClick={agentService.showChanges}>
               <Eye width={14} height={14} /> Show changes
             </Button>
           </>
-        ) : null}
+        ) : (
+          <CoReviewButton />
+        )}
       </footer>
     </>
   );

@@ -1,6 +1,6 @@
 import { HotkeysProvider, useHotkeys } from "@tanstack/react-hotkeys";
 import { useMemo } from "react";
-import { toggleSheet } from "../conversation/sheets";
+import { toggleReview } from "../conversation/sheets";
 import { type Action, useActions } from "../platform/actionRegistry";
 import { IDraftsService } from "../platform/draftsService";
 import { keysWith, useCustomKeys, useShortcutsSheetOpen } from "../platform/keybindingService";
@@ -11,6 +11,7 @@ import { getState, setState, useStore } from "../platform/state";
 import { ISuggestionService } from "../platform/suggestionService";
 import { useEvent, useService, useServices } from "../platform/useService";
 import { conflictKeysNow, onDidChangeConflictData } from "../review/conflicts/session";
+import { search } from "../search/handles";
 import { toHotkey } from "../ui/keys";
 import { available } from "./actions";
 
@@ -51,21 +52,26 @@ const RESERVED = new Map([
   ["line-menu", "No line here to show actions for"],
 ]);
 
-/** Whether this screen draws the review sheet, the search and the side panels: not the merge view or an empty review. */
-const hasPanels = (s: { view: string; files: unknown[] }) => s.view !== "conflicts" && s.files.length > 0;
+/** Whether this screen draws the panes around the code: not the merge view. */
+const hasPanels = (s: { view: string }) => s.view !== "conflicts";
 
-/** The review's own keys: every action, Esc, and ? for the palette. Never while typing in a field. */
-function ReviewKeys({ enabled }: { enabled: boolean }) {
+/** The actions that need no code on screen: their keys work on the Overview and Commits tabs too. */
+const ANYWHERE = new Set(["settings", "shortcuts", "docs"]);
+
+/**
+ * The review's own keys: every action, Esc, and ? for the palette. Never while typing in a field.
+ * With no code on screen (`hasCode`) only those that need none are left.
+ */
+function ReviewKeys({ enabled, hasCode }: { enabled: boolean; hasCode: boolean }) {
   const navigation = useService(INavigationService);
   const lookups = useService(ILookupService);
   const notifications = useService(INotificationService);
   const services = useServices();
   const custom = useCustomKeys();
   const actions = useActions();
-  // Toggle split turns on and off with the pane's width, which isn't in the store: a change of it
-  // draws this again, and the keys below are read afresh.
-  // So do the merge view's, with the conflict list and files the query cache holds.
-  useEvent(onDidChangeConflictData, conflictKeysNow);
+  // The merge view's keys turn on and off with the conflict list and files, which the query cache
+  // holds and not the store.
+  const merge = useEvent(onDidChangeConflictData, conflictKeysNow);
   // Every key an action takes (yours where you set one), with its actions in the order they're listed.
   const byKey = useMemo(() => {
     const map = new Map<string, Action[]>();
@@ -75,10 +81,14 @@ function ReviewKeys({ enabled }: { enabled: boolean }) {
   }, [actions, custom]);
   const keys = [...byKey.keys()];
   // The first action for this key that applies right now: r replies on a thread, and reloads otherwise.
-  const actionFor = (k: string) => byKey.get(k)?.find((a) => available(a, services));
+  const actionFor = (k: string) => byKey.get(k)?.find((a) => (hasCode || ANYWHERE.has(a.id)) && available(a, services));
   // Which keys have an action that applies now, as one string the store can compare; none while
   // the review's keys are off.
-  const live = useStore(() => (enabled ? keys.map((k) => (actionFor(k) ? "1" : "0")).join("") : ""));
+  // `merge` is in it so a change of it reads them again: the compiler keeps a selector whose
+  // values are the same, and the store keeps the answer of a selector it has seen.
+  const [live] = useStore(
+    () => `${enabled ? keys.map((k) => (actionFor(k) ? "1" : "0")).join("") : ""} ${merge} ${hasCode}`,
+  ).split(" ");
   const on = (k: string) => live[keys.indexOf(k)] === "1";
   const reservedFor = (k: string) => RESERVED.get(byKey.get(k)?.find((a) => RESERVED.has(a.id))?.id ?? "");
   useHotkeys(
@@ -94,7 +104,7 @@ function ReviewKeys({ enabled }: { enabled: boolean }) {
             if (why) notifications.info(why);
           }
         },
-        options: { enabled: on(k) || (enabled && reservedFor(k) !== undefined) },
+        options: { enabled: on(k) || (enabled && hasCode && reservedFor(k) !== undefined) },
       })),
       // Delete does what Backspace does (deletes the focused comment).
       {
@@ -104,7 +114,7 @@ function ReviewKeys({ enabled }: { enabled: boolean }) {
         },
         options: { enabled: on("Backspace") },
       },
-      { hotkey: "Escape", callback: () => closeNearest(navigation, lookups) },
+      { hotkey: "Escape", callback: () => closeNearest(navigation, lookups), options: { enabled: hasCode } },
       { hotkey: "?", callback: () => setState({ palette: "all" }) },
     ],
     { ignoreInputs: true },
@@ -123,7 +133,10 @@ function AlwaysKeys() {
   const editing = useStore((s) => s.editing !== null);
   // The merge view and an empty review draw no review sheet and no search: their keys stay off.
   const panels = useStore(hasPanels);
-  const closes = useStore((s) => !s.palette && (s.agentOpen || s.prOpen || s.editing !== null || s.searchOpen));
+  const closes = useStore(
+    (s) =>
+      !s.palette && (s.editing !== null || s.prOpen || s.commitsOpen || (s.narrow && (s.agentOpen || s.reviewOpen))),
+  );
   const togglePalette = () => setState((s) => ({ palette: s.palette ? null : "all" }));
   useHotkeys(
     [
@@ -131,12 +144,15 @@ function AlwaysKeys() {
       { hotkey: "Mod+P", callback: togglePalette },
       {
         hotkey: "Mod+Shift+Enter",
-        callback: () => toggleSheet("review"),
+        callback: toggleReview,
         options: { enabled: panels && !editing },
       },
       {
         hotkey: "Mod+Shift+F",
-        callback: () => (getState().searchOpen ? navigation.closeSearch() : navigation.openSearch()),
+        callback: () => {
+          navigation.openSearch();
+          search.focus?.();
+        },
         options: { enabled: panels && !editing },
       },
       {
@@ -145,9 +161,9 @@ function AlwaysKeys() {
         // the search, wherever focus is.
         callback: () => {
           const s = getState();
-          if (s.editing !== null && !s.searchOpen) draftsService.finishEditing();
-          else if (s.agentOpen || s.prOpen) setState({ agentOpen: false, prOpen: false });
-          else navigation.closeSearch();
+          if (s.editing !== null) draftsService.finishEditing();
+          else if (s.narrow && (s.agentOpen || s.reviewOpen)) setState({ agentOpen: false, reviewOpen: false });
+          else setState({ prOpen: false, commitsOpen: false });
         },
         options: { enabled: closes, ignoreInputs: true },
       },
@@ -189,14 +205,16 @@ export function Shortcuts() {
           s.signIn ||
           s.editing ||
           s.settingsOpen ||
-          (hasPanels(s) && (s.reviewOpen || s.searchOpen || s.agentOpen || s.prOpen))
+          s.submitOpen ||
+          (hasPanels(s) && s.narrow && (s.reviewOpen || s.agentOpen))
         ),
     ) && !sheet;
+  const hasCode = useStore((s) => !(hasPanels(s) && (s.prOpen || s.commitsOpen)));
   return (
     <>
       <AlwaysKeys />
       <HotkeysProvider scope="review" enabled={reviewHasKeys}>
-        <ReviewKeys enabled={reviewHasKeys} />
+        <ReviewKeys enabled={reviewHasKeys} hasCode={hasCode} />
       </HotkeysProvider>
       <HotkeysProvider scope="suggesting" exclusive enabled={suggesting}>
         <SuggestKeys />

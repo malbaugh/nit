@@ -4,7 +4,7 @@ import { ILayoutService, isFilesPanelShown } from "../../platform/layoutService"
 import { INotificationService } from "../../platform/notificationService";
 import { IPreferencesService } from "../../platform/preferencesService";
 import { currentFileOf } from "../../platform/reviewService";
-import { getState } from "../../platform/state";
+import { getState, setState } from "../../platform/state";
 import { isFileSetAside } from "../../platform/viewedService";
 import { tree } from "./treeHandles";
 
@@ -32,7 +32,8 @@ export function revealOpenFile(services: ServiceAccessor) {
       label: "Show the tree",
       run: () => services.get(IPreferencesService).updatePreferences({ guided: false }),
     });
-  const wasOpen = isFilesPanelShown(s);
+  const wasOpen = isFilesPanelShown(s) && !s.searchOpen && s.fileScope !== "all";
+  setState({ searchOpen: false, fileScope: "changed" });
   services.get(ILayoutService).showPanel("files", true);
   if (!guided) {
     // A tree that just opened draws with every folder open and its file in view already.

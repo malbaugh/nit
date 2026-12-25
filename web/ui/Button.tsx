@@ -14,7 +14,7 @@ import { Spinner } from "./Spinner";
 /** Each tone at rest, and what it does under the pointer. */
 const TONES = {
   secondary: ["bg-surface text-ink shadow-raised", "hover:wash-hover active:wash-pressed"],
-  primary: ["bg-accent-solid text-on-accent shadow-solid", "hover:bg-accent-solid-hover"],
+  primary: ["bg-accent-solid text-on-accent focus-visible:outline-offset-1", "hover:bg-accent-solid-hover"],
   ghost: ["text-ink-2", "hover:bg-hover hover:text-ink active:bg-pressed"],
 };
 /** Off, yet still found by the pointer and the Tab key: the look every disabled button has (base.css). */
@@ -102,7 +102,7 @@ export function Button({
   return (
     <button
       type="button"
-      className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-control font-medium whitespace-nowrap transition ${SIZES[size]} ${rest} ${
+      className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-control font-medium whitespace-nowrap ${SIZES[size]} ${rest} ${
         off ? EXPLAINED_OFF : busy ? "cursor-default" : `active:scale-97 ${live}`
       } ${className}`}
       {...props}

@@ -14,7 +14,7 @@ export type ReviewPostSlice = Pick<
   State,
   "reviewSummary" | "reviewVerdict" | "reviewWaiting" | "reviewPosting" | "postNow" | "github" | "drafts" | "editing"
 > &
-  Partial<Pick<State, "settingsOpen" | "settingsSection" | "reviewOpen" | "reviewNotPosted">>;
+  Partial<Pick<State, "settingsOpen" | "settingsSection" | "submitOpen" | "reviewNotPosted">>;
 
 /**
  * Posting to the pull request, the way GitHub does it: a comment now, on its own, or every
@@ -253,7 +253,7 @@ export class ReviewPostService implements IReviewPostService {
         });
       } else {
         this._clearPosted(s);
-        this._state.set({ reviewOpen: false });
+        this._state.set({ submitOpen: false });
         const url = r.url;
         this._notifications.notify(
           r.asFileComments.length

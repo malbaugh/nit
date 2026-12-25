@@ -67,14 +67,24 @@ function setUp(search = "") {
     reviewOpen: false,
     prOpen: false,
     agentOpen: false,
+    narrow: false,
+    sidebar: true,
+    focusMode: false,
+    commitsOpen: false,
   });
   const opened: number[] = [];
+  /** What was asked of the review, in order. */
+  const steps: string[] = [];
   const review = {
     openFile: (index: number) => {
       opened.push(index);
-      store.set({ current: index });
+      steps.push(`open ${store.get().files[index].name}`);
+      store.set({ current: index, prOpen: false, commitsOpen: false });
     },
-    showWholeFile: async () => {},
+    showWholeFile: async (path: string) => {
+      steps.push(`whole ${path}`);
+      store.set({ fullFiles: new Set([path]) });
+    },
   };
   const browser = fakeBrowser(search);
   const manager = { add: () => "" } as unknown as ToastManager;
@@ -91,11 +101,12 @@ function setUp(search = "") {
     browser.environment.target.dispatchEvent(new Event("popstate"));
     await wait(0);
   };
-  return { navigation, store, opened, land, ...browser };
+  return { navigation, store, opened, steps, land, ...browser };
 }
 
 test("cursor moves reach the URL together, a moment after the first", async () => {
   const { navigation, store, entries } = setUp();
+  await navigation.applyUrl();
   store.set({ cursor: { side: "additions", line: 3 } });
   store.set({ cursor: { side: "additions", line: 4 } });
   store.set({ cursor: { side: "deletions", line: 5 } });
@@ -105,10 +116,20 @@ test("cursor moves reach the URL together, a moment after the first", async () =
   navigation.dispose();
 });
 
+test("an address waits for the review: what changes while it loads doesn't write over the place it names", async () => {
+  const { store, navigation, entries } = setUp("?open=long.ts");
+  store.set({ cursor: { side: "additions", line: 1 } });
+  await wait(200);
+  expect(entries).toEqual([]);
+  await navigation.applyUrl();
+  expect(store.get().browse?.path).toBe("long.ts");
+  navigation.dispose();
+});
+
 test("the URL opens its file at its line, and a jump leaves an entry to come back to", async () => {
   const { navigation, store, opened, entries } = setUp("?file=b.ts&line=7");
   await navigation.applyUrl();
-  expect(opened).toEqual([1, 1]); // the file, then its line (which opens it too)
+  expect(opened).toEqual([1]); // the file and its line in one step
   expect(store.get().cursor).toEqual({ side: "additions", line: 7 });
   await wait(150);
   entries.length = 0;
@@ -168,19 +189,42 @@ test("an address with a panel opens it, and Back to one without closes it", asyn
   navigation.dispose();
 });
 
+test("an address with a page over a file opens on the page, the file ready under it", async () => {
+  const { navigation, store } = setUp("?file=b.ts&panel=pr");
+  await navigation.applyUrl();
+  expect(store.get()).toMatchObject({ prOpen: true, current: 1 });
+  navigation.dispose();
+});
+
+test("a page picked while the review loads stays, over the one the address names", async () => {
+  const picked = setUp("?file=b.ts");
+  picked.store.set({ commitsOpen: true });
+  await picked.navigation.applyUrl();
+  expect(picked.store.get()).toMatchObject({ commitsOpen: true, current: 1 });
+  picked.navigation.dispose();
+
+  // From the page the address opened on, back to the code.
+  const left = setUp("?file=b.ts&panel=pr");
+  left.store.set({ prOpen: true });
+  left.store.set({ prOpen: false });
+  await left.navigation.applyUrl();
+  expect(left.store.get()).toMatchObject({ prOpen: false, current: 1 });
+  left.navigation.dispose();
+});
+
 test("a panel closed after you moved underneath leaves you where you are", async () => {
   const { navigation, store, entries } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ agentOpen: true });
+  store.set({ prOpen: true });
   store.set({ current: 1 });
   entries.length = 0;
-  store.set({ agentOpen: false });
+  store.set({ prOpen: false });
   expect(entries.map((e) => e.url)).toEqual(["replace /r/abc/?file=b.ts"]);
   // Loaded straight onto a panel, there is no entry to go back to either.
-  const direct = setUp("?file=a.ts&panel=review");
+  const direct = setUp("?file=a.ts&panel=pr");
   await direct.navigation.applyUrl();
   direct.entries.length = 0;
-  direct.store.set({ reviewOpen: false });
+  direct.store.set({ prOpen: false });
   expect(direct.entries.map((e) => e.url)).toEqual(["replace /r/abc/?file=a.ts"]);
   navigation.dispose();
   direct.navigation.dispose();
@@ -189,10 +233,10 @@ test("a panel closed after you moved underneath leaves you where you are", async
 test("a jump made as a panel closes stays, and Back returns to where the panel opened", async () => {
   const { navigation, store, opened, environment, land, entries } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ reviewOpen: true });
+  store.set({ prOpen: true });
   entries.length = 0;
-  // A comment picked in the review panel: the panel closes, then its file and line.
-  store.set({ reviewOpen: false });
+  // A comment picked on the overview: the page closes, then its file and line.
+  store.set({ prOpen: false });
   store.set({ current: 1, cursor: { side: "additions", line: 9 }, focused: "d" });
   expect(entries.map((e) => e.url)).toEqual(["go -1"]);
   opened.length = 0;
@@ -213,8 +257,8 @@ test("a panel closed with nothing picked adds no entry, and leaves the comment y
   const { navigation, store, opened, environment, land, entries } = setUp("?file=a.ts");
   await navigation.applyUrl();
   store.set({ focused: "d" });
-  store.set({ reviewOpen: true });
-  store.set({ reviewOpen: false });
+  store.set({ prOpen: true });
+  store.set({ prOpen: false });
   entries.length = 0;
   opened.length = 0;
   Object.assign(environment.history, { state: { depth: 0 } });
@@ -228,9 +272,9 @@ test("a panel closed with nothing picked adds no entry, and leaves the comment y
 test("a jump from under a panel closes it, and its entry is made once the panel's is gone", async () => {
   const { navigation, store, environment, land, entries } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ agentOpen: true });
+  store.set({ prOpen: true });
   entries.length = 0;
-  store.set({ agentOpen: false });
+  store.set({ prOpen: false });
   navigation.openLocation({ path: "elsewhere/c.ts", line: 2 });
   // Nothing is pushed on the entry about to be left.
   expect(entries.map((e) => e.url)).toEqual(["go -1"]);
@@ -239,36 +283,46 @@ test("a jump from under a panel closes it, and its entry is made once the panel'
   Object.assign(environment.history, { state: { depth: 0 } });
   await land("?file=a.ts");
   expect(store.get().browse?.path).toBe("elsewhere/c.ts");
-  expect(store.get().agentOpen).toBe(false);
+  expect(store.get().prOpen).toBe(false);
   expect(entries.at(-1)?.url).toBe("push /r/abc/?open=elsewhere/c.ts&line=2");
   navigation.dispose();
 });
 
-test("the search, a file, a line and a symbol close the panel over them", async () => {
-  for (const jump of ["search", "file", "line", "symbol"]) {
-    const { navigation, store, opened } = setUp("?file=a.ts");
-    await navigation.applyUrl();
-    store.set({ reviewOpen: true });
-    opened.length = 0;
-    if (jump === "search") navigation.openSearch();
-    else if (jump === "file") navigation.goToFile(1);
-    else if (jump === "line") await navigation.goToLine(1, "deletions", 3);
-    else
-      await navigation.revealSymbol(
-        { name: "f", kind: "function", line: 1, nameLine: 1, endLine: 2 } as never,
-        "deletions",
-      );
-    expect(store.get().reviewOpen).toBe(false);
-    expect(jump === "search" ? store.get().searchOpen : opened.length > 0).toBe(true);
-    navigation.dispose();
-  }
+test("a file, a line and a symbol go to the code, and the pane beside it stays unless it is over it", async () => {
+  for (const narrow of [false, true])
+    for (const jump of ["file", "line", "symbol"]) {
+      const { navigation, store, opened } = setUp("?file=a.ts");
+      await navigation.applyUrl();
+      store.set({ prOpen: true, reviewOpen: true, narrow });
+      opened.length = 0;
+      if (jump === "file") navigation.goToFile(1);
+      else if (jump === "line") await navigation.goToLine(1, "deletions", 3);
+      else
+        await navigation.revealSymbol(
+          { name: "f", kind: "function", line: 1, nameLine: 1, endLine: 2 } as never,
+          "deletions",
+        );
+      expect(store.get().prOpen).toBe(false);
+      expect(store.get().reviewOpen).toBe(!narrow);
+      expect(opened.length).toBeGreaterThan(0);
+      navigation.dispose();
+    }
+});
+
+test("search opens in the left pane, over nothing, and brings the pane back when it was away", async () => {
+  const { navigation, store } = setUp("?file=a.ts");
+  await navigation.applyUrl();
+  store.set({ sidebar: false, reviewOpen: true });
+  navigation.openSearch();
+  expect(store.get()).toMatchObject({ searchOpen: true, sidebar: true, reviewOpen: true });
+  navigation.dispose();
 });
 
 test("a way back the browser dropped doesn't swallow your own Back", async () => {
   const { navigation, store, environment, land } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ reviewOpen: true });
-  store.set({ reviewOpen: false });
+  store.set({ prOpen: true });
+  store.set({ prOpen: false });
   await wait(1050);
   store.set({ current: 1 });
   Object.assign(environment.history, { state: { depth: 0 } });
@@ -286,5 +340,24 @@ test("Go back is there after a jump or in a file outside the review, and not bef
   navigation.goToFile(1);
   expect(environment.history.state).toEqual({ depth: 1 });
   expect(navigation.canGoBack).toBe(true);
+  navigation.dispose();
+});
+
+test("a folded line's file is unfolded before it opens, and a later jump takes the place of one still on its way", async () => {
+  const { navigation, store, opened, steps } = setUp();
+  const folded = {
+    ...file("b.ts"),
+    hunks: [{ deletionStart: 1, additionStart: 1, hunkContent: [] }],
+  } as unknown as FileDiffMetadata;
+  store.set({ files: [file("a.ts"), folded] });
+  navigation.openLocation({ path: "b.ts", line: 90 });
+  await wait(0);
+  expect(steps).toEqual(["whole b.ts", "open b.ts"]);
+  store.set({ fullFiles: new Set() });
+  opened.length = 0;
+  navigation.openLocation({ path: "b.ts", line: 90 });
+  navigation.goToFile(0);
+  await wait(0);
+  expect(opened).toEqual([0]);
   navigation.dispose();
 });

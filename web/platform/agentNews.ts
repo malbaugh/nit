@@ -63,10 +63,9 @@ export function barOf(
 }
 
 /** R answers the thread in focus on the diff, so nothing else is offered under it meanwhile. */
-export const isReplyKey = (s: Pick<State, "focused" | "drafts" | "github" | "view" | "searchOpen" | "browse">) =>
+export const isReplyKey = (s: Pick<State, "focused" | "drafts" | "github" | "view" | "browse">) =>
   s.focused !== null &&
   s.view === "review" &&
-  !s.searchOpen &&
   !s.browse &&
   (s.drafts.some((d) => d.id === s.focused && d.replies?.at(-1)?.from === "agent") ||
     (s.github?.status === "ready" && s.github.threads.some((t) => t.id === s.focused)));

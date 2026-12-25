@@ -4,7 +4,7 @@ Comment on lines or whole files as you go. Your comments wait in your review unt
 
 ## Write one
 
-Select lines and press `key:comment`, or `key:comment-file` to comment on the file. Add it to your review with `kbd:Mod+Enter`. A comment saves as you type, so closing the tab loses nothing.
+Click a line, or select several, and press `key:comment`. After scrolling, `key:comment` takes the line under the pointer. Use `key:comment-file` to comment on the file. Add your comment to the review with `kbd:Mod+Enter`. A comment saves as you type, so closing the tab loses nothing.
 
 To post one comment on its own right away, press `key:comment-now`.
 

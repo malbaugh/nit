@@ -18,9 +18,9 @@ export function FilePath({
 
   return (
     <nav aria-label="File path" title={fullPath} className="flex min-w-20 items-center gap-1 overflow-hidden text-body">
-      {previous ? <span className="min-w-0 shrink truncate text-ink-3">{previous} →</span> : null}
       <span className="flex min-w-0 shrink items-center gap-1">
         {parent ? <span className="min-w-0 truncate text-ink-3">{parent} /</span> : null}
+        {previous ? <span className="min-w-0 shrink-[999] truncate text-ink-3">{previous} →</span> : null}
         <span className="min-w-0 max-w-full shrink-0 truncate font-medium text-ink">{name}</span>
       </span>
       {scope.map((sym) => (

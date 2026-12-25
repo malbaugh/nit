@@ -1,7 +1,7 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { prepareFileTreeInput } from "@pierre/trees";
 import { countsOf } from "./patchFiles";
-import type { Side, TokenDiff } from "./types";
+import type { Prefs, Side, TokenDiff } from "./types";
 
 /**
  * A line the cursor can stop on. `changed` is false for unchanged context lines; `at` is where
@@ -79,6 +79,25 @@ export function rows(file: FileDiffMetadata, full = false): Row[] {
   }
   if (fill) context(nextNew, file.additionLines.length);
   return out;
+}
+
+/** The runs of changed lines on each side, top to bottom. */
+export function changeRuns(file: FileDiffMetadata): { side: Side; start: number; end: number }[] {
+  const runs: { side: Side; start: number; end: number }[] = [];
+  for (const hunk of file.hunks) {
+    let oldLine = hunk.deletionStart;
+    let newLine = hunk.additionStart;
+    for (const part of hunk.hunkContent) {
+      const [del, add] = part.type === "context" ? [part.lines, part.lines] : [part.deletions, part.additions];
+      if (part.type !== "context") {
+        if (del) runs.push({ side: "deletions", start: oldLine, end: oldLine + del - 1 });
+        if (add) runs.push({ side: "additions", start: newLine, end: newLine + add - 1 });
+      }
+      oldLine += del;
+      newLine += add;
+    }
+  }
+  return runs;
 }
 
 /**
@@ -266,6 +285,20 @@ export function inTreeOrder<T extends { name: string }>(files: T[]): T[] {
 
 /** A diff of at most this many characters, both sides counted, is highlighted as it is drawn. */
 export const HIGHLIGHT_AT_ONCE = 100_000;
+
+/**
+ * The file with nothing marked inside its changed lines, for while the token diff is on its way.
+ * Marks given with a file stand in for the ones the highlighter would work out: these are none.
+ */
+export const withoutMarks = (file: FileDiffMetadata): FileDiffMetadata => ({
+  ...file,
+  cacheKey: `${file.cacheKey}:unmarked`,
+  spanDecorations: { additions: {}, deletions: {} },
+});
+
+/** How the highlighter marks what changed inside a line; by syntax, the word diff stands where nit can't read a language. */
+export const lineDiffOf = (inline: Prefs["inlineChanges"]) =>
+  inline === "word" || inline === "syntax" ? ("word-alt" as const) : inline;
 
 /**
  * The file with its syntax-token highlights attached, for nit's patch to Pierre to draw in place

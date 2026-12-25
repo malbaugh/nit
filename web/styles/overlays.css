@@ -29,15 +29,12 @@
   z-index: 50;
   max-width: 500px;
   overflow: auto;
+  overscroll-behavior: none;
   border-radius: var(--radius-card);
   background: var(--overlay);
   box-shadow: var(--shadow-pop);
   font-size: 13px;
   line-height: 20px;
-  transition: opacity 100ms var(--ease-out);
-  @starting-style {
-    opacity: 0;
-  }
 }
 
 .hover-card .md,
@@ -97,111 +94,98 @@
   padding: 8px 16px;
 }
 
-/* The loader (Loading in main.tsx). It fades in after 150ms, so a fast
-   load never flashes it. */
-/* A file whose lines are on their way: said only if they take a moment, as the page's loader is. */
+/* Shows only if the wait is long enough to see: something here for a frame or two reads as a glitch. */
 .coming {
   opacity: 0;
-  animation: fade-in 200ms ease-out 150ms forwards;
+  animation: fade-in 200ms var(--ease-out) 150ms forwards;
 }
 
+/* index.html's first frame of a review: the window's bars and panes, before there is code to draw them. */
+.first-frame {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--canvas);
+}
+.first-title {
+  position: relative;
+  height: 40px;
+  box-shadow: var(--shadow-hairline-b);
+}
+.first-middle {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.first-pane {
+  position: relative;
+  max-width: 36vw;
+}
+.first-pane[data-pane="files"] {
+  box-shadow: var(--shadow-hairline-r);
+}
+.first-pane[data-pane="outline"] {
+  box-shadow: var(--shadow-hairline-l);
+}
+.first-page {
+  flex: 1;
+  background: var(--page);
+}
+.first-strip {
+  height: 36px;
+  box-shadow: var(--shadow-hairline-b);
+}
+.first-status {
+  position: relative;
+  height: 24px;
+  box-shadow: var(--shadow-hairline-t);
+}
+
+/* index.html, for any other page. */
 .loading {
   position: fixed;
   inset: 0;
-  display: grid;
-  /* The first row sits a little above the middle and new rows grow downward, so nothing moves. */
-  justify-content: center;
-  align-content: start;
-  /* The logo sits over the first row, which stays where it was without one. */
-  padding-top: calc(40vh - 60px);
-  background: var(--page);
-  opacity: 0;
-  animation: fade-in 200ms ease-out 150ms forwards;
-}
-
-/* nit's logo, at the left edge of the steps it stands over. */
-.loading-logo {
-  width: 40px;
-  height: 40px;
-  margin-bottom: 20px;
-}
-
-.loading-steps {
-  display: grid;
-  /* Wide enough for a step's detail, so the list doesn't re-center as details arrive. */
-  min-width: min(480px, 100vw - 32px);
-  grid-template-columns: 14px auto auto 1fr;
+  display: flex;
   align-items: center;
-  column-gap: 10px;
-  row-gap: 10px;
+  justify-content: center;
+  gap: 10px;
+  color: var(--ink-3);
+  background: var(--page);
   font-size: 13px;
+  opacity: 0;
+  animation: fade-in 200ms var(--ease-out) 500ms forwards;
 }
 
-.loading-steps li {
-  display: contents;
+/* Work under way (ui/Working.tsx Shimmer): a light passes over its words. The light is a window
+   that slides along, holding the same words brighter and sliding them back as far, so they stay
+   put. Both are transforms: this can run for minutes, and repainting it took a frame's work each frame. */
+.shimmer {
+  position: relative;
+  clip-path: inset(0);
+  color: var(--ink-3);
 }
-
-/* Each part keeps its column, so a row without a detail never shifts the next row over. */
-.loading-steps li > :first-child {
-  grid-column: 1;
+.shimmer > [data-words] {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent 20%, black 50%, transparent 80%);
+  animation: shimmer-pass 1.6s linear infinite;
 }
-
-.loading-steps li > * {
-  transition:
-    opacity 240ms var(--ease-out),
-    transform 240ms var(--ease-out);
-  @starting-style {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-}
-
-.loading-label {
-  grid-column: 2;
-  color: var(--ink-2);
+.shimmer > [data-words]::before {
+  content: attr(data-words);
+  position: absolute;
+  inset: 0;
   white-space: nowrap;
+  color: var(--ink);
+  animation: shimmer-pass 1.6s linear infinite reverse;
 }
 
-.loading-detail {
-  grid-column: 3;
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-
-.loading-time {
-  grid-column: 4;
-  justify-self: end;
-  color: var(--ink-3);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.loading-mark {
-  width: 14px;
-  height: 14px;
-  color: var(--ink-3);
-}
-
-/* Work under way (ui/Working.tsx Shimmer, the loading step being done): a light passes over its words. */
-.shimmer,
-.loading-steps li:not([data-done]) .loading-label {
-  background: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%) 0 0 / 200% 100%;
-  background-clip: text;
-  color: transparent;
-  animation: loading-shimmer 1.6s linear infinite;
-}
-
-.loading-steps li:not([data-done]) .loading-label {
-  grid-column: 2 / 4;
-}
-
-@keyframes loading-shimmer {
+@keyframes shimmer-pass {
   from {
-    background-position: 100% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -100% 0;
+    transform: translateX(100%);
   }
 }
 
@@ -220,23 +204,23 @@
   border-radius: 0.5px;
   background: var(--ink-3);
   opacity: 0.25;
-  animation: loading-pixel 1s linear infinite;
+  animation: loading-pixel 1s linear calc(var(--column, 0ms) + var(--row, 0ms)) infinite;
 }
 
 .pixels i:nth-child(3n + 2) {
-  animation-delay: 110ms;
+  --column: 110ms;
 }
 
 .pixels i:nth-child(3n) {
-  animation-delay: 220ms;
+  --column: 220ms;
 }
 
 .pixels i:nth-child(n + 4) {
-  animation-delay: calc(var(--d, 0ms) + 110ms);
+  --row: 110ms;
 }
 
 .pixels i:nth-child(n + 7) {
-  animation-delay: calc(var(--d, 0ms) + 220ms);
+  --row: 220ms;
 }
 
 @keyframes loading-pixel {
@@ -245,19 +229,6 @@
   }
   60% {
     opacity: 0.25;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .shimmer,
-  .loading-steps li:not([data-done]) .loading-label {
-    animation: none;
-    background: none;
-    color: var(--ink);
-  }
-  .pixels i {
-    animation: none;
-    opacity: 0.6;
   }
 }
 
@@ -337,17 +308,4 @@ body:has([data-key-hints]) .toast-viewport {
 }
 .toast[data-swiping] {
   transition: none;
-}
-
-/* The AI's avatar: a glass sphere of the accent, a lighter
-   bubble and a hue-turned one inside, a highlight top left, and shade at the foot. */
-.marble {
-  background:
-    radial-gradient(circle at 32% 28%, oklch(1 0 0 / 0.85) 0 7%, transparent 20%),
-    radial-gradient(circle at 68% 66%, oklch(from var(--accent) calc(l + 0.12) c h / 0.9) 0 16%, transparent 38%),
-    radial-gradient(circle at 34% 68%, oklch(from var(--accent) l c calc(h + 50) / 0.85) 0 12%, transparent 32%),
-    radial-gradient(circle at 50% 45%, var(--accent) 0 50%, oklch(from var(--accent) calc(l - 0.22) c h) 100%);
-  box-shadow:
-    inset 0 -2px 3px oklch(0 0 0 / 0.35),
-    inset 0 1px 2px oklch(1 0 0 / 0.35);
 }

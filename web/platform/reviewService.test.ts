@@ -19,6 +19,7 @@ Object.assign(globalThis, {
   cancelAnimationFrame: (handle: number) => clearTimeout(handle),
 });
 const { ReviewService } = await import("./reviewService");
+const { fileQuery } = await import("./query");
 // Only the store's initial layout needed it; the theme tests in this run read their own.
 Reflect.deleteProperty(globalThis, "matchMedia");
 const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -95,6 +96,8 @@ function emptyState(): ReviewSlice {
     view: "review",
     suggesting: null,
     prefs: { ...DEFAULT_PREFS },
+    prOpen: false,
+    commitsOpen: false,
     sinceViewed: null,
   };
 }
@@ -544,4 +547,55 @@ test("coming back to an unchanged review says which patch the page has, and keep
   expect(asked.at(-1)).toBe(`review have ${rev}`);
   expect(store.get().files).toEqual(files);
   expect(store.get().data?.files).toHaveLength(2);
+});
+
+/** a.ts of `PATCH` with twenty more lines below its change. */
+const LONG = { old: `one\ntwo\nthree\n${"more\n".repeat(20)}`, new: `one\nTWO\nthree\n${"more\n".repeat(20)}` };
+
+/** Answers what a file is drawn with, so nothing is fetched. */
+function answerFor(queries: QueryClient, rev: string, name: string, text = LONG) {
+  queries.setDefaultOptions({ queries: { staleTime: Number.POSITIVE_INFINITY, retry: false } });
+  queries.setQueryData(fileQuery(rev, name).queryKey, text);
+}
+
+test("the first draw is of the place in the page's address: its file, whole when the line is folded away", async () => {
+  const data = reviewData(PATCH);
+  const { review, store, queries } = setUp({ review: async () => data });
+  answerFor(queries, data.rev, "a.ts");
+  const drawn: { open: string | undefined; isWhole: boolean }[] = [];
+  const watching = store.onDidChange(() => {
+    const s = store.get();
+    if (s.data) drawn.push({ open: s.files[s.current]?.name, isWhole: s.fullFiles.has("a.ts") });
+  });
+  await review.loadReview({ at: { path: "a.ts", line: 15, side: "additions", isWhole: false } });
+  expect(drawn[0]).toEqual({ open: "a.ts", isWhole: true });
+  watching.dispose();
+  review.dispose();
+});
+
+test("a line on screen leaves its file folded, and a comment on a folded one opens it whole at once", async () => {
+  for (const { end, isWhole } of [
+    { end: 2, isWhole: false },
+    { end: 15, isWhole: true },
+  ]) {
+    const data = reviewData(PATCH, [{ ...draft("d", 1), start: end, end }]);
+    const { review, store, queries } = setUp({ review: async () => data });
+    answerFor(queries, data.rev, "a.ts");
+    const first: boolean[] = [];
+    const watching = store.onDidChange(() => store.get().data && first.push(store.get().fullFiles.has("a.ts")));
+    await review.loadReview({ at: { path: "a.ts", line: 2, side: "additions", isWhole: false } });
+    expect(first[0]).toBe(isWhole);
+    watching.dispose();
+    review.dispose();
+  }
+});
+
+test("a review whose file is slow to read is drawn without it, after a moment", async () => {
+  const data = reviewData(PATCH);
+  const { review, store } = setUp({ review: async () => data });
+  const startedAt = performance.now();
+  await review.loadReview({ beside: new Promise(() => {}) });
+  expect(performance.now() - startedAt).toBeLessThan(2_000);
+  expect(store.get().files).toHaveLength(2);
+  review.dispose();
 });

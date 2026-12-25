@@ -10,7 +10,7 @@ export function Field({
 }: InputHTMLAttributes<HTMLInputElement> & { icon?: ReactNode; trailing?: ReactNode; ref?: Ref<HTMLInputElement> }) {
   return (
     <label
-      className={`flex h-7 items-center gap-1.5 rounded-control bg-field px-2 text-ink-3 inset-ring inset-ring-line transition hover:bg-hover focus-within:bg-transparent focus-within:text-ink focus-within:shadow-focus-field ${className}`}
+      className={`flex h-7 items-center gap-1.5 rounded-control bg-field px-2 text-ink-3 hover:bg-hover focus-within:bg-transparent focus-within:text-ink focus-within:shadow-focus-field ${className}`}
     >
       {icon}
       <input

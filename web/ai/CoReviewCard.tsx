@@ -2,13 +2,15 @@ import { type ReactNode, useState } from "react";
 import { isWaiting } from "../platform/draftsService";
 import { IJobService } from "../platform/jobService";
 import { INavigationService } from "../platform/navigationService";
-import { getState, setState, useStore } from "../platform/state";
+import { getState, useStore } from "../platform/state";
 import { type CoReview, LENSES } from "../platform/types";
 import { useService } from "../platform/useService";
+import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { IconButton } from "../ui/IconButton";
 import { ArrowUpRight, Sparks } from "../ui/icons";
 import { basename } from "../ui/paths";
+import { statusItem } from "../ui/statusItem";
 import { Tooltip } from "../ui/Tooltip";
 import { Note } from "./AgentPanel";
 
@@ -50,8 +52,8 @@ export function LensChip({ report }: { report: CoReview }) {
 }
 
 /**
- * One row: a dot for what kind of line it is, a place, and the line itself, on one line. A click
- * opens the whole of it in place, and keyboard focus wraps it too; the arrow opens the file.
+ * One row: a dot for what kind of line it is, a place, and the line itself, two lines of it. A click
+ * opens the whole of it in place, and keyboard focus does too; the arrow opens the file.
  * `whole` is for where there is room to read: the line is all there, and the row itself goes to
  * its place in the code.
  */
@@ -85,7 +87,7 @@ export function Row({
   if (whole)
     return (
       <div
-        className={`flex w-full min-w-0 items-start gap-2 rounded-chip px-2 text-caption leading-5 transition-colors ${onOpen ? "hover:bg-hover focus-within:bg-hover" : ""}`}
+        className={`flex w-full min-w-0 items-start gap-2 rounded-chip px-2 text-caption leading-5 ${onOpen ? "hover:bg-hover focus-within:bg-hover" : ""}`}
       >
         <span aria-hidden className={`mt-[9px] size-1.5 shrink-0 rounded-full ${DOT[dot]}`} />
         {onOpen ? (
@@ -98,13 +100,13 @@ export function Row({
       </div>
     );
   return (
-    <div className="group/row flex w-full min-w-0 items-start gap-2 rounded-chip px-2 text-caption leading-5 transition-colors hover:bg-hover focus-within:bg-hover">
+    <div className="group/row flex w-full min-w-0 items-start gap-2 rounded-chip px-2 text-caption leading-5 hover:bg-hover focus-within:bg-hover">
       <span aria-hidden className={`mt-[9px] size-1.5 shrink-0 rounded-full ${DOT[dot]}`} />
       <button
         type="button"
         aria-expanded={full}
         onClick={() => setFull((f) => !f)}
-        className={`min-w-0 flex-1 py-0.5 text-left outline-none focus-visible:whitespace-normal ${full ? "whitespace-normal" : "truncate"}`}
+        className={`min-w-0 flex-1 py-0.5 text-left text-pretty outline-none ${full ? "" : "line-clamp-2 focus-visible:line-clamp-none"}`}
       >
         {said}
       </button>
@@ -125,7 +127,7 @@ export function Row({
 
 export function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="mt-2">
+    <section className="mt-3 first:mt-1">
       <h4 className="px-2 pb-0.5 text-micro font-medium text-ink-3">{title}</h4>
       {children}
     </section>
@@ -146,16 +148,18 @@ export function useOpen() {
     const changed = getState().files.some((f) => f.name === path);
     if (!changed && !looksLikeFile(path)) return undefined;
     return () => {
-      setState({ agentOpen: false });
       // A place named without a line (or with one that didn't parse) opens at the file's top.
       navigation.openLocation({ path, line: typeof line === "number" && Number.isFinite(line) ? line : 1 });
     };
   };
 }
 
+/** The files a report lists before the rest wait behind a button: a large review reads dozens. */
+const READ_SHOWN = 4;
+
 /**
- * What a co-review covered, as a compact card: the files it read and what it followed, what it
- * let go and why, what no test covers, and what it still couldn't check. Every path in it was checked against the diff.
+ * What a co-review covered. First what is left for you: what it couldn't check, and what no test
+ * covers. Then what it let go and why, what it followed, and the files it read. Every path in it was checked against the diff.
  */
 export function CoReviewCard({
   report: r,
@@ -166,6 +170,9 @@ export function CoReviewCard({
   bare?: boolean;
 }) {
   const open = useOpen();
+  const [allRead, setAllRead] = useState(false);
+  // One more row takes no more room than the button that would show it.
+  const isFolded = !allRead && r.covered.length > READ_SHOWN + 1;
   const couldnt = r.unchecked.length + (r.unread.length ? 1 : 0);
   const untested = r.untested ?? [];
   // A report saved before nit read the change's structure has none.
@@ -177,6 +184,39 @@ export function CoReviewCard({
           <Note text={r.summary} />
         </p>
       ) : null}
+      {couldnt ? (
+        <Group title="Couldn't check">
+          {r.unchecked.map((u) => (
+            <Row
+              key={`${u.path}:${u.what}`}
+              dot="unchecked"
+              place={u.path ? basename(u.path) : undefined}
+              line={<Note text={u.what} />}
+              onOpen={open(u.path)}
+            />
+          ))}
+          {r.unread.length ? (
+            <Row
+              dot="unchecked"
+              line={`Didn't say it read ${r.unread.map(basename).join(", ")}`}
+              onOpen={open(r.unread[0] ?? null)}
+            />
+          ) : null}
+        </Group>
+      ) : null}
+      {untested.length ? (
+        <Group title="Not tested">
+          {untested.map((u) => (
+            <Row
+              key={`${u.path}:${u.what}`}
+              dot="unchecked"
+              place={u.path ? basename(u.path) : undefined}
+              line={<Note text={u.what} />}
+              onOpen={open(u.path)}
+            />
+          ))}
+        </Group>
+      ) : null}
       {structure ? (
         <Group title="Structure">
           <Row dot="checked" line={<Note text={structure.said} />} />
@@ -187,27 +227,6 @@ export function CoReviewCard({
               place={n.path ? `${basename(n.path)}${n.line ? `:${n.line}` : ""}` : undefined}
               line={<Note text={n.note} />}
               onOpen={open(n.path, n.line)}
-            />
-          ))}
-        </Group>
-      ) : null}
-      {r.covered.length || r.traced.length ? (
-        <Group title="Checked">
-          {r.covered.map((c) => (
-            <Row
-              key={c.path}
-              dot="checked"
-              place={basename(c.path)}
-              line={<Note text={c.note} />}
-              onOpen={open(c.path)}
-            />
-          ))}
-          {r.traced.map((t) => (
-            <Row
-              key={t.what}
-              dot="checked"
-              line={<Note text={t.what} />}
-              onOpen={open(t.evidence[0]?.split(":")[0] ?? null, Number(t.evidence[0]?.split(":")[1]?.split("-")[0]))}
             />
           ))}
         </Group>
@@ -244,36 +263,33 @@ export function CoReviewCard({
           ))}
         </Group>
       ) : null}
-      {untested.length ? (
-        <Group title="Tests">
-          {untested.map((u) => (
+      {r.traced.length ? (
+        <Group title="Followed beyond the diff">
+          {r.traced.map((t) => (
             <Row
-              key={`${u.path}:${u.what}`}
-              dot="unchecked"
-              place={u.path ? basename(u.path) : undefined}
-              line={<Note text={u.what} />}
-              onOpen={open(u.path)}
+              key={t.what}
+              dot="checked"
+              line={<Note text={t.what} />}
+              onOpen={open(t.evidence[0]?.split(":")[0] ?? null, Number(t.evidence[0]?.split(":")[1]?.split("-")[0]))}
             />
           ))}
         </Group>
       ) : null}
-      {couldnt ? (
-        <Group title="Couldn't check">
-          {r.unchecked.map((u) => (
+      {r.covered.length ? (
+        <Group title="Files read">
+          {(isFolded ? r.covered.slice(0, READ_SHOWN) : r.covered).map((c) => (
             <Row
-              key={`${u.path}:${u.what}`}
-              dot="unchecked"
-              place={u.path ? basename(u.path) : undefined}
-              line={<Note text={u.what} />}
-              onOpen={open(u.path)}
+              key={c.path}
+              dot="checked"
+              place={basename(c.path)}
+              line={<Note text={c.note} />}
+              onOpen={open(c.path)}
             />
           ))}
-          {r.unread.length ? (
-            <Row
-              dot="unchecked"
-              line={`Didn't say it read ${r.unread.map(basename).join(", ")}`}
-              onOpen={open(r.unread[0] ?? null)}
-            />
+          {isFolded ? (
+            <Button tone="ghost" size="sm" className="ml-2" onClick={() => setAllRead(true)}>
+              {`Show ${r.covered.length - READ_SHOWN} more`}
+            </Button>
           ) : null}
         </Group>
       ) : null}
@@ -289,7 +305,7 @@ export function CoReviewCard({
           </ul>
         </details>
       ) : null}
-      <p className="mt-2 truncate px-2 text-micro text-ink-3">
+      <p className="mt-3 px-2 text-micro text-pretty text-ink-3">
         {r.guidelines.inline.length || r.guidelines.indexed
           ? `Guidelines from the base branch: ${r.guidelines.inline.length} in full${r.guidelines.indexed ? `, ${r.guidelines.indexed} more on request` : ""}`
           : "No project guidelines"}
@@ -317,18 +333,15 @@ export function CoReviewStatus() {
         type="button"
         aria-label={`Co-review: ${headline(report, waiting).toLowerCase()}. ${readLine(report)}`}
         onClick={() => jobs.openCoReview()}
-        className="flex h-7 items-center gap-1.5 rounded-control px-2 text-body text-ink-2 tabular-nums transition-colors hover:bg-hover hover:text-ink"
+        className={statusItem()}
       >
         <Sparks width={14} height={14} className={waiting ? "text-accent-ink" : "text-green"} />
         {/* What waits on you, in words; with nothing waiting, how much it read. */}
         {waiting ? (
-          <span>
-            {waiting} <span className="@max-[23rem]/foot:hidden">to answer</span>
-          </span>
+          <span>{waiting} to answer</span>
         ) : (
           <span>
-            <span className="@max-[23rem]/foot:hidden">Read </span>
-            {report.covered.length}/{report.files}
+            Co-review read {report.covered.length}/{report.files}
           </span>
         )}
       </button>

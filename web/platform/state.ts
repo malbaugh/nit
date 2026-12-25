@@ -1,6 +1,7 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
 import type { AgentNews, AnswerAt } from "./agentNews";
 import type { LicenseStatus } from "./api";
+import { lastSeen, panelInAddress, searchInAddress, settingsPageInAddress } from "./lastSeen";
 import { initialLayout } from "./layoutService";
 import { initialPreferences } from "./preferencesService";
 import { type StatePatch, Store, useStoreSelector } from "./store";
@@ -91,7 +92,7 @@ export type State = {
   data: ReviewData | null;
   /** The first load's steps so far; the last one is running until it is done. */
   loading: LoadStep[];
-  error: string | null;
+  error: { message: string; isStopped: boolean } | null;
   files: FileDiffMetadata[];
   current: number;
   style: Style;
@@ -116,8 +117,6 @@ export type State = {
   quietCursor: Point | null;
   /** The diff on screen has room for two columns: Toggle split is off while it hasn't. */
   splitFits: boolean;
-  /** The pull request panel is to open at your review, its verdict in view: a verdict was picked elsewhere. */
-  prAtReview: boolean;
   editing: string | null;
   /** The comment last gone to: a new object each time, so going to it again brings it up again. */
   shown: { id: string } | null;
@@ -195,6 +194,14 @@ export type State = {
   /** The last co-review's card, open from the file list's foot or the toast that ends one. */
   /** The pull request drawer: description and checks. */
   prOpen: boolean;
+  /** The commits of the review are shown in place of the code. */
+  commitsOpen: boolean;
+  /** The commit the Commits page shows; none for the newest. */
+  pickedCommit: string | null;
+  /** The box that submits your review, open from the title bar. */
+  submitOpen: boolean;
+  /** Which files the left pane lists; null until picked: the changed ones, or every file when nothing changed. */
+  fileScope: "changed" | "all" | null;
   /** Where the Review sheet opens: at your questions, from the sidebar's button. */
   reviewAt: "questions" | null;
   /** Claude's co-review or question in progress, or the last one. */
@@ -244,7 +251,6 @@ const initialState: State = {
   anchor: null,
   quietCursor: null,
   splitFits: true,
-  prAtReview: false,
   editing: null,
   shown: null,
   focused: null,
@@ -252,14 +258,14 @@ const initialState: State = {
   palette: null,
   peek: null,
   rev: "",
-  reviewOpen: false,
+  reviewOpen: panelInAddress() === "review",
   reviewSummary: "",
   reviewVerdict: "COMMENT",
   reviewWaiting: false,
   reviewPosting: false,
   reviewNotPosted: null,
   postNow: {},
-  settingsOpen: false,
+  settingsOpen: panelInAddress() === "settings",
   update: null,
   whatsNew: null,
   unreachable: false,
@@ -268,9 +274,9 @@ const initialState: State = {
   updateOpen: false,
   license: null,
   settingsSection: "appearance",
-  settingsPage: "appearance",
-  searchOpen: false,
-  search: { query: "", regex: false, caseSensitive: false },
+  settingsPage: (panelInAddress() === "settings" && settingsPageInAddress()) || "appearance",
+  searchOpen: searchInAddress() !== null,
+  search: searchInAddress() ?? { query: "", regex: false, caseSensitive: false },
   marking: false,
   signIn: null,
   asks: [],
@@ -278,8 +284,12 @@ const initialState: State = {
   browse: null,
   agent: null,
   agentActivity: [],
-  agentOpen: false,
-  prOpen: false,
+  agentOpen: panelInAddress() === "ai",
+  prOpen: panelInAddress() === "pr",
+  commitsOpen: panelInAddress() === "commits",
+  pickedCommit: null,
+  submitOpen: false,
+  fileScope: null,
   reviewAt: null,
   job: null,
   asking: null,
@@ -290,7 +300,7 @@ const initialState: State = {
   answering: null,
   conflict: { path: null, at: 0, picks: {}, undo: [] },
   suggesting: null,
-  github: null,
+  github: lastSeen?.github ?? null,
   stale: null,
   freshComments: new Set(),
   fullFiles: new Set(),

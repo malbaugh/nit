@@ -15,7 +15,16 @@ const MAX_LINES = 3;
 type Paint = { gutter: string; number: string; code: string; bar: string | null };
 /** A pinned line. `offset` is below zero while the end of its scope pushes it out of the top. */
 type Pin = { symbol: Sym; offset: number; paint: Paint | undefined };
-type Shown = { symbols: Sym[]; key: string; pins: Pin[]; gutter: number; pad: number; lineHeight: number };
+type Shown = {
+  symbols: Sym[];
+  key: string;
+  pins: Pin[];
+  gutter: number;
+  pad: number;
+  lineHeight: number;
+  /** The gap the diff opens with, while it is in view: it names the scope itself, and nothing is pinned over it. */
+  gap: { symbol: Sym; top: number; height: number; left: number } | null;
+};
 
 // The new side's lines: not the split view's old column, not a removed line.
 const NEW_SIDE = "code:not([data-deletions])";
@@ -29,6 +38,24 @@ function lineAt(lines: NodeListOf<HTMLElement>, top: number, y: number) {
     return { row, line: Number(row.dataset.line), top: box.top - top, bottom: box.bottom - top, box };
   }
   return null;
+}
+
+/**
+ * The folded lines above the first line of the diff, until they have scrolled off far enough for a pinned
+ * line to take their place. `left` is where the new side's code starts, or after the gap's own words.
+ */
+function openingGap(
+  root: ShadowRoot,
+  lines: NodeListOf<HTMLElement>,
+  first: NonNullable<ReturnType<typeof lineAt>>,
+  view: DOMRect,
+) {
+  if (first.row !== lines[0] || first.top <= first.box.height) return null;
+  const words = root.querySelector("[data-separator-first] [data-unmodified-lines]")?.getBoundingClientRect();
+  const row = root.querySelector("[data-separator-first]")?.getBoundingClientRect();
+  if (!words || !row?.height) return null;
+  const code = first.box.left + (Number.parseFloat(getComputedStyle(first.row).paddingLeft) || 0);
+  return { top: row.top - view.top, height: row.height, left: Math.max(code, words.right + 16) - view.left };
 }
 
 /** The colours line `line` has in the diff, when it's drawn (lines far off screen aren't). */
@@ -81,7 +108,20 @@ export function StickyScope({
       const top = scroller.getBoundingClientRect();
       const first = rows && lineAt(rows, top.top, 0);
       let next: Shown | null = null;
-      if (root && rows && first) {
+      const opening = root && rows && first ? openingGap(root, rows, first, top) : null;
+      if (first && opening) {
+        const symbol = scopes.findLast((s) => s.nameLine < first.line && first.line <= s.endLine);
+        const gap = symbol ? { symbol, ...opening } : null;
+        next = gap && {
+          symbols,
+          key: `gap:${symbol?.line}:${gap.top}:${gap.left}:${gap.height}`,
+          pins: [],
+          gutter: 0,
+          pad: 0,
+          lineHeight: first.box.height,
+          gap,
+        };
+      } else if (root && rows && first) {
         const lineHeight = first.box.height;
         const pins: Pin[] = [];
         let after = 0;
@@ -117,6 +157,7 @@ export function StickyScope({
             gutter,
             pad: Number.parseFloat(getComputedStyle(first.row).paddingLeft) || 0,
             lineHeight,
+            gap: null,
           };
         }
       }
@@ -143,6 +184,24 @@ export function StickyScope({
   // Measured in another file: its lines aren't pinned over this one while this one is measured.
   if (shown?.symbols !== symbols || !shown) return null;
   const lang = langFor(path);
+  if (shown.gap) {
+    const { symbol, top, height, left } = shown.gap;
+    return (
+      <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+        <button
+          type="button"
+          title={`Go to ${symbol.name}`}
+          onClick={() => onJump(symbol)}
+          className="pointer-events-auto absolute right-3.5 flex items-center opacity-70 hover:opacity-100"
+          style={{ top, height, left }}
+        >
+          <span className="min-w-0 truncate text-left">
+            <CodeBlock source={(lines[symbol.nameLine - 1] ?? symbol.name).trim()} lang={lang} />
+          </span>
+        </button>
+      </div>
+    );
+  }
   const last = shown.pins[shown.pins.length - 1];
   return (
     <div className="sticky-scope pointer-events-none absolute inset-x-0 top-0 z-10">

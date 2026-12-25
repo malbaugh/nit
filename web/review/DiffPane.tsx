@@ -11,7 +11,7 @@ import {
 } from "@pierre/diffs";
 import { CodeView, type CodeViewHandle, useStableCallback } from "@pierre/diffs/react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AskAnnotation, AskChip } from "../ai/Ask";
 import { CoReviewNoteRow } from "../ai/CoReviewNote";
 import { coReviewNotesFor } from "../ai/coReviewNotes";
@@ -20,15 +20,24 @@ import { createCounter } from "../base/createCounter";
 import { onDom } from "../base/event";
 import { hashText } from "../base/hash";
 import { DraftAnnotation } from "../conversation/Comments";
-import { MESSAGE_WIDTH, MessageSlot } from "../conversation/Message";
+import { MessageSlot } from "../conversation/Message";
 import { CheckAnnotationRow } from "../conversation/PullRequest";
 import { ThreadAnnotation } from "../conversation/Threads";
 import { type At, api } from "../platform/api";
 import { otherThanPullRequest } from "../platform/bases";
 import { IDraftsService } from "../platform/draftsService";
 import { IHoverService } from "../platform/hoverService";
-import { ILayoutService, isFilesPanelShown, isOutlinePanelShown } from "../platform/layoutService";
-import { rowIndexOf, rows, rowsBetween, rowText, stats, withTokenDiff } from "../platform/lines";
+import { ILayoutService } from "../platform/layoutService";
+import {
+  lineDiffOf,
+  rowIndexOf,
+  rows,
+  rowsBetween,
+  rowText,
+  stats,
+  withoutMarks,
+  withTokenDiff,
+} from "../platform/lines";
 import { ILookupService } from "../platform/lookupService";
 import { enclosingSymbolsOf, INavigationService } from "../platform/navigationService";
 import { INotificationService } from "../platform/notificationService";
@@ -43,17 +52,22 @@ import { useService, useServices } from "../platform/useService";
 import { IViewedService } from "../platform/viewedService";
 import { Button, ButtonKey } from "../ui/Button";
 import { Chip } from "../ui/Chip";
-import { AlignJustify, ArrowDown, Check, PixelDiff, ViewColumns2 } from "../ui/icons";
+import { AlignJustify, Check, PixelDiff, ViewColumns2 } from "../ui/icons";
+import { LineCounts } from "../ui/LineCounts";
 import { opensMenu, RightClick, selectionOf } from "../ui/Menu";
 import { basename } from "../ui/paths";
 import { Segmented, TextSegmented } from "../ui/Segmented";
 import { Spinner } from "../ui/Spinner";
 import { Tooltip } from "../ui/Tooltip";
+import { ChangeRuler } from "./ChangeRuler";
 import { HIGHLIGHTER } from "./Code";
 import {
   CODE_SCROLL,
   DIFF_CSS,
   findRow,
+  followScroll,
+  lineOf,
+  restCursor,
   revealIn,
   SPLIT_MIN,
   setSplitFits,
@@ -63,13 +77,13 @@ import {
 import { ChangeStepper, FileActions } from "./FileHeaderParts";
 import { FilePath } from "./FilePath";
 import { FocusBar } from "./Focus";
-import { FilesToggle } from "./files/FileList";
 import { ImageDiff } from "./ImageDiff";
 import { hasPixelDiff, isImage } from "./images";
 import { draggedRange, lineMenu, selectionEnd } from "./line-menu";
-import { OutlineToggle } from "./outline/Outline";
+import { NoLines } from "./NoLines";
 import { openPackage } from "./PackageCard";
 import { PeekAnnotation } from "./Peek";
+import { useIsColoured } from "./pool";
 import { SelectionBar } from "./SelectionBar";
 import { StaleBar } from "./StaleBar";
 import { StickyScope } from "./StickyScope";
@@ -98,9 +112,7 @@ function SuggestingBar() {
   if (!sg) return null;
   return (
     <MessageSlot>
-      <div
-        className={`flex min-h-9 ${MESSAGE_WIDTH} flex-wrap items-center gap-x-3 gap-y-1 rounded-card bg-surface py-1.5 pr-2 pl-3 text-body shadow-focus-card`}
-      >
+      <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 border-y border-accent bg-canvas py-1.5 pr-2 pl-3 text-body">
         <span className="text-ink">
           Suggesting a change to {sg.start === sg.end ? `line ${sg.start}` : `lines ${sg.start}–${sg.end}`}
         </span>
@@ -167,6 +179,9 @@ function tokenAt(side: Side, line: number): At | null {
 const isOnNumber = (e: Event) =>
   e.composedPath().some((n) => n instanceof Element && n.matches("[data-column-number]"));
 
+/** What says something about the cursor's line would be gone before the click on it lands. */
+const isAboutCursor = (e: Event) => e.target instanceof Element && e.target.closest("[data-about-cursor]") !== null;
+
 /** The cursor stays where it is, undrawn, and its range is let go. */
 const quietCursor = () =>
   setState((s) => (s.cursor && s.cursor !== s.quietCursor ? { quietCursor: s.cursor, anchor: null } : {}));
@@ -191,9 +206,9 @@ const IMAGE_OPTIONS = [
 function useSinceViewed(file: FileDiffMetadata | null, on: boolean) {
   const review = useService(IReviewService);
   const notifications = useService(INotificationService);
-  const [diff, setDiff] = useState<FileDiffMetadata | null>(null);
+  // Kept with its file, so the last one's is never drawn for this one.
+  const [since, setSince] = useState<{ file: FileDiffMetadata; diff: FileDiffMetadata } | null>(null);
   useEffect(() => {
-    setDiff(null);
     if (!file || !on) return;
     let alive = true;
     void Promise.all([api.viewedText(file.name), review.getFileContents(file)]).then(
@@ -203,12 +218,13 @@ function useSinceViewed(file: FileDiffMetadata | null, on: boolean) {
           setState({ sinceViewed: null });
           return notifications.error("nit didn't keep this file as you viewed it, so it can't show just what changed.");
         }
-        setDiff(
-          parseDiffFromFile(
+        setSince({
+          file,
+          diff: parseDiffFromFile(
             { name: file.name, contents: then.text, cacheKey: `viewed:${file.name}:${hashText(then.text)}` },
             { name: file.name, contents: now.new },
           ),
-        );
+        });
       },
       (e) => {
         if (!alive) return;
@@ -220,7 +236,7 @@ function useSinceViewed(file: FileDiffMetadata | null, on: boolean) {
       alive = false;
     };
   }, [file, on, notifications, review]);
-  return diff;
+  return on && since?.file === file ? since.diff : null;
 }
 
 export function DiffPane() {
@@ -270,13 +286,14 @@ export function DiffPane() {
     enabled: !!file && prefs.inlineChanges === "syntax" && !sinceOn,
   });
   const tokens = tokenQuery.data;
-  // No inline marks until the answer is in, so the word diff never flashes before the token one.
-  const awaitingTokens = tokenQuery.isLoading;
-  const shown = file && tokens ? withTokenDiff(file, tokens) : file;
+  // No marks inside a line until the answer is in, so the word diff never flashes before the token one.
+  const shown = file && tokens ? withTokenDiff(file, tokens) : file && tokenQuery.isLoading ? withoutMarks(file) : file;
+  const isColoured = useIsColoured(sinceDiff ?? shown);
   // Where the code scrolls: for the sticky scope lines and the pane width: where the code scrolls.
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const containerRef = useStableCallback((node: HTMLElement | null) => {
     node?.setAttribute("data-diff-scroll", "");
+    node?.setAttribute("data-ruled", "");
     setScroller(node);
   });
   // The keys that switch to split view ask whether it fits (doesSplitFit), so the store hears it too.
@@ -292,13 +309,9 @@ export function DiffPane() {
     preferredHighlighter: HIGHLIGHTER,
     expandUnchanged: full,
     diffIndicators: prefs.indicators,
-    lineDiffType: awaitingTokens
-      ? ("none" as const)
-      : prefs.inlineChanges === "word" || prefs.inlineChanges === "syntax"
-        ? ("word-alt" as const)
-        : prefs.inlineChanges,
+    lineDiffType: lineDiffOf(prefs.inlineChanges),
     overflow: prefs.wrap ? ("wrap" as const) : ("scroll" as const),
-    hunkSeparators: "line-info" as const,
+    hunkSeparators: "line-info-basic" as const,
     disableFileHeader: true,
     enableGutterUtility: true,
     enableLineSelection: true,
@@ -393,8 +406,6 @@ export function DiffPane() {
   const checkNotes = useStore((s) => (s.github?.status === "ready" ? s.github.annotations : null));
   const outline = useOutline(file?.name, file?.prevName);
   const newText = useQuery({ ...fileQuery(rev, file?.name ?? "", file?.prevName), enabled: !!file }).data?.new;
-  const sidebar = useStore(isFilesPanelShown);
-  const outlineOpen = useStore(isOutlinePanelShown);
 
   // What the last co-review said about this file short of a comment, on the lines it was about.
   const report = useStore((s) => s.data?.coreview ?? null);
@@ -449,12 +460,22 @@ export function DiffPane() {
     return { start: from.line, side: from.side, end: cursor.line, endSide: cursor.side };
   }, [cursor, anchor, quiet, suggestingHere]);
 
-  // A click anywhere quiets the cursor line. A right click, and the click that picks a menu's row
+  useEffect(() => {
+    if (!scroller) return;
+    const following = followScroll(scroller);
+    return () => following.dispose();
+  }, [scroller]);
+
+  // A click anywhere quiets the cursor line, and one on code moves it there, still undrawn: c and
+  // the lookups act on the line you clicked last. A right click, and the click that picks a menu's row
   // or closes it, keep the lines selected; a line number's own click says what is selected
   // (onLineSelected), and quieting the line under it would lose that click.
   useEffect(() => {
     const quieting = onDom(document, "pointerdown", (e) => {
-      if (!isOnNumber(e) && !opensMenu(e) && !document.querySelector("[role=menu]")) quietCursor();
+      if (isOnNumber(e) || isAboutCursor(e) || opensMenu(e) || document.querySelector("[role=menu]")) return;
+      const at = lineOf(e);
+      if (at) restCursor(at);
+      else quietCursor();
     });
     // Control-click on a Mac opens the menu, but Pierre takes it as a click that selects the line.
     const menuing = onDom(document, "pointerdown", (e) => opensMenu(e) && isOnNumber(e) && e.stopPropagation(), true);
@@ -467,14 +488,16 @@ export function DiffPane() {
   // The cursor is brought into view when it moves, or when its line comes in. A reload that brings
   // the same file anew leaves you where you are: CodeView keeps the lines on screen in place.
   const revealed = useRef<{ path: string; cursor: Point; isIn: boolean } | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!cursor || !file) return;
     const last = revealed.current;
     const s = getState();
     const isIn = rowIndexOf(rows(file, s.fullFiles.has(file.name)), cursor) !== -1;
     revealed.current = { path: file.name, cursor, isIn };
     const stays = last?.path === file.name && last.isIn && (last.cursor === cursor || cursor === s.quietCursor);
-    if (!stays) revealIn(codeView.current, file.name, cursor.line, cursor.side);
+    // Before the paint, so the file is never seen at another place first; and once React is done with
+    // this draw, because CodeView draws the comments of the lines it scrolls to through React.
+    if (!stays) queueMicrotask(() => revealIn(codeView.current, file.name, cursor.line, cursor.side));
   }, [cursor, file]);
   usePagedCode(codeView, file?.name);
 
@@ -493,7 +516,9 @@ export function DiffPane() {
     ) : "suggesting" in a.metadata ? (
       <SuggestingBar />
     ) : "peek" in a.metadata ? (
-      <PeekAnnotation />
+      <MessageSlot>
+        <PeekAnnotation />
+      </MessageSlot>
     ) : "ci" in a.metadata ? (
       <CheckAnnotationRow id={a.metadata.ci} />
     ) : "note" in a.metadata ? (
@@ -538,11 +563,17 @@ export function DiffPane() {
   // A big review's file whose lines are still on their way: only its header and counts are here.
   const isComing = !sinceDiff && !file.hunks.length && add + del > 0;
   const image = isImage(file.name);
-  // A rename says so: "Moved" when only the folder changed, and a file renamed with nothing
-  // changed inside shows where it came from instead of an empty diff.
+  // A rename says so: "Moved" when only the folder changed.
   const from = file.prevName && file.prevName !== file.name ? file.prevName : null;
   const moved = !!from && basename(from) === basename(file.name);
-  const untouched = !!from && file.type === "rename-pure" && !full && !image;
+  // A binary, an empty file, a rename or a permission: there are no lines to draw, on either side.
+  const lineless = !image && !sinceDiff && !file.hunks.length && !isComing && !(full && file.type === "rename-pure");
+  const layoutShown =
+    focus || lineless || (image && !hasPixelDiff(file))
+      ? "hidden"
+      : image
+        ? "flex"
+        : "flex @max-[43.75rem]/pane:hidden";
   // Which function or class the cursor is in, from the side it's on.
   const scope = cursor
     ? enclosingSymbolsOf(cursor.side === "additions" ? outline?.new : outline?.old, cursor.line).slice(-2)
@@ -551,27 +582,25 @@ export function DiffPane() {
   return (
     <main className="@container/pane flex min-w-0 flex-1 flex-col bg-page">
       <header
-        className={`flex h-12 shrink-0 items-center gap-2 shadow-hairline-b @2xl/pane:gap-3 ${
+        className={`relative z-20 flex h-9 shrink-0 items-center gap-2 shadow-hairline-b ${
           // In focus mode its ends line up with the code's column.
-          focus ? "px-[max(0.75rem,calc((100%-60rem)/2))]" : "px-3 @2xl/pane:px-4"
+          focus ? "px-[max(0.75rem,calc((100%-60rem)/2))]" : "pr-1.5 pl-3"
         }`}
       >
-        {sidebar || focus ? null : <FilesToggle />}
-        <FilePath path={file.name} previous={from && !moved ? basename(from) : undefined} scope={scope} />
+        <FilePath path={file.name} previous={from && !moved && !lineless ? basename(from) : undefined} scope={scope} />
         {from ? (
           <Chip tone="accent" title={`Was ${from}`} className="@max-lg/pane:hidden">
             {moved ? "Moved" : "Renamed"}
           </Chip>
         ) : null}
-        {image || untouched ? null : (
-          <Chip mono className="gap-1.5 @max-lg/pane:hidden">
-            <span className="text-green">+{add}</span>
-            <span className="text-red">−{del}</span>
-          </Chip>
-        )}
-        <StaleBar />
+        {/* The title bar has it, and focus mode has no title bar. */}
+        {focus ? <StaleBar /> : null}
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {/* Not after the path: the name of what the cursor is in ends it, and changes as you move. */}
+          {image || lineless ? null : (
+            <LineCounts add={add} del={del} className="pr-1.5 text-caption @max-lg/pane:hidden" />
+          )}
           <ChangeStepper file={file} full={full} />
           {changedSince ? (
             <span className="flex @max-md/pane:hidden">
@@ -586,10 +615,11 @@ export function DiffPane() {
               />
             </span>
           ) : null}
-          {/* Too narrow for two columns, the diff is unified whatever the choice, so the choice hides. */}
-          <span className={focus ? "hidden" : "flex @max-[43.75rem]/pane:hidden"}>
+          {/* Too narrow for two columns, the diff is unified whatever the choice, so the choice hides. A picture keeps its own. */}
+          <span className={layoutShown}>
             {hasPixelDiff(file) ? (
               <Segmented
+                size="sm"
                 label="Picture layout"
                 value={imageDiff ? "diff" : style}
                 options={IMAGE_OPTIONS}
@@ -597,6 +627,7 @@ export function DiffPane() {
               />
             ) : (
               <Segmented
+                size="sm"
                 label="Diff layout"
                 value={style}
                 options={STYLE_OPTIONS}
@@ -607,13 +638,15 @@ export function DiffPane() {
           <FileActions file={file} full={full} image={image} />
           <Tooltip label={viewed ? "Mark as not viewed" : "Mark as viewed"} keys="v">
             <Toggle
+              // One box per file: the last file's mark would fade out on the next.
+              key={file.name}
               pressed={viewed}
               onPressedChange={() => viewedMarks.toggleCurrentFileViewed()}
-              className="group/viewed flex h-7 items-center gap-1.5 rounded-control bg-surface pr-2.5 pl-2 text-body font-medium text-ink-2 shadow-raised @max-xl/pane:pr-2 transition active:scale-97 data-pressed:bg-green-tint data-pressed:text-green-ink data-pressed:shadow-none data-pressed:inset-ring data-pressed:inset-ring-green/30 hover:text-ink data-pressed:hover:text-green-ink"
+              className="group/viewed flex h-6 items-center gap-1.5 rounded-control px-1.5 text-caption font-medium text-ink-2 active:scale-97 hover:bg-hover hover:text-ink data-pressed:text-green-ink"
             >
               <span
                 aria-hidden
-                className="flex size-3.5 items-center justify-center rounded-chip inset-ring inset-ring-ink-3 transition group-data-pressed/viewed:bg-green group-data-pressed/viewed:text-page group-data-pressed/viewed:inset-ring-0"
+                className="flex size-3.5 items-center justify-center rounded-chip inset-ring inset-ring-ink-3 group-data-pressed/viewed:bg-green group-data-pressed/viewed:text-page group-data-pressed/viewed:inset-ring-0"
               >
                 {viewed ? <Check width={12} height={12} weight="bold" /> : null}
               </span>
@@ -621,40 +654,40 @@ export function DiffPane() {
             </Toggle>
           </Tooltip>
         </div>
-        {outlineOpen || focus ? null : <OutlineToggle />}
       </header>
       <FindingsBar />
-      {/* Focus mode keeps the code to a column a line can be read across. */}
-      <div className={`relative min-h-0 flex-1 ${focus ? "mx-auto w-full max-w-[60rem] shadow-hairline-x" : ""}`}>
+      {/* Focus mode keeps the code to a column a line can be read across. Its own layer: the ruler in it
+          stays under the lines of the header and of the pane beside. */}
+      <div
+        className={`relative isolate min-h-0 flex-1 ${focus ? "mx-auto w-full max-w-[60rem] shadow-hairline-x" : ""}`}
+      >
         {image ? (
-          <div className="h-full overflow-auto" data-diff-scroll="">
+          <div className="h-full overflow-auto overscroll-none" data-diff-scroll="">
             <ImageDiff file={file} layout={style} diff={imageDiff} />
           </div>
-        ) : untouched ? (
-          <div className="grid h-full place-items-center px-6">
-            <div className="flex max-w-full flex-col items-center gap-2 text-center">
-              <p className="text-reading font-medium text-ink">
-                {moved ? "Moved" : "Renamed"}, with nothing changed inside
-              </p>
-              <code className="mt-1 max-w-full font-mono text-caption break-all text-ink-3 line-through decoration-line-strong">
-                {from}
-              </code>
-              <ArrowDown width={14} height={14} className="text-ink-3" />
-              <code className="max-w-full font-mono text-caption break-all text-ink">{file.name}</code>
-            </div>
-          </div>
+        ) : lineless ? (
+          <NoLines key={file.name} file={file} />
         ) : (
-          <RightClick resolve={(target) => lineMenu(target, services)} className="relative h-full">
+          <RightClick resolve={(target) => lineMenu(target, services)} className="relative h-full pr-3.5">
             <StickyScope
+              // Measured afresh in each layout: the new side starts elsewhere in one column than in two.
+              key={options.diffStyle}
               scroller={scroller}
               path={file.name}
               symbols={sinceOn ? null : outline?.new}
               source={newText}
               onJump={(sym) => void navigation.revealSymbol(sym, "additions")}
             />
+            <ChangeRuler
+              view={codeView}
+              scroller={scroller}
+              file={sinceDiff ?? shown ?? file}
+              notes={items[0]?.annotations ?? []}
+            />
             <CodeView<Meta, undefined>
               ref={codeView}
-              className={CODE_SCROLL}
+              // Unseen, not hidden: what is written in it keeps the focus it was given.
+              className={isColoured ? CODE_SCROLL : `${CODE_SCROLL} opacity-0`}
               containerRef={containerRef}
               items={items}
               options={options}

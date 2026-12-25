@@ -4,6 +4,16 @@ Read the pull request beside the code: its description, its checks, and where yo
 
 `key:pull-request` opens it: the description, the checks and the lines CI flagged, and where your last review stands.
 
+## What to read, in order
+
+The Overview lists the changed files in the order to read them, and **Start reading** opens the first one you haven't viewed.
+
+- **Look closely**: what can break. Each file says why: how many places outside the change use it, and how much of it no test uses.
+- **Code**: the rest of the code, by part of the codebase. Open a part to see its files.
+- **Skim**: tests, docs, and what was only moved, reformatted or generated.
+
+Tick a file or a whole part to mark it viewed.
+
 ## Threads
 
 Comments already on the pull request show in the diff, on their lines. `key:next-comment` and `key:prev-comment` move between them, `key:reply` replies, and `key:resolve` resolves a thread or opens it again.

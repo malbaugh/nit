@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import {
   changeAt,
+  changeRuns,
   diffLineAt,
   firstInRange,
   inTreeOrder,
@@ -28,6 +29,11 @@ test("rows walk context, deletions then additions with the right line numbers", 
   } as unknown as FileDiffMetadata;
   const got = rows(file).map((r) => `${r.side[0]}${r.line}${r.changeStart ? "*" : ""}`);
   expect(got).toEqual(["a1", "a2", "d3*", "a3", "a4", "a5"]);
+  // The same change as runs, for the ruler: each side's lines, first to last.
+  expect(changeRuns(file)).toEqual([
+    { side: "deletions", start: 3, end: 3 },
+    { side: "additions", start: 3, end: 4 },
+  ]);
 });
 
 test("full rows fill the unchanged lines around hunks", () => {

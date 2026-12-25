@@ -5,7 +5,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createCounter } from "../base/createCounter";
 import { hashText } from "../base/hash";
 import { IHoverService } from "../platform/hoverService";
-import { isFilesPanelShown, isOutlinePanelShown } from "../platform/layoutService";
 import { ILookupService } from "../platform/lookupService";
 import { enclosingSymbolsOf, INavigationService } from "../platform/navigationService";
 import { fileQuery, useOutline } from "../platform/query";
@@ -21,12 +20,10 @@ import { RightClick } from "../ui/Menu";
 import { HIGHLIGHTER } from "./Code";
 import { CODE_SCROLL, DIFF_CSS, revealIn, useCodeMetrics, usePagedCode } from "./code-view";
 import { FilePath } from "./FilePath";
-import { FilesToggle } from "./files/FileList";
 import { fileMenu } from "./line-menu";
-import { OutlineToggle } from "./outline/Outline";
+import { MissingFile } from "./MissingFile";
 import { openPackage } from "./PackageCard";
 import { PeekAnnotation } from "./Peek";
-import { StaleBar } from "./StaleBar";
 import { StickyScope } from "./StickyScope";
 
 type Peek = { peek: true };
@@ -49,8 +46,6 @@ export function FilePane() {
   const tokenLinks = useService(ITokenLinkService);
   const browse = useStore((s) => s.browse);
   const peekAt = useStore((s) => s.peek?.at);
-  const sidebar = useStore(isFilesPanelShown);
-  const outlineOpen = useStore(isOutlinePanelShown);
   const outline = useOutline(browse?.path, undefined, false);
   const { darkThemeName, lightThemeName, resolvedColorScheme } = useTheme();
   const path = browse?.path;
@@ -99,7 +94,11 @@ export function FilePane() {
   const [dragged, setDragged] = useState<{ start: number; end: number } | null>(null);
   const selected =
     path && line ? { id: path, range: dragged?.start === line ? dragged : { start: line, end: line } } : null;
-  const renderPeek = useStableCallback(() => <PeekAnnotation />);
+  const renderPeek = useStableCallback(() => (
+    <div className="px-2 py-1.5 font-sans">
+      <PeekAnnotation />
+    </div>
+  ));
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const containerRef = useStableCallback((node: HTMLElement | null) => {
     node?.setAttribute("data-diff-scroll", "");
@@ -157,14 +156,12 @@ export function FilePane() {
 
   return (
     <main className="@container/pane flex min-w-0 flex-1 flex-col bg-page">
-      <header className="flex h-12 shrink-0 items-center gap-2 px-3 shadow-hairline-b @2xl/pane:gap-3 @2xl/pane:px-4">
-        {sidebar ? null : <FilesToggle />}
-        <IconButton label="Back" keys="Mod+[" onClick={() => navigation.goBack()}>
+      <header className="flex h-9 shrink-0 items-center gap-2 pr-1.5 pl-1.5 shadow-hairline-b">
+        <IconButton label="Back" size="sm" keys="Mod+[" onClick={() => navigation.goBack()}>
           <ArrowLeft />
         </IconButton>
         <FilePath path={shown} fullPath={browse.path} scope={scope} />
         <Chip className="@max-lg/pane:hidden">{dep === -1 ? "Not in this review" : "Dependency"}</Chip>
-        <StaleBar />
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <span className="flex @max-xl/pane:hidden">
             <Kbd k="Esc" quiet />
@@ -173,7 +170,6 @@ export function FilePane() {
             <Xmark />
           </IconButton>
         </div>
-        {outlineOpen ? null : <OutlineToggle />}
       </header>
       <div className="relative min-h-0 flex-1">
         {items.length ? (
@@ -199,10 +195,10 @@ export function FilePane() {
               renderAnnotation={renderPeek}
             />
           </RightClick>
+        ) : text.isSuccess ? (
+          <MissingFile path={browse.path} />
         ) : (
-          <p className="px-4 py-3 text-body text-ink-3">
-            {text.error ? text.error.message : text.isPending ? "Reading…" : "This file isn't in the working tree."}
-          </p>
+          <p className="coming px-4 py-3 text-body text-ink-3">{text.error ? text.error.message : "Reading…"}</p>
         )}
       </div>
     </main>

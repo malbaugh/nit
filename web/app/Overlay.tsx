@@ -12,8 +12,10 @@ export function Overlay({ side, children }: { side: "left" | "right"; children: 
         type="button"
         tabIndex={-1}
         aria-label="Close the panel"
-        onClick={() => setState({ overlay: null })}
-        className="absolute inset-0 bg-[oklch(0_0_0/0.28)]"
+        onClick={() =>
+          setState({ overlay: null, ...(side === "right" ? { reviewOpen: false, agentOpen: false } : {}) })
+        }
+        className="absolute inset-0 bg-(--veil)"
       />
       <div className="relative flex h-full shadow-modal">{children}</div>
     </div>

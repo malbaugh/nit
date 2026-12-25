@@ -4,11 +4,13 @@
 use std::collections::HashSet;
 
 use axum::extract::{Query, State};
+use axum::response::IntoResponse;
 use axum::Json;
 use nit_core::Chunk;
 use serde_json::{json, Value};
 
 use super::api::{fail, ok, q, ApiResult, Q};
+use super::review::{image_type, picture_headers};
 use super::state::Shared;
 use nit_app::conf::ConfigFile;
 use nit_app::types::FileCategory;
@@ -142,9 +144,32 @@ pub(super) async fn file(State(s): State<Shared>, Query(query): Q) -> ApiResult 
         "chunks": chunks,
         "generated": made_by_tool,
         "remade": remade,
+        "versions": file.versions,
         "seen": file.seen,
         "last": file.last,
     }))
+}
+
+/// What the result of a path nit resolved changes on each side.
+pub(super) async fn staged(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    let staged = resolve::staged(&s.root, q(&query, "path"))
+        .await
+        .map_err(|why| fail(409, why))?;
+    ok(staged)
+}
+
+/// The picture a side has (`side`, ours or theirs) of a path in conflict, or had of one resolved.
+pub(super) async fn picture(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    let path = q(&query, "path");
+    let kind = image_type(path).ok_or_else(|| fail(400, "not an image"))?;
+    let path = match unmerged(&s, path).await {
+        Ok(path) => path,
+        Err(why) => resolve::sides_before(&s.root, path).await.ok_or(why)?,
+    };
+    let bytes = resolve::side_bytes(&s.root, &path, q(&query, "side") == "ours")
+        .await
+        .ok_or_else(|| fail(404, "not on that side"))?;
+    Ok((picture_headers(kind), bytes).into_response())
 }
 
 /// Says an unmerged file is one a tool writes, in the repository's own `.nit/config.toml`, so

@@ -4,7 +4,7 @@ Every action in nit has a key, and you can change any of them.
 
 ## Change a key
 
-`key:shortcuts` lists every key by what it's for. Click a key to record a new one, or press Esc to cancel. A key another action uses is refused, and nit says which. Your keys are kept in your settings. These docs show the keys nit starts with; `key:shortcuts` shows yours.
+`key:shortcuts` shows what each key does, on a keyboard and in a list. Hold `kbd:Shift` or `kbd:Mod` to see what they add. Click a key to record a new one, or press Esc to cancel. A key another action uses is refused, and nit says which. Your keys are kept in your settings. These docs show the keys nit starts with; `key:shortcuts` shows yours.
 
 ## Keys that work everywhere
 

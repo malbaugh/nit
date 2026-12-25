@@ -7,6 +7,9 @@ diffs-container {
   /* --code-size is the settings screen's code size (main.tsx). */
   --diffs-font-size: var(--code-size, 12.5px);
   --diffs-line-height: round(up, calc(var(--code-size, 12.5px) * 1.6), 1px);
+  /* Room for a line number of four digits in every file: with the changed lines alone drawn at
+     first, the numbers are shorter, and all the code would move as the rest came in. */
+  --diffs-min-number-column-width: 4ch;
   --diffs-bg-buffer-override: var(--page);
   --diffs-bg-context-override: var(--page);
   --diffs-bg-context-gutter-override: var(--page);
@@ -67,6 +70,90 @@ pre[style*="--hls-dark"] span {
   text-align: right;
   color: var(--ink-3);
   user-select: none;
+}
+
+/* The code around a place (review/Places.tsx): edge to edge, the place's line lit across it. */
+.place-code {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: 20px;
+}
+.place-code pre {
+  width: max-content;
+  min-width: 100%;
+}
+.place-code .line {
+  display: inline-block;
+  min-width: 100%;
+  padding-right: 14px;
+}
+
+/* A file in conflict (review/conflicts/MergedFile.tsx): numbered as the diff is, so its lines and a
+   side's sit on one grid. Each side runs in a lane with its colour down the left. */
+.merged {
+  --gutter: max(23px, var(--digits));
+}
+.merged .line::before {
+  width: var(--gutter);
+  margin-right: 14px;
+}
+.merged .code-aside {
+  padding-left: calc(var(--gutter) + 14px);
+  font-family: var(--font-sans);
+}
+.merged .code-typed {
+  padding-left: calc(var(--gutter) + 14px);
+}
+.merged [data-lane],
+.merged [data-settled],
+.merged [data-result] {
+  box-shadow: inset 2px 0 0 var(--of);
+}
+.merged [data-lane] {
+  padding-left: 2px;
+  transition: opacity 150ms var(--ease-out);
+}
+/* What it came to: in the colour of the side it is from, in both for both, in neither for your own. */
+.merged [data-settled],
+.merged [data-result] {
+  --of: var(--green);
+  --tint: var(--green-tint);
+}
+.merged [data-result="open"] {
+  --of: var(--line-strong);
+  --tint: var(--field);
+}
+.merged [data-lane="ours"],
+.merged [data-settled="ours"],
+.merged [data-result="ours"] {
+  --of: var(--accent);
+  --tint: var(--accent-tint);
+}
+.merged [data-lane="theirs"],
+.merged [data-settled="theirs"],
+.merged [data-result="theirs"] {
+  --of: var(--orange);
+  --tint: var(--orange-tint);
+}
+.merged [data-result] {
+  background-color: var(--tint);
+}
+.merged [data-settled="ours-theirs"],
+.merged [data-settled="theirs-ours"],
+.merged [data-result="ours-theirs"],
+.merged [data-result="theirs-ours"] {
+  --tint: var(--field);
+  box-shadow: none;
+  background-image: linear-gradient(var(--accent) 50%, var(--orange) 50%);
+  background-repeat: no-repeat;
+  background-size: 2px 100%;
+}
+.merged [data-settled="theirs-ours"],
+.merged [data-result="theirs-ours"] {
+  background-image: linear-gradient(var(--orange) 50%, var(--accent) 50%);
+}
+.merged [data-passed] {
+  opacity: 0.45;
 }
 
 /* Behind a changed image: a quiet checkerboard, so transparency reads. */

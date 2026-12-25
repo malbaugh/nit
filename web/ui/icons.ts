@@ -4,6 +4,7 @@
  * Sizes are in tokens.css: 12 in chips and captions, 14 beside text, 16 alone in a button.
  */
 
+export { AppWindowIcon as AppWindow } from "@phosphor-icons/react/dist/csr/AppWindow";
 export { ArchiveIcon as Archive } from "@phosphor-icons/react/dist/csr/Archive";
 export { ArrowCircleUpIcon as ArrowUpCircle } from "@phosphor-icons/react/dist/csr/ArrowCircleUp";
 export { ArrowClockwiseIcon as Refresh } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
@@ -37,6 +38,7 @@ export { ChatCenteredDotsIcon as ChatPlusIn } from "@phosphor-icons/react/dist/c
 export { ChatTextIcon as ChatLines } from "@phosphor-icons/react/dist/csr/ChatText";
 export { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
 export { CheckCircleIcon as CheckCircle } from "@phosphor-icons/react/dist/csr/CheckCircle";
+export { ClockCounterClockwiseIcon as Clock } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 export { CodeIcon as Code } from "@phosphor-icons/react/dist/csr/Code";
 export { ColumnsIcon as ViewColumns2 } from "@phosphor-icons/react/dist/csr/Columns";
 export { CommandIcon as KeyCommand } from "@phosphor-icons/react/dist/csr/Command";
@@ -49,9 +51,12 @@ export { EyeIcon as Eye } from "@phosphor-icons/react/dist/csr/Eye";
 export { EyeClosedIcon as EyeClosed } from "@phosphor-icons/react/dist/csr/EyeClosed";
 export { FileIcon as Page } from "@phosphor-icons/react/dist/csr/File";
 export { FileMagnifyingGlassIcon as DocMagnifyingGlass } from "@phosphor-icons/react/dist/csr/FileMagnifyingGlass";
+export { FolderIcon as Folder } from "@phosphor-icons/react/dist/csr/Folder";
 export { FolderOpenIcon as FolderOpen } from "@phosphor-icons/react/dist/csr/FolderOpen";
+export { FunnelIcon as Funnel } from "@phosphor-icons/react/dist/csr/Funnel";
 export { GearIcon as Settings } from "@phosphor-icons/react/dist/csr/Gear";
 export { GitBranchIcon as GitBranch } from "@phosphor-icons/react/dist/csr/GitBranch";
+export { GitCommitIcon as GitCommit } from "@phosphor-icons/react/dist/csr/GitCommit";
 export { GitDiffIcon as GitCompare } from "@phosphor-icons/react/dist/csr/GitDiff";
 export { GitMergeIcon as GitMerge } from "@phosphor-icons/react/dist/csr/GitMerge";
 export { GitPullRequestIcon as GitPullRequest } from "@phosphor-icons/react/dist/csr/GitPullRequest";
@@ -73,15 +78,19 @@ export { PlugsConnectedIcon as PlugsConnected } from "@phosphor-icons/react/dist
 export { QuestionIcon as Help } from "@phosphor-icons/react/dist/csr/Question";
 export { QuotesIcon as Quote } from "@phosphor-icons/react/dist/csr/Quotes";
 export { SealCheckIcon as BadgeCheck } from "@phosphor-icons/react/dist/csr/SealCheck";
+export { ShieldCheckIcon as ShieldCheck } from "@phosphor-icons/react/dist/csr/ShieldCheck";
 export { SidebarIcon as SidebarExpand } from "@phosphor-icons/react/dist/csr/Sidebar";
 export { SidebarSimpleIcon as SidebarCollapse } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 export { SparkleIcon as Sparks } from "@phosphor-icons/react/dist/csr/Sparkle";
+export { StackIcon as Stack } from "@phosphor-icons/react/dist/csr/Stack";
+export { TagIcon as Tag } from "@phosphor-icons/react/dist/csr/Tag";
 export { TerminalIcon as Terminal } from "@phosphor-icons/react/dist/csr/Terminal";
 export { TextAaIcon as TextSize } from "@phosphor-icons/react/dist/csr/TextAa";
 export { TextAlignJustifyIcon as AlignJustify } from "@phosphor-icons/react/dist/csr/TextAlignJustify";
 export { TextBIcon as Bold } from "@phosphor-icons/react/dist/csr/TextB";
 export { TextItalicIcon as Italic } from "@phosphor-icons/react/dist/csr/TextItalic";
 export { TrashIcon as Trash } from "@phosphor-icons/react/dist/csr/Trash";
+export { TrayIcon as Inbox } from "@phosphor-icons/react/dist/csr/Tray";
 export { WarningIcon as WarningTriangle } from "@phosphor-icons/react/dist/csr/Warning";
 export { WarningCircleIcon as WarningCircle } from "@phosphor-icons/react/dist/csr/WarningCircle";
 export { XIcon as Xmark } from "@phosphor-icons/react/dist/csr/X";
