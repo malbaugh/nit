@@ -189,7 +189,7 @@ const TREE_CSS = `
 /* The filter box: quiet until focused, a magnifier before the text and the / key after it. */
 [data-file-tree-search-container] { position: relative; padding-inline: 8px; margin-block: 2px 6px; }
 [data-file-tree-search-input] {
-  height: 28px; padding-inline: 28px 30px; border: 0; border-radius: 6px;
+  height: 28px; padding-inline: 28px 32px; border: 0; border-radius: 6px;
   font-family: var(--font-sans); font-size: 13px; color: var(--ink);
   background: var(--field); box-shadow: inset 0 0 0 1px var(--line);
   transition: box-shadow 100ms, background-color 100ms;
@@ -198,13 +198,13 @@ const TREE_CSS = `
 [data-file-tree-search-input]:hover { background: var(--hover); }
 [data-file-tree-search-input]:focus { background: transparent; box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-tint); }
 [data-file-tree-search-container]::before {
-  content: ""; position: absolute; left: 16px; top: 7px; width: 14px; height: 14px;
+  content: ""; position: absolute; left: 16px; inset-block: 0; margin-block: auto; width: 14px; height: 14px;
   background: var(--ink-3); pointer-events: none;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 [data-file-tree-search-container]::after {
-  content: "/"; position: absolute; right: 12px; top: 4px;
-  display: grid; place-items: center; min-width: 20px; height: 20px; border-radius: 4px;
+  content: "/"; position: absolute; right: 16px; inset-block: 0; margin-block: auto;
+  display: grid; place-items: center; min-width: 16px; height: 16px; border-radius: 4px;
   font: 500 11px/1 var(--font-sans); color: var(--ink-2); background: var(--field);
   box-shadow: inset 0 0 0 1px var(--line); pointer-events: none;
 }
