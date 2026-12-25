@@ -1,6 +1,6 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useState } from "react";
-import { Markdown } from "../conversation/Comments";
+import { Markdown } from "../conversation/Markdown";
 import { api, type PackagesProblem } from "../platform/api";
 import { type HoverCard as Card, HOVER_CARD_CLASS, IHoverService } from "../platform/hoverService";
 import { INotificationService } from "../platform/notificationService";
@@ -46,7 +46,7 @@ export function HoverCard() {
           >
             <Enlarge width={12} height={12} />
           </IconButton>
-          <Markdown source={c.markdown} quiet />
+          <Markdown source={c.markdown} />
           {c.packages ? <PackagesWarning problem={c.packages} /> : null}
         </div>
       ) : null}

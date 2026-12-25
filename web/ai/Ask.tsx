@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { retryEachFrame, scheduleAtNextFrame } from "../base/async";
+import { Markdown } from "../conversation/Markdown";
 import { Mark, MESSAGE_WIDTH, MessageLine, MessageSlot } from "../conversation/Message";
 import { IAgentService } from "../platform/agentService";
 import { IJobService } from "../platform/jobService";
@@ -23,8 +24,6 @@ import { StopButton } from "./StopButton";
 
 /** Pierre mounts what it draws a frame or two late: focusing it is tried this many frames. */
 const FOCUS_TRIES = 20;
-
-const Markdown = lazy(() => import("../conversation/Markdown").then((m) => ({ default: m.Markdown })));
 
 const STARTERS = [
   "What could go wrong here?",
@@ -92,9 +91,7 @@ function Turn({ question, answer, streaming = false }: { question: string; answe
       <p className="mb-1.5 text-body text-ink-3">{question}</p>
       {answer ? (
         <div className="text-body">
-          <Suspense fallback={<p className="whitespace-pre-wrap">{answer}</p>}>
-            <Markdown source={answer} streaming={streaming} />
-          </Suspense>
+          <Markdown source={answer} streaming={streaming} />
         </div>
       ) : null}
     </div>

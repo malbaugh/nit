@@ -1,4 +1,4 @@
-import { renderToHtml } from "@pierre/words";
+import { wordsHtml } from "./words";
 
 /**
  * The HTML Words writes for a comment, read into a tree of only what nit draws. Words keeps the
@@ -83,7 +83,7 @@ const NAMED = new Map([
 function named(name: string) {
   let value = NAMED.get(name);
   if (value === undefined) {
-    const out = /^<p>(.*)<\/p>\s*$/s.exec(new TextDecoder().decode(renderToHtml(`&${name};`)))?.[1];
+    const out = /^<p>(.*)<\/p>\s*$/s.exec(wordsHtml(`&${name};`) ?? "")?.[1];
     value = out && !out.startsWith("&") ? out : `&${name};`;
     NAMED.set(name, value);
   }

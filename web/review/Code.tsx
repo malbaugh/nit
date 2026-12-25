@@ -1,4 +1,11 @@
-import { canUseWASM, getFiletypeFromFileName, getSharedHighlighter, type SupportedLanguages } from "@pierre/diffs";
+import {
+  canUseWASM,
+  type DiffsHighlighter,
+  getFiletypeFromFileName,
+  getHighlighterIfLoaded,
+  getSharedHighlighter,
+  type SupportedLanguages,
+} from "@pierre/diffs";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { FIXED } from "../platform/query";
@@ -17,9 +24,19 @@ export const HIGHLIGHTER = canUseWASM() ? ("highlights" as const) : ("shiki-js" 
 
 export const langFor = (path: string) => getFiletypeFromFileName(path) ?? "";
 
+const toHtml = (h: DiffsHighlighter, source: string, lang: string, themes: Themes) =>
+  h.codeToHtml(source, { lang, themes, defaultColor: false });
+
+/** The highlighted block, when its language and themes are loaded already. */
+function highlightNow(source: string, lang: string, themes: Themes) {
+  const h = getHighlighterIfLoaded({ theme: themes, lang: lang as SupportedLanguages });
+  return h && toHtml(h, source, lang, themes);
+}
+
 /**
  * Highlights with the same themes as the diff; unknown languages fall back to plain text. Kept by
- * Query, so a block seen again is drawn at once and blocks nobody shows are let go.
+ * Query, so a block seen again is drawn at once and blocks nobody shows are let go. A new block in
+ * a language already loaded is drawn highlighted the first time too, not plain and then again.
  */
 const highlightQuery = (source: string, lang: string, themes: Themes) =>
   queryOptions({
@@ -30,11 +47,12 @@ const highlightQuery = (source: string, lang: string, themes: Themes) =>
         langs: [lang as SupportedLanguages],
         preferredHighlighter: HIGHLIGHTER,
       })
-        .then((h) => h.codeToHtml(source, { lang, themes, defaultColor: false }))
+        .then((h) => toHtml(h, source, lang, themes))
         .catch((e: unknown) => {
           console.warn(`nit: could not highlight ${lang}`, e);
           return null;
         }),
+    initialData: () => highlightNow(source, lang, themes),
     ...FIXED,
   });
 

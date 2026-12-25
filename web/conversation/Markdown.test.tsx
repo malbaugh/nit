@@ -7,9 +7,19 @@ import { toggleTask } from "./markdown-edit";
 // These read the page's address and the window's width as they load.
 Object.assign(globalThis, { location: { pathname: "/" }, matchMedia: () => ({ matches: false }) });
 const { CodeBlock } = await import("../review/Code");
-const { isGitHubImage, markdownNodes } = await import("./Markdown");
+const { isGitHubImage, Markdown, markdownNodes } = await import("./Markdown");
 const { SuggestionDiff } = await import("./SuggestionDiff");
+const { loadWords } = await import("./words");
 Reflect.deleteProperty(globalThis, "matchMedia");
+
+test("without its parser, Markdown shows as written", () => {
+  expect(renderToStaticMarkup(<Markdown source={"**a** < b"} />)).toContain("**a** &lt; b");
+});
+
+test("with it, the first draw is formatted", async () => {
+  await loadWords();
+  expect(renderToStaticMarkup(<Markdown source="**a**" />)).toContain("<strong>a</strong>");
+});
 
 test("only images GitHub keeps load on their own", () => {
   expect(isGitHubImage("https://github.com/user-attachments/assets/1234")).toBe(true);
@@ -95,7 +105,8 @@ test("the nth box drawn ticks the nth task in the source, and an author's own <i
 });
 
 test("a fence goes to the review's highlighter, a suggestion is drawn as one, and a fence with no language wraps", () => {
-  const nodes = markdownNodes("```ts\nconst a = 1 < 2;\n```\n\n```suggestion\nlet b;\n```\n\n```\nplain <b>\n```");
+  const nodes =
+    markdownNodes("```ts\nconst a = 1 < 2;\n```\n\n```suggestion\nlet b;\n```\n\n```\nplain <b>\n```") ?? [];
   const code = elements(nodes).find((e) => e.type === CodeBlock);
   expect(code?.props).toEqual({ source: "const a = 1 < 2;", lang: "ts" });
   // The highlighter needs the page's services: draw the rest without the frame it is in.

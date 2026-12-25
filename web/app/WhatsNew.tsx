@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Markdown } from "../conversation/Comments";
+import { Markdown } from "../conversation/Markdown";
 import { notesBetween, releasesOf } from "../platform/changes";
 import { reasonOf } from "../platform/errors";
 import { changesQuery } from "../platform/query";

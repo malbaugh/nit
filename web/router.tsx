@@ -1,4 +1,5 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Outlet } from "@tanstack/react-router";
+import { loadWords } from "./conversation/words";
 import { isUnreachable, reasonOf } from "./platform/errors";
 import {
   claudeAuthQuery,
@@ -18,7 +19,7 @@ import { Search, WarningCircle } from "./ui/icons";
  * the page; a review is a page of its own (`/r/<id>/`): its address sets where its API is and its
  * navigation keeps its own history (`navigationService.ts`), so a link to it loads the document.
  */
-const root = createRootRoute({ component: Outlet });
+const root = createRootRoute({ component: Outlet, loader: loadWords });
 
 const launchpad = createRoute({
   getParentRoute: () => root,

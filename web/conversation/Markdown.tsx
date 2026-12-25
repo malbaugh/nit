@@ -1,10 +1,10 @@
-import { renderToHtml } from "@pierre/words";
 import { type CSSProperties, createElement, type ReactNode, useId, useState } from "react";
 import { CodeBlock } from "../review/Code";
 import { Button } from "../ui/Button";
 import { CodeFrame, DiffLines } from "./CodeFrame";
 import { SuggestionDiff } from "./SuggestionDiff";
 import { type SafeElement, type SafeNode, safeHtml, textOf } from "./safe-html";
+import { wordsHtml } from "./words";
 
 /** An image GitHub keeps (an upload, an avatar, a bot's icon): loading it tells no one else you read this. */
 export function isGitHubImage(src: string) {
@@ -298,14 +298,14 @@ export function Markdown({
   streaming?: boolean;
 }) {
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  return (
-    <div className="md">
-      {markdownNodes(source, { id: `${id}-`, streaming, onToggleTask, suggestionBase, onPlace })}
-    </div>
-  );
+  const nodes = markdownNodes(source, { id: `${id}-`, streaming, onToggleTask, suggestionBase, onPlace });
+  return nodes ? <div className="md">{nodes}</div> : <p className="md whitespace-pre-wrap">{source}</p>;
 }
 
-/** What Markdown draws inside its box. `id` goes before the footnotes' ids, so two comments on one page don't share them. */
+/**
+ * What Markdown draws inside its box, or null without the parser. `id` goes before the footnotes'
+ * ids, so two comments on one page don't share them.
+ */
 export function markdownNodes(
   source: string,
   {
@@ -322,7 +322,7 @@ export function markdownNodes(
     onPlace?: (path: string, line: number) => void;
   } = {},
 ) {
-  // Words answers with bytes in its own memory, which the next render writes over: read them now.
-  const html = new TextDecoder().decode(renderToHtml(source, { incomplete: streaming }));
+  const html = wordsHtml(source, streaming);
+  if (html === null) return null;
   return draw(safeHtml(html), { id, tasks: 0, boxes: new Set(), onToggleTask, suggestionBase, onPlace });
 }

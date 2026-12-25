@@ -56,3 +56,36 @@ test("a description's diff block is coloured like the diff, and a wide block scr
   await expect(wide).toHaveAttribute("data-more-before", "true");
   await expect(wide).not.toHaveAttribute("data-more-after");
 });
+
+test("a description is formatted the first time it's drawn, its code coloured", async ({
+  shop,
+  github,
+  screen,
+  browser,
+}) => {
+  const repo = shop.repo({ "total.ts": "total\n" }, { "total.ts": "const total = 1;\n" });
+  github.description = "**Totals** round once.\n\n```ts\nconst total: number = 1;\n```";
+  await shop.review(repo);
+  // What the panel shows in each frame from here on, each state once.
+  await browser.evaluate(() => {
+    const states: string[] = [];
+    Object.assign(window, { states });
+    const look = () => {
+      const panel = document.querySelector('[role="dialog"]');
+      const state =
+        panel &&
+        `${panel.textContent?.includes("**Totals**") ? "as written" : "formatted"}, ${
+          panel.querySelector('[data-code] [style*="--"]') ? "coloured" : "plain"
+        }`;
+      if (state && state !== states.at(-1)) states.push(state);
+      requestAnimationFrame(look);
+    };
+    look();
+    return null;
+  });
+  await screen.getByRole("button", { name: /^Pull request #7/ }).click();
+  await expect(browser.locator('[role="dialog"] [data-code]')).toBeVisible();
+  expect(await browser.evaluate(() => (window as unknown as { states: string[] }).states)).toEqual([
+    "formatted, coloured",
+  ]);
+});

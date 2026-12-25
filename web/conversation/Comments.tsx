@@ -1,7 +1,7 @@
 import { Tabs } from "@base-ui/react/tabs";
-import { lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Note, OutcomeChip } from "../ai/AgentPanel";
-import { disposableTimeout, retryEachFrame, runWhenIdle, scheduleAtNextFrame } from "../base/async";
+import { disposableTimeout, retryEachFrame, scheduleAtNextFrame } from "../base/async";
 import { IAgentService } from "../platform/agentService";
 import { IDraftsService } from "../platform/draftsService";
 import { IJobService } from "../platform/jobService";
@@ -45,6 +45,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { Waiting } from "../ui/Working";
 import { earlierOf } from "./earlier";
 import { gist } from "./gist";
+import { Markdown } from "./Markdown";
 import {
   Mark,
   MESSAGE_WIDTH,
@@ -72,30 +73,6 @@ import { SuggestionDiff } from "./SuggestionDiff";
 
 /** Pierre mounts what it draws a frame or two late: focusing it is tried this many frames. */
 const FOCUS_TRIES = 20;
-
-// The Markdown parser is the heaviest piece of the UI: it loads once the page is idle, after the
-// diff has painted, so the first comment or hover card doesn't open as raw text and then redraw.
-const loadMarkdown = () => import("./Markdown");
-const LazyMarkdown = lazy(() => loadMarkdown().then((m) => ({ default: m.Markdown })));
-if (typeof window !== "undefined") runWhenIdle(() => void loadMarkdown());
-export function Markdown(props: {
-  source: string;
-  path?: string;
-  onToggleTask?: (index: number) => void;
-  /** The lines a ```suggestion block replaces, to draw it as a diff. */
-  suggestionBase?: string[] | null;
-  /** Given, a place named in code (`src/pay.ts:13`) is a short link that goes there. */
-  onPlace?: (path: string, line: number) => void;
-  /** Draw nothing until the parser is in, instead of the source as written (a hover card). */
-  quiet?: boolean;
-}) {
-  const { quiet, ...rest } = props;
-  return (
-    <Suspense fallback={quiet ? null : <p className="md whitespace-pre-wrap">{props.source}</p>}>
-      <LazyMarkdown {...rest} />
-    </Suspense>
-  );
-}
 
 const labelTone: Record<string, string> = {
   blocking: "bg-red-tint text-red-ink",

@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import { safeHref, safeHtml, textOf } from "./safe-html";
+import { loadWords } from "./words";
+
+await loadWords();
 
 test("only web addresses, mail, phone and a place on the page are links", () => {
   for (const ok of ["https://a.example/x?y#z", "http://a.example", "mailto:me@a.example", "tel:+1", "#fn-1"])

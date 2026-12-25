@@ -9,8 +9,9 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { ChatBubble, CheckCircle, OpenNewWindow, Undo } from "../ui/icons";
 import { Tooltip } from "../ui/Tooltip";
-import { ago, DraftView, Markdown } from "./Comments";
+import { ago, DraftView } from "./Comments";
 import { gist } from "./gist";
+import { Markdown } from "./Markdown";
 import { Message, MessageCard, MessageFoot, MessageLine, MessageSlot } from "./Message";
 
 function Avatar({ c, size = 20 }: { c: ThreadComment; size?: number }) {
