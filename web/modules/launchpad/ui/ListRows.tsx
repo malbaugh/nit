@@ -1,5 +1,6 @@
 import { Fragment, memo, type ReactNode } from "react";
 import { LEVEL, readLine, riskChip, riskLine } from "~/modules/review/rating";
+import { Bars } from "~/modules/review/ui/RatingView";
 import { msOf, shortAgo } from "~/shared/lib/date";
 import { count, counted } from "~/shared/lib/words";
 import type { RatingRisk } from "~/shared/server/code";
@@ -73,17 +74,38 @@ function Risk({ risk, n }: { risk: RatingRisk | undefined; n: number | undefined
   );
 }
 
-/** What few changes have and no column is for: a migration out of order, findings of a co-review. Said beside the title. */
+/**
+ * What few changes have and no column is for: migrations out of order, findings of a co-review.
+ * Said beside the title, once each: a change with nine backdated migrations has one flag that counts them.
+ */
 function Flags({ review }: { review: RecentReview | undefined }) {
-  return review?.rating?.risks
-    .filter((r) => r.kind === "backdated" || r.kind === "found")
-    .map((r) => (
-      <Tooltip key={r.kind} label={riskLine(r)}>
-        <span className="shrink-0 text-orange-ink">
-          {r.kind === "backdated" ? "Migration out of order" : riskChip(r)}
-        </span>
-      </Tooltip>
-    ));
+  const risks = review?.rating?.risks ?? [];
+  const backdated = risks.filter((r) => r.kind === "backdated");
+  const found = risks.find((r) => r.kind === "found");
+  return (
+    <>
+      {backdated.length ? (
+        <Tooltip
+          label={
+            backdated.length === 1
+              ? riskLine(backdated[0])
+              : `${counted(backdated.length, "migration")} sort before ${backdated[0].newest}: a database that ran it runs them out of order, or never.`
+          }
+        >
+          <span className="shrink-0 text-orange-ink">
+            {backdated.length === 1
+              ? "Migration out of order"
+              : `${counted(backdated.length, "migration")} out of order`}
+          </span>
+        </Tooltip>
+      ) : null}
+      {found ? (
+        <Tooltip label={riskLine(found)}>
+          <span className="shrink-0 text-orange-ink">{riskChip(found)}</span>
+        </Tooltip>
+      ) : null}
+    </>
+  );
 }
 
 /** How many files there are, and how many of them you viewed once you started. */
@@ -100,8 +122,8 @@ function Columns({
   hasButtons = false,
 }: {
   review: RecentReview | undefined;
-  /** Its repository, and the folder it is in. */
-  whose: { name: string; title?: string };
+  /** Its repository, the folder it is in, and the repository's page when nit knows it. */
+  whose: { name: string; title?: string; web?: string | null };
   when: number;
   hasButtons?: boolean;
 }) {
@@ -110,11 +132,32 @@ function Columns({
   const untested = rating?.risks.find((r) => r.kind === "untested");
   return (
     <>
-      <span title={whose.title} className={REPO}>
-        {whose.name}
-      </span>
-      <span title={rating?.total ? readLine(rating) : undefined} className={LEVELS}>
-        {rating?.total ? LEVEL[rating.level] : null}
+      {whose.web ? (
+        <a
+          href={whose.web}
+          target="_blank"
+          rel="noreferrer"
+          title={whose.title}
+          // Opens the page, not the row's preview.
+          onClick={(e) => e.stopPropagation()}
+          className={`${REPO} hover:text-ink hover:underline`}
+        >
+          {whose.name}
+        </a>
+      ) : (
+        <span title={whose.title} className={REPO}>
+          {whose.name}
+        </span>
+      )}
+      <span className={LEVELS}>
+        {rating?.total ? (
+          <Tooltip label={`${LEVEL[rating.level]} review: ${readLine(rating)}`}>
+            <span className="inline-flex h-4 items-center">
+              <Bars level={rating.level} />
+              <span className="sr-only">{LEVEL[rating.level]} review</span>
+            </span>
+          </Tooltip>
+        ) : null}
       </span>
       <span className={FILES}>
         {size(review?.progress)}
@@ -268,7 +311,12 @@ function ReviewRow({
         <Flags review={r} />
       </span>
       {r.running ? <Waiting className="shrink-0">{RUNNING[r.running]}</Waiting> : null}
-      <Columns review={r} whose={{ name: r.repo ?? r.folder, title: short(r.root) }} when={r.openedAt} hasButtons />
+      <Columns
+        review={r}
+        whose={{ name: r.repo ?? r.folder, title: short(r.root), web: r.web }}
+        when={r.openedAt}
+        hasButtons
+      />
     </Shell>
   );
 }
@@ -331,7 +379,7 @@ function WaitingRow({
         <Drafts n={review?.drafts ?? 0} />
         <Flags review={review} />
       </span>
-      <Columns review={review} whose={{ name: pr.repo }} when={msOf(pr.updatedAt)} />
+      <Columns review={review} whose={{ name: pr.repo, web: pr.web }} when={msOf(pr.updatedAt)} />
     </Shell>
   );
 }

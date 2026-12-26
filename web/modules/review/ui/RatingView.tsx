@@ -183,7 +183,7 @@ const usesElsewhere = (n: number) => `${counted(n, "use")} elsewhere`;
 
 /** The level as four bars that rise, as many filled as it takes. */
 const HEIGHTS = ["h-1", "h-1.5", "h-2", "h-2.5"];
-const Bars = ({ level }: { level?: Rating["level"] }) => (
+export const Bars = ({ level }: { level?: Rating["level"] }) => (
   <span aria-hidden className="flex shrink-0 items-end gap-0.5">
     {HEIGHTS.map((height, i) => (
       <span key={height} className={`w-0.5 ${height} ${level && i < BARS[level] ? "bg-ink-2" : "bg-line-strong"}`} />

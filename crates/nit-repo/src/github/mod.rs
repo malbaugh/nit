@@ -632,7 +632,7 @@ mod tests {
                 "repo": "acme/shop", "number": 7, "title": "Rates",
                 "url": "https://github.com/acme/shop/pull/7", "author": "ada",
                 "updatedAt": "2026-11-26T10:00:00Z", "draft": false, "body": "By region.",
-                "yourReview": "APPROVED", "clone": null, "review": null,
+                "yourReview": "APPROVED", "clone": null, "web": null, "review": null,
             })
         );
         // The commit you reviewed was pushed over and is gone.

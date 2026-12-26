@@ -75,6 +75,7 @@ pub(super) async fn waiting(host: &str, token: &str) -> Result<Vec<WaitingPullRe
                 body: pr["body"].as_str().map(str::to_owned),
                 your_review: None,
                 clone: None,
+                web: None,
                 review: None,
             }
         })
@@ -151,6 +152,7 @@ pub(super) fn changed_since(pr: &Value) -> Option<WaitingPullRequest> {
         body: pr["body"].as_str().map(str::to_owned),
         your_review: Some(text(&review["state"])),
         clone: None,
+        web: None,
         review: None,
     })
 }
@@ -178,6 +180,8 @@ pub struct WaitingPullRequest {
     /// A clone of its repository nit has reviewed in, where it can be opened: set by what knows
     /// the reviews.
     pub clone: Option<String>,
+    /// Its repository's page on its host: set by what knows the host.
+    pub web: Option<String>,
     /// The review already open for it.
     pub review: Option<String>,
 }

@@ -57,6 +57,7 @@ pub(super) async fn launchpad(State(d): State<Arc<Daemon>>) -> Json<Launchpad> {
             let (branch, base) = spec.shown();
             let marks = viewed.get(&spec.key).map_or(&[][..], Vec::as_slice);
             RecentReview {
+                web: web_of(&spec),
                 folder: folder(&spec.clone),
                 root: term::tilde(&spec.root),
                 branch,
@@ -97,6 +98,8 @@ pub(crate) struct Launchpad {
 pub(crate) struct RecentReview {
     id: String,
     repo: Option<String>,
+    /// The repository's page on its host, when nit knows where it is.
+    web: Option<String>,
     folder: String,
     root: String,
     branch: String,
@@ -286,6 +289,7 @@ fn placed(mut pr: WaitingPullRequest, host: &str, specs: &[Spec]) -> WaitingPull
         .min_by_key(|s| s.pr_base.is_some())
         .map(|s| s.id.clone());
     pr.clone = clone;
+    pr.web = page(host, &pr.repo);
     pr.review = review;
     pr
 }
@@ -345,6 +349,22 @@ pub(super) async fn archive_review(
 pub(super) struct OpenBody {
     clone: PathBuf,
     target: Option<String>,
+}
+
+/// The page of the repository `spec` reviews, on the host its remote is on.
+fn web_of(spec: &Spec) -> Option<String> {
+    page(spec.host.as_deref()?, spec.repo.as_deref()?)
+}
+
+/// The page of `repo` (`owner/name`) on `host`.
+fn page(host: &str, repo: &str) -> Option<String> {
+    let (owner, name) = repo.split_once('/')?;
+    let remote = git::Remote {
+        host: host.into(),
+        owner: owner.into(),
+        name: name.into(),
+    };
+    Some(remote.web())
 }
 
 /// Whether `spec` is a review of `repo` (`acme/shop`) on `host`.
@@ -581,6 +601,7 @@ mod answer_tests {
         let row = RecentReview {
             id: "r1".into(),
             repo: Some("acme/shop".into()),
+            web: Some("https://github.com/acme/shop".into()),
             folder: "shop".into(),
             root: "~/shop".into(),
             branch: "fix/cart".into(),
@@ -602,13 +623,27 @@ mod answer_tests {
                 version: "1.0.0".into()
             }),
             json!({"reviews": [{
-                "id": "r1", "repo": "acme/shop", "folder": "shop", "root": "~/shop",
+                "id": "r1", "repo": "acme/shop", "web": "https://github.com/acme/shop", "folder": "shop", "root": "~/shop",
                 "branch": "fix/cart", "base": "main", "title": null, "pr": 7, "reopen": null,
                 "drafts": 2, "open": true, "running": "guide", "openedAt": 5, "archived": false,
                 "rating": null, "progress": null,
             }], "version": "1.0.0"})
         );
         assert_eq!(json!(Running::Apply), json!("apply"));
+    }
+
+    /// A review links to its repository's page only when nit knows both the host and the name.
+    #[test]
+    fn a_review_links_its_repository_page_on_its_own_host() {
+        let mut spec = Spec::of("/r".into(), "/r".into(), "main".into());
+        assert_eq!(web_of(&spec), None);
+        spec.repo = Some("acme/shop".into());
+        assert_eq!(web_of(&spec), None);
+        spec.host = Some("git.acme.dev".into());
+        assert_eq!(
+            web_of(&spec).as_deref(),
+            Some("https://git.acme.dev/acme/shop")
+        );
     }
 
     /// The pull requests that wait, with the hosts that couldn't be asked.
@@ -646,6 +681,7 @@ mod answer_tests {
             body: None,
             your_review: None,
             clone: None,
+            web: None,
             review: None,
         };
         let list = [

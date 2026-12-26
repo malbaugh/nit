@@ -5,6 +5,7 @@ import { picked, repositories } from "./SettingsEntry";
 const review = (id: string, repo: string | null, archived = false): RecentReview => ({
   id,
   repo,
+  web: null,
   folder: `~/code/${id}`,
   root: `~/code/${id}`,
   branch: "main",

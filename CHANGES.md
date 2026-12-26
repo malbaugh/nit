@@ -10,6 +10,8 @@ If you run nit on Linux, update to this one.
 - The peek of a name's references resizes from its bottom edge and keeps that height, and Enlarge makes it as tall as it goes.
 - A pull request's checks fold into one line, open on their own when one fails or is running.
 - A file with no owner in CODEOWNERS shows who changed its lines lately in its header.
+- On the home page, a review's repository links to its page, and its size shows as bars.
+- Fix: the home page showed "Migration out of order" once per migration. It shows it once, with how many.
 - Fix: after Show the whole file, the name of the code you'd scrolled into could stay drawn over the file's first line.
 - Fix: on Ubuntu 24.04, stopping an AI agent or a language server could close every program you had open, or leave the agent running. It now stops only what nit started.
 - Fix: on Linux, nit could keep a processor busy for as long as a review was open.

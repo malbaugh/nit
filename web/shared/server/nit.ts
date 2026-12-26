@@ -703,6 +703,10 @@ export type ReadProgress = {
 export type RecentReview = {
   id: string;
   repo: string | null;
+  /**
+   * The repository's page on its host, when nit knows where it is.
+   */
+  web: string | null;
   folder: string;
   root: string;
   branch: string;
@@ -887,6 +891,10 @@ export type WaitingPullRequest = {
    * the reviews.
    */
   clone: string | null;
+  /**
+   * Its repository's page on its host: set by what knows the host.
+   */
+  web: string | null;
   /**
    * The review already open for it.
    */
