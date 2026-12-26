@@ -4,7 +4,6 @@ import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { openDocs } from "~/modules/docs/toc";
 import { ErrorScreen } from "~/modules/report/ui/ErrorScreen";
-import { ConnectionBar } from "~/modules/review/ui/ConnectionBar";
 import { useUpdateProgress } from "~/modules/updates/ui/UpdateBadge";
 import { IUpdateService } from "~/modules/updates/update-service";
 import { disposableTimeout } from "~/shared/lib/async";
@@ -463,7 +462,6 @@ function ListHeader({
           <Undo /> Bring back
         </Button>
       ) : null}
-      <ConnectionBar />
       <span className="flex-1 @max-[720px]/frame:hidden" />
       {failed.length && !isRefreshing ? (
         <Tooltip label={failed.map((f) => `${f.host}: ${f.why}`).join("\n")}>

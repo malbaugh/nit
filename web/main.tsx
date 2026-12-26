@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { onceShown } from "~/shared/lib/event";
 import { DisposableStore, noop, toDisposable } from "~/shared/lib/lifecycle";
 import { aboutQuery, launchpadQuery, waitingQuery } from "~/shared/server/query";
+import { Connection } from "./app/Connection";
 import { createServices } from "./app/services";
 import { Toasts } from "./app/Toasts";
 import { IDraftsService } from "./modules/comments/drafts-service";
@@ -193,6 +194,7 @@ container.root.render(
             <TooltipProvider>
               <Toast.Provider toastManager={services.get(INotificationService).toastManager} limit={3}>
                 <RouterProvider router={router} />
+                <Connection />
                 <Toasts />
                 <WhatsNew />
                 <ReportPanel />

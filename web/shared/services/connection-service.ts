@@ -6,8 +6,8 @@ import { appScheme } from "./host-links";
 
 /**
  * Whether nit's server is there. Something the page asked went unanswered (`lost`): the server is
- * asked again each second, and once it has been gone for a few, `unreachable` is set, which the
- * top bar shows with how to start nit (`ConnectionBar.tsx`), until it is back.
+ * asked again each second, and once it has been gone for a few, `unreachable` is set, which a
+ * card shows with how to start nit (`app/Connection.tsx`), until it is back.
  */
 export interface IConnectionService {
   /** A request, or the live connection, found no server. */

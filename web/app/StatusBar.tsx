@@ -35,7 +35,10 @@ const JOB = {
 export function StatusBar() {
   const inFile = useStore((s) => pageOf(s) === "files" && (s.files.length > 0 || s.browse !== null));
   return (
-    <footer className="@container/status relative z-20 flex h-6 shrink-0 items-center gap-3 bg-canvas px-1 whitespace-nowrap shadow-hairline-t">
+    <footer
+      data-foot-bar
+      className="@container/status relative z-20 flex h-6 shrink-0 items-center gap-3 bg-canvas px-1 whitespace-nowrap shadow-hairline-t"
+    >
       <div className="flex shrink-0 items-center">
         <Viewed />
         <RatingButton />

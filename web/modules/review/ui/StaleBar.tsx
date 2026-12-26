@@ -10,7 +10,6 @@ import { Shimmer } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 import { changeText } from "../live";
 import { IReviewService } from "../review-service";
-import { ConnectionBar } from "./ConnectionBar";
 
 /**
  * The code changed underneath the review: a bar in the middle of the top bar says so. It takes its
@@ -23,8 +22,8 @@ import { ConnectionBar } from "./ConnectionBar";
 export function StaleBar() {
   const bar = useStore(barOf);
   const unreachable = useStore((s) => s.unreachable);
-  // A refresh needs nit: while it isn't answering, that is what the bar says.
-  if (unreachable) return <ConnectionBar />;
+  // A refresh needs nit: while it isn't answering, there is none to offer.
+  if (unreachable) return null;
   if (bar === "stale") return <OutOfDate />;
   if (bar === "working") return <AgentWorking />;
   if (bar === "waiting") return <AgentWaits />;

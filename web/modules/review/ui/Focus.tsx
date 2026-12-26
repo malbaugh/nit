@@ -104,7 +104,10 @@ export function FocusBar() {
   const position = String(order.indexOf(current) + 1);
   const shown = order.length;
   return (
-    <footer className="flex h-8 shrink-0 items-center gap-4 px-4 text-caption text-ink-3 shadow-hairline-t">
+    <footer
+      data-foot-bar
+      className="flex h-8 shrink-0 items-center gap-4 px-4 text-caption text-ink-3 shadow-hairline-t"
+    >
       <span className="tabular-nums">
         File <span className="text-ink-2">{position === "0" ? "–" : position}</span> of {count(shown)}
       </span>
