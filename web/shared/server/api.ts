@@ -25,6 +25,8 @@ import type {
   Draft,
   FileCategory,
   FileContents,
+  FileOwners,
+  FilePeople,
   GitHubAccount,
   GitHubState,
   Impact,
@@ -44,6 +46,7 @@ import type {
   SearchResult,
   Side,
   StagedFile,
+  Suggestions,
   Symbol as Sym,
   TokenDiff,
 } from "./types";
@@ -536,6 +539,12 @@ export const api = {
   commitSizes: () => ask<Record<string, CommitSize>>("/api/commits/sizes"),
   commitPatch: (sha: string) => ask<string>(`/api/commits/patch?${q({ sha })}`),
   blame: (path: string) => ask<Blame>(`/api/blame?${q({ path })}`),
+  /** A file's owners, from the repository's CODEOWNERS file: no history is read. */
+  owners: (path: string) => ask<FileOwners>(`/api/owners?${q({ path })}`),
+  /** Who knows a file: its owners, and who changed the lines the review touches and keeps the file. */
+  filePeople: (path: string) => ask<FilePeople>(`/api/people/file?${q({ path })}`),
+  /** The reviewers nit suggests, and why. */
+  suggestions: () => ask<Suggestions>("/api/people"),
   files: (query: string) => ask<string[]>(`/api/files?${q({ q: query })}`),
   tokenDiff: (path: string) => ask<TokenDiff | null>(`/api/token-diff?${q({ path })}`),
   impact: (signal?: AbortSignal) => ask<Impact>("/api/impact", signal),

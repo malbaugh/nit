@@ -3,6 +3,7 @@ import { type ReactNode, Suspense } from "react";
 import { AgentPane } from "~/modules/ai/ui/AgentPanel";
 import { CommentsPane } from "~/modules/comments/ui/ReviewSheet";
 import { ChangedFiles } from "~/modules/files/ui/FileList";
+import { PeoplePane } from "~/modules/people/ui/People";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { SearchList } from "~/modules/search/ui/Search";
 import { OutlinePanel } from "~/modules/symbols/ui/Outline";
@@ -11,7 +12,7 @@ import { isRightPaneShown, type Pane, pageOf, paneOf, showPane } from "~/shared/
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { EmptyLine } from "~/ui/EmptyState";
-import { ChatLines, CodeBracketsSquare, FolderOpen, GitCompare, Search, Sparks } from "~/ui/icons";
+import { ChatLines, CodeBracketsSquare, FolderOpen, GitCompare, Search, Sparks, Users } from "~/ui/icons";
 import { Resizer } from "~/ui/Resizer";
 import { PaneHeader } from "~/ui/Tabs";
 
@@ -28,6 +29,7 @@ export const SIDE_VIEWS: { value: Pane; label: string; icon: React.ReactNode }[]
   { value: "outline", label: "Outline", icon: <CodeBracketsSquare /> },
   { value: "comments", label: "Comments", icon: <ChatLines /> },
   { value: "ai", label: "AI", icon: <Sparks /> },
+  { value: "people", label: "People", icon: <Users /> },
 ];
 
 const SIDES = {
@@ -95,7 +97,7 @@ export function LeftPane() {
 
 export const useRightPaneShown = () => useStore(isRightPaneShown);
 
-/** What goes with the code: this file's symbols, the review's comments, and AI. */
+/** What goes with the code: this file's symbols, the review's comments, AI, and who knows the code. */
 export function RightPane() {
   const pane = useStore(paneOf);
   const hasFile = useStore((s) => pageOf(s) === "files" && (s.files.length > 0 || s.browse !== null));
@@ -112,7 +114,15 @@ export function RightPane() {
         onChange={showPane}
         options={hasFile ? views : views.slice(1)}
       />
-      {pane === "comments" ? <CommentsPane /> : pane === "ai" ? <AgentPane /> : <OutlinePanel />}
+      {pane === "comments" ? (
+        <CommentsPane />
+      ) : pane === "ai" ? (
+        <AgentPane />
+      ) : pane === "people" ? (
+        <PeoplePane />
+      ) : (
+        <OutlinePanel />
+      )}
     </PaneShell>
   );
 }
@@ -129,7 +139,10 @@ export function Overlay({ side, children }: { side: "left" | "right"; children: 
         tabIndex={-1}
         aria-label="Close the panel"
         onClick={() =>
-          setState({ overlay: null, ...(side === "right" ? { reviewOpen: false, agentOpen: false } : {}) })
+          setState({
+            overlay: null,
+            ...(side === "right" ? { reviewOpen: false, agentOpen: false, peopleOpen: false } : {}),
+          })
         }
         className="absolute inset-0 bg-(--veil)"
       />

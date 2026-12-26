@@ -180,6 +180,8 @@ pub struct AppState {
     /// Told once a page has the review's file list: work that can wait for the first screen
     /// waits for this.
     pub shown: tokio::sync::Notify,
+    /// Who knows the code the review changes, as read so far (`people.rs`).
+    pub people: super::people::People,
 }
 
 /// The first of `servers` that would answer, else the first.
@@ -250,6 +252,7 @@ impl AppState {
             marks: super::marks::Sync::default(),
             rating: tokio::sync::Mutex::new(()),
             shown: tokio::sync::Notify::new(),
+            people: super::people::People::default(),
         };
         *lock(&state.sent_settings) = state.settings_now().to_string();
         state

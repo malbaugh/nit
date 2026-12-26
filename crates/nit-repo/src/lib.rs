@@ -14,6 +14,7 @@ pub mod lockfile;
 pub mod merge;
 pub mod packages;
 mod patch;
+pub mod people;
 pub mod poll;
 pub mod project;
 pub mod resolve;

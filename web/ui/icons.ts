@@ -97,6 +97,7 @@ export { TextBIcon as Bold } from "@phosphor-icons/react/dist/csr/TextB";
 export { TextItalicIcon as Italic } from "@phosphor-icons/react/dist/csr/TextItalic";
 export { TrashIcon as Trash } from "@phosphor-icons/react/dist/csr/Trash";
 export { TrayIcon as Inbox } from "@phosphor-icons/react/dist/csr/Tray";
+export { UsersIcon as Users } from "@phosphor-icons/react/dist/csr/Users";
 export { WarningIcon as WarningTriangle } from "@phosphor-icons/react/dist/csr/Warning";
 export { WarningCircleIcon as WarningCircle } from "@phosphor-icons/react/dist/csr/WarningCircle";
 export { XIcon as Xmark } from "@phosphor-icons/react/dist/csr/X";

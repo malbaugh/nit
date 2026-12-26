@@ -126,6 +126,21 @@ export const commitPatchQuery = (sha: string) =>
 export const blameQuery = (rev: string, path: string) =>
   queryOptions({ queryKey: ["blame", rev, path], queryFn: () => api.blame(path), ...UNSAID });
 
+/**
+ * A file's owners, for its header. Under the review's version: the base it is read from moves with
+ * it. A header goes without them, so a failure isn't said there.
+ */
+export const ownersQuery = (rev: string, path: string) =>
+  queryOptions({ queryKey: ["owners", rev, path], queryFn: () => api.owners(path), ...FIXED, ...UNSAID });
+
+/** Who knows a file. git blames it when asked: only for the file shown in the People pane. */
+export const filePeopleQuery = (rev: string, path: string) =>
+  queryOptions({ queryKey: ["people", rev, path], queryFn: () => api.filePeople(path), ...FIXED });
+
+/** The reviewers nit suggests for this version of the review. */
+export const suggestionsQuery = (rev: string) =>
+  queryOptions({ queryKey: ["people", rev], queryFn: () => api.suggestions(), ...FIXED });
+
 /** A file's outline; the old side only when the diff needs it. */
 export const symbolsQuery = (rev: string, path: string, prev: string | undefined, withOld: boolean) =>
   queryOptions({

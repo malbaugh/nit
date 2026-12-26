@@ -243,6 +243,7 @@ export class AgentService extends Disposable implements IAgentService {
         ...(s.agent?.id === run.id ? {} : { agent: run, agentActivity: [] }),
         agentOpen: true,
         reviewOpen: false,
+        peopleOpen: false,
       }));
     } catch (error) {
       this._sayNotStarted(error, "Couldn't start AI.");

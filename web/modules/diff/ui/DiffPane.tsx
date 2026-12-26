@@ -3,6 +3,7 @@ import { type FileDiffMetadata, parseDiffFromFile } from "@pierre/diffs";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { FindingsBar } from "~/modules/ai/ui/FindingsBar";
+import { HeaderOwners } from "~/modules/people/ui/People";
 import { stats, withoutMarks, withTokenDiff } from "~/modules/review/lines";
 import { enclosingSymbolsOf } from "~/modules/review/navigation-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
@@ -215,6 +216,7 @@ function DiffHeader({
       }`}
     >
       <FileName file={file} isLineless={isLineless} />
+      <HeaderOwners path={file.name} />
       {/* The title bar has it, and focus mode has no title bar. */}
       {focus ? <StaleBar /> : null}
 

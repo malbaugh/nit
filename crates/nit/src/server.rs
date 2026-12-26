@@ -16,6 +16,7 @@ mod learned;
 mod live;
 pub mod marks;
 mod page;
+pub mod people;
 mod rating;
 mod review;
 pub mod servers;
@@ -153,6 +154,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/ai/runs", get(settings::ai_runs))
         .route("/api/viewed", post(review::set_viewed))
         .merge(agent::routes())
+        .merge(people::routes())
         .fallback(get(page::page))
         .layer(middleware::from_fn_with_state(
             state.clone(),

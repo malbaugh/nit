@@ -411,7 +411,7 @@ async fn keep_shape(s: &AppState, sorted: &Sorted) {
 }
 
 /// These files' parts of the review's files, by path: written for them, if not yet.
-async fn parts_for(
+pub(super) async fn parts_for(
     files: &Arc<ReviewPatch>,
     paths: &[String],
 ) -> std::collections::HashMap<String, String> {

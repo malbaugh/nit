@@ -135,7 +135,8 @@ function AlwaysKeys() {
   const panels = useStore(hasPanels);
   const closes = useStore(
     (s) =>
-      !s.palette && (s.editing !== null || s.prOpen || s.commitsOpen || (s.narrow && (s.agentOpen || s.reviewOpen))),
+      !s.palette &&
+      (s.editing !== null || s.prOpen || s.commitsOpen || (s.narrow && (s.agentOpen || s.reviewOpen || s.peopleOpen))),
   );
   const togglePalette = () => setState((s) => ({ palette: s.palette ? null : "all" }));
   useHotkeys(
@@ -162,7 +163,8 @@ function AlwaysKeys() {
         callback: () => {
           const s = getState();
           if (s.editing !== null) draftsService.finishEditing();
-          else if (s.narrow && (s.agentOpen || s.reviewOpen)) setState({ agentOpen: false, reviewOpen: false });
+          else if (s.narrow && (s.agentOpen || s.reviewOpen || s.peopleOpen))
+            setState({ agentOpen: false, reviewOpen: false, peopleOpen: false });
           else setState({ prOpen: false, commitsOpen: false });
         },
         options: { enabled: closes, ignoreInputs: true },
@@ -207,7 +209,7 @@ export function Shortcuts() {
           s.settingsOpen ||
           // Asked for and still waiting on GitHub, the box isn't there yet to type in.
           (s.submitOpen && s.github?.status === "ready") ||
-          (hasPanels(s) && s.narrow && (s.reviewOpen || s.agentOpen))
+          (hasPanels(s) && s.narrow && (s.reviewOpen || s.agentOpen || s.peopleOpen))
         ),
     ) && !sheet;
   const hasCode = useStore((s) => !(hasPanels(s) && (s.prOpen || s.commitsOpen)));

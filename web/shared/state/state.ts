@@ -189,6 +189,8 @@ export type State = {
   agent: AgentRun | null;
   agentActivity: AgentActivity[];
   agentOpen: boolean;
+  /** The People tab beside the code: who knows the code the review changes. */
+  peopleOpen: boolean;
   /** The last co-review's card, open from the file list's foot or the toast that ends one. */
   /** The pull request drawer: description and checks. */
   prOpen: boolean;
@@ -283,6 +285,7 @@ const initialState: State = {
   agent: null,
   agentActivity: [],
   agentOpen: panelInAddress() === "ai",
+  peopleOpen: false,
   prOpen: panelInAddress() === "pr",
   commitsOpen: panelInAddress() === "commits",
   pickedCommit: null,

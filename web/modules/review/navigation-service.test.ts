@@ -62,6 +62,7 @@ function setUp(search = "") {
     reviewOpen: false,
     prOpen: false,
     agentOpen: false,
+    peopleOpen: false,
     narrow: false,
     sidebar: true,
     focusMode: false,

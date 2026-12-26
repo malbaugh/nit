@@ -262,6 +262,61 @@ export type Blame = {
   lines: (number | null)[];
 };
 
+/**
+ * What CODEOWNERS says of a file: the file it was read from (null where the repository has none),
+ * the rule that decides (null where none matches) and the owners it names (none: the file is unowned).
+ */
+export type FileOwners = { file: string | null; rule: string | null; owners: string[] };
+
+/** Someone who knows a file: the lines the review touches they last changed, and their share of its recent commits. */
+export type Expert = {
+  name: string;
+  email: string;
+  /** Their GitHub login, with its `@`, where their email says it. */
+  handle: string | null;
+  lines: number;
+  commits: number;
+  /** Why they are listed, in a few words. */
+  why: string;
+  role: "you" | "author" | null;
+};
+
+/** Who knows one file of the review (`/api/people/file`). */
+export type FilePeople = {
+  owners: FileOwners;
+  experts: {
+    people: Expert[];
+    /** The lines blamed, and the file's recent commits read. */
+    lines: number;
+    commits: number;
+    /** For a file the base doesn't have, the folder read instead ("" for the repository's top). */
+    folder: string | null;
+    /** More lines were touched than were read. */
+    cut: boolean;
+    /** git took too long: what it said is all there is. */
+    slow: boolean;
+  };
+};
+
+/** A reviewer to ask, and why: a person, or a team CODEOWNERS names. */
+export type SuggestedReviewer = {
+  name: string;
+  handle: string | null;
+  email: string | null;
+  team: boolean;
+  why: string[];
+};
+
+/** The reviewers nit suggests for the review (`/api/people`). nit only shows them. */
+export type Suggestions = {
+  people: SuggestedReviewer[];
+  /** Where the owners were read from; null without a CODEOWNERS file. */
+  codeowners: string | null;
+  files: number;
+  commits: number;
+  slow: boolean;
+};
+
 export type Commit = {
   sha: string;
   subject: string;

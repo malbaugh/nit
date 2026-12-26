@@ -1,12 +1,13 @@
 import { getState, type State, setState } from "./state/state";
 
 /** What the right pane shows, one at a time. */
-export type Pane = "outline" | "comments" | "ai";
+export type Pane = "outline" | "comments" | "ai" | "people";
 /** What the middle of the window shows. */
 export type Page = "overview" | "files" | "commits";
 
-type Panes = Pick<State, "reviewOpen" | "agentOpen">;
-export const paneOf = (s: Panes): Pane => (s.reviewOpen ? "comments" : s.agentOpen ? "ai" : "outline");
+type Panes = Pick<State, "reviewOpen" | "agentOpen" | "peopleOpen">;
+export const paneOf = (s: Panes): Pane =>
+  s.reviewOpen ? "comments" : s.agentOpen ? "ai" : s.peopleOpen ? "people" : "outline";
 export const pageOf = (s: Pick<State, "prOpen" | "commitsOpen">): Page =>
   s.prOpen ? "overview" : s.commitsOpen ? "commits" : "files";
 
@@ -15,6 +16,7 @@ export const isRightPaneShown = (s: State) =>
   !s.focusMode &&
   (s.reviewOpen ||
     s.agentOpen ||
+    s.peopleOpen ||
     ((s.narrow ? s.overlay === "outline" : s.outlineOpen) &&
       pageOf(s) === "files" &&
       (s.files.length > 0 || s.browse !== null)));
@@ -24,6 +26,7 @@ export function showPane(pane: Pane) {
   setState((s) => ({
     reviewOpen: pane === "comments",
     agentOpen: pane === "ai",
+    peopleOpen: pane === "people",
     focusMode: false,
     overlay: s.narrow && pane === "outline" ? "outline" : null,
     ...(pane === "outline" && !s.narrow ? { outlineOpen: true } : {}),
@@ -36,6 +39,7 @@ export function toggleRightPane() {
   setState((s) => ({
     reviewOpen: false,
     agentOpen: false,
+    peopleOpen: false,
     overlay: null,
     ...(s.narrow ? {} : { outlineOpen: false }),
   }));

@@ -488,10 +488,13 @@ impl Daemon {
             let patch = warm.patch(false).await;
             // With its rating, kept for the Launchpad: a kept one asks for neither. The
             // checkout's watch reads it once now, so a save is read again by its path.
+            // The reviewers to suggest, too: one read of the history, and the People pane opens
+            // on them.
             tokio::join!(
                 warm.nav.impact(&patch),
                 server::rated(&warm),
-                nit_repo::watched::read_ahead(&warm.root)
+                nit_repo::watched::read_ahead(&warm.root),
+                server::people::suggestions(&warm),
             );
         });
         spec.key.clone_from(&state.review);

@@ -31,6 +31,7 @@ export type NavigationSlice = Pick<
   | "reviewOpen"
   | "prOpen"
   | "agentOpen"
+  | "peopleOpen"
   | "commitsOpen"
   | "narrow"
   | "sidebar"
@@ -57,8 +58,8 @@ const withPanel = (panel: string | null, page: string | null) => ({
   prOpen: panel === "pr",
   commitsOpen: panel === "commits",
   // Beside the code, these two are part of the window and no place of their own: only a link opens them.
-  ...(panel === "review" ? { reviewOpen: true, agentOpen: false } : {}),
-  ...(panel === "ai" ? { agentOpen: true, reviewOpen: false } : {}),
+  ...(panel === "review" ? { reviewOpen: true, agentOpen: false, peopleOpen: false } : {}),
+  ...(panel === "ai" ? { agentOpen: true, reviewOpen: false, peopleOpen: false } : {}),
   ...(panel === "settings" && page ? { settingsPage: page } : {}),
 });
 
@@ -66,7 +67,7 @@ const withPanel = (panel: string | null, page: string | null) => ({
 export const NO_PANEL = { settingsOpen: false, prOpen: false, commitsOpen: false };
 /** In a narrow window the panes are over the code too: a jump closes them. */
 export const uncovering = (s: { narrow?: boolean }) =>
-  s.narrow ? { ...NO_PANEL, reviewOpen: false, agentOpen: false } : NO_PANEL;
+  s.narrow ? { ...NO_PANEL, reviewOpen: false, agentOpen: false, peopleOpen: false } : NO_PANEL;
 
 /** What a history entry remembers: how deep it is, and for one a panel made, where the panel opened from. */
 type Entry = { depth?: number; under?: number; from?: string };

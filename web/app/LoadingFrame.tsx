@@ -44,7 +44,9 @@ function WindowPlace() {
   const page = useStore(pageOf);
   const isRemembered = useStore((s) => pageOf(s) === "overview" && s.github?.status === "ready");
   const rail = useStore((s) => s.widths.outline);
-  const right = useStore((s) => s.reviewOpen || s.agentOpen || (s.outlineOpen && pageOf(s) === "files"));
+  const right = useStore(
+    (s) => s.reviewOpen || s.agentOpen || s.peopleOpen || (s.outlineOpen && pageOf(s) === "files"),
+  );
   return (
     <div className="flex h-full flex-col" aria-busy="true">
       <TitleBar />
