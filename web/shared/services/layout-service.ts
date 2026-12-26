@@ -11,13 +11,24 @@ import type { State, Style, Widths } from "../state/state";
 /** The store's fields this service owns: the panels, their widths, and the diff's style. */
 export type LayoutSlice = Pick<
   State,
-  "style" | "imageDiff" | "sidebar" | "outlineOpen" | "narrow" | "overlay" | "focusMode" | "widths"
+  "style" | "imageDiff" | "sidebar" | "outlineOpen" | "narrow" | "overlay" | "focusMode" | "widths" | "peekHeight"
 >;
 /** What is saved in nit's database, so every review and reload keeps it. */
-export type SavedLayout = Widths & { style: Style; imageDiff: boolean; sidebar: boolean; outlineOpen: boolean };
+export type SavedLayout = Widths & {
+  style: Style;
+  imageDiff: boolean;
+  sidebar: boolean;
+  outlineOpen: boolean;
+  peekHeight: number;
+};
 type Panel = "files" | "outline";
 
 export const DEFAULT_WIDTHS: Widths = { files: 272, outline: 320 };
+/** The peek's height until you drag its edge. */
+export const DEFAULT_PEEK_HEIGHT = 320;
+export const MIN_PEEK_HEIGHT = 160;
+/** What a drag changes many times a second: saved once it stops, not on every step. */
+const DRAGGED = new Set<string>([...Object.keys(DEFAULT_WIDTHS), "peekHeight"]);
 /** Below this window width the file tree and the outline open over the code instead of beside it. */
 export const NARROW_WINDOW_QUERY = "(max-width: 1099px)";
 export const MIN_PANEL_WIDTH_PX = 240;
@@ -41,6 +52,7 @@ export function initialLayout(): LayoutSlice {
     overlay: null,
     focusMode: false,
     widths: { files: saved.files ?? DEFAULT_WIDTHS.files, outline: saved.outline ?? DEFAULT_WIDTHS.outline },
+    peekHeight: saved.peekHeight ?? DEFAULT_PEEK_HEIGHT,
   };
 }
 
@@ -56,6 +68,8 @@ export interface ILayoutService {
   showPanel(panel: Panel, show?: boolean): void;
   /** Whether a panel is there beside the code when a review opens; one on screen follows. For Settings. */
   keepPanel(panel: Panel, keep: boolean): void;
+  /** The peek's height, kept for every review and reload. */
+  setPeekHeight(heightPx: number): void;
   /** A panel can grow until the diff between them would drop below 480px. */
   getMaxPanelWidth(panel: Panel): number;
   setPanelWidth(panel: Panel, widthPx: number): void;
@@ -91,6 +105,7 @@ const toSavedLayout = (s: LayoutSlice): SavedLayout => ({
   imageDiff: s.imageDiff,
   sidebar: s.sidebar,
   outlineOpen: s.outlineOpen,
+  peekHeight: s.peekHeight,
 });
 
 export class LayoutService extends Disposable implements ILayoutService {
@@ -164,6 +179,10 @@ export class LayoutService extends Disposable implements ILayoutService {
     this._state.set((s) => ({ widths: { ...s.widths, [panel]: Math.round(widthPx) } }));
   }
 
+  setPeekHeight(heightPx: number) {
+    this._state.set({ peekHeight: Math.round(heightPx) });
+  }
+
   setDiffStyle(style: Style) {
     this._state.set({ style, imageDiff: false });
   }
@@ -185,7 +204,7 @@ export class LayoutService extends Disposable implements ILayoutService {
     this._shownLayout = layout;
     this._unsaved = { ...this._unsaved, ...Object.fromEntries(changed) };
     this._saveDebouncer.maybeExecute();
-    // A drag is under way only for a width. A choice is saved at once: a reload right after keeps it.
-    if (changed.some(([key]) => !(key in DEFAULT_WIDTHS))) this._saveDebouncer.flush();
+    // A drag is under way only for a size. A choice is saved at once: a reload right after keeps it.
+    if (changed.some(([key]) => !DRAGGED.has(key))) this._saveDebouncer.flush();
   }
 }

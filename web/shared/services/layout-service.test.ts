@@ -3,6 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { onTestClock, wait } from "../lib/test-clock";
 import { Store } from "../state/service";
 import {
+  DEFAULT_PEEK_HEIGHT,
   DEFAULT_WIDTHS,
   isFilesPanelShown,
   isOutlinePanelShown,
@@ -23,6 +24,7 @@ function setUp(windowWidth = 1600) {
     overlay: null,
     focusMode: false,
     widths: { ...DEFAULT_WIDTHS },
+    peekHeight: DEFAULT_PEEK_HEIGHT,
   });
   const narrowQuery = Object.assign(new EventTarget(), { matches: false });
   const saved: Partial<SavedLayout>[] = [];
@@ -40,6 +42,15 @@ test("a drag through many widths saves once, after it stops", async () => {
   expect(saved).toEqual([]);
   await wait(450);
   expect(saved.map((l) => l.files)).toEqual([319]);
+  layout.dispose();
+});
+
+test("dragging the peek's edge saves its height once, after it stops, and nothing else", async () => {
+  const { layout, saved } = setUp();
+  for (let height = 400; height < 420; height++) layout.setPeekHeight(height + 0.4);
+  expect(saved).toEqual([]);
+  await wait(450);
+  expect(saved).toEqual([{ peekHeight: 419 }]);
   layout.dispose();
 });
 

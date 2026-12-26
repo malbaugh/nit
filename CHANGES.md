@@ -7,6 +7,7 @@ What each release brings, newest first. nit shows it after it updates, and befor
 If you run nit on Linux, update to this one.
 
 - `nit mcp` no longer has the old `code` tool, which took an `op` and did everything. Its own tools do the same, one job each: `review` to choose a review, `impact` for what a change can break, `diff` for what changed, `read` for a file, `symbol` for a name's definition, uses and callers, `search` for text or code by its shape, `checks` for CI and `source` for a dependency's code. Use those instead.
+- The peek of a name's references resizes from its bottom edge and keeps that height, and Enlarge makes it as tall as it goes.
 - A pull request's checks fold into one line, open on their own when one fails or is running.
 - A file with no owner in CODEOWNERS shows who changed its lines lately in its header.
 - Fix: after Show the whole file, the name of the code you'd scrolled into could stay drawn over the file's first line.

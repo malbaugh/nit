@@ -2,12 +2,14 @@ import { type RefObject, useMemo, useRef, useState } from "react";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { counted } from "~/shared/lib/words";
 import type { Place } from "~/shared/server/nit";
+import { DEFAULT_PEEK_HEIGHT, ILayoutService, MIN_PEEK_HEIGHT } from "~/shared/services/layout-service";
 import { useService } from "~/shared/state/service";
 import { type Peek, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { useFocusOnceDrawn } from "~/ui/focus";
-import { CodeBracketsSquare, Search, Xmark } from "~/ui/icons";
+import { CodeBracketsSquare, Enlarge, Search, Shrink, Xmark } from "~/ui/icons";
 import { Chip, Skeleton } from "~/ui/marks";
+import { Resizer } from "~/ui/Resizer";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
 import { ILookupService, signatureOf } from "../lookup-service";
 import { inOrder, type PlaceGroup, PlaceList, PlacePreview } from "./Places";
@@ -76,6 +78,10 @@ function PeekCard() {
   const ref = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
   const [showText, setShowText] = useState(false);
+  const layout = useService(ILayoutService);
+  const kept = useStore((s) => s.peekHeight);
+  // Enlarged for this look only: the height you dragged to stays the one it opens at.
+  const [isLarge, setLarge] = useState(false);
   const groups = useMemo(() => groupsOf(peek, showText), [peek, showText]);
   const places = useMemo(() => inOrder(groups), [groups]);
   useFocusShown(ref);
@@ -105,6 +111,9 @@ function PeekCard() {
 
   const title = titleOf(peek);
   const selected = places[active];
+  const isFound = peek.status === "ready" && !isPick;
+  const most = Math.round(window.innerHeight * LARGEST);
+  const height = isLarge ? most : Math.min(kept, most);
   return (
     <section
       ref={ref}
@@ -115,14 +124,21 @@ function PeekCard() {
       onKeyDown={onKeyDown}
       // Square, with a line above and below, like everything else said under a line: a rounded frame
       // is cut off at the sides here, and only its curled ends show.
-      className="@container/peek overflow-x-clip border-y border-line bg-surface outline-none focus-visible:border-accent"
+      className="@container/peek relative overflow-x-clip border-y border-line bg-surface outline-none focus-visible:border-accent"
     >
-      <PeekHeader peek={peek} title={title} selected={selected} />
+      <PeekHeader
+        peek={peek}
+        title={title}
+        selected={selected}
+        isLarge={isFound ? isLarge : null}
+        onLarge={() => setLarge(!isLarge)}
+      />
       {peek.status === "loading" ? <Loading /> : null}
       {peek.status === "error" ? <p className="px-3.5 py-3 text-body text-ink-3">{peek.error}</p> : null}
       {names.length ? <Names names={names.map((n) => n.name)} active={active} onPick={lookUp} /> : null}
-      {peek.status === "ready" && !isPick ? (
+      {isFound ? (
         <FoundPlaces
+          height={height}
           peek={peek}
           title={title}
           groups={groups}
@@ -138,14 +154,47 @@ function PeekCard() {
         />
       ) : null}
       <PeekKeys count={count} isPick={isPick} isOutside={!!selected?.outside} />
+      {isFound ? (
+        <Resizer
+          edge="bottom"
+          label="Resize"
+          value={height}
+          min={MIN_PEEK_HEIGHT}
+          max={most}
+          onChange={(px) => {
+            setLarge(false);
+            layout.setPeekHeight(px);
+          }}
+          onReset={() => {
+            setLarge(false);
+            layout.setPeekHeight(DEFAULT_PEEK_HEIGHT);
+          }}
+        />
+      ) : null}
     </section>
   );
 }
 
+/** The most of the window the peek takes, enlarged or dragged. */
+const LARGEST = 0.8;
+
 const NAMED = "min-w-0 truncate rounded-chip bg-hover px-1.5 py-px font-mono text-caption text-ink";
 
 /** What was looked up, the signature or name of it, and who answered. */
-function PeekHeader({ peek, title, selected }: { peek: Peek; title: string; selected: Place | undefined }) {
+function PeekHeader({
+  peek,
+  title,
+  selected,
+  isLarge,
+  onLarge,
+}: {
+  peek: Peek;
+  title: string;
+  selected: Place | undefined;
+  /** Whether it fills most of the window; null while there is nothing in it to make room for. */
+  isLarge: boolean | null;
+  onLarge: () => void;
+}) {
   const lookups = useService(ILookupService);
   const isReady = peek.status === "ready";
   const name = peek.kind === "pick" ? null : peek.name;
@@ -169,6 +218,11 @@ function PeekHeader({ peek, title, selected }: { peek: Peek; title: string; sele
       ) : null}
       <span className="ml-auto flex shrink-0 items-center gap-1">
         {isReady && peek.kind === "definition" ? <Answered source={peek.source} /> : null}
+        {isLarge === null ? null : (
+          <IconButton label={isLarge ? "Back to its size" : "Enlarge"} onClick={onLarge}>
+            {isLarge ? <Shrink /> : <Enlarge />}
+          </IconButton>
+        )}
         <IconButton label="Close" keys="Esc" onClick={() => lookups.closePeek()}>
           <Xmark />
         </IconButton>
@@ -199,6 +253,7 @@ function Names({ names, active, onPick }: { names: string[]; active: number; onP
 
 /** The places found, with the code of the one selected beside them; alone, a place is its code. */
 function FoundPlaces({
+  height,
   peek,
   title,
   groups,
@@ -209,6 +264,8 @@ function FoundPlaces({
   showText,
   onToggleText,
 }: {
+  /** The list's height, or the most a lone place's code takes. */
+  height: number;
   peek: Peek;
   title: string;
   groups: PlaceGroup[];
@@ -225,7 +282,10 @@ function FoundPlaces({
   const isList = places.length > 1 || text > 0;
   return (
     // One height whatever is selected, so the code under the card holds still.
-    <div className={`flex @max-[560px]/peek:flex-col ${isList ? "h-80" : "max-h-80 [&>section]:flex-auto"}`}>
+    <div
+      className={`flex @max-[560px]/peek:flex-col ${isList ? "" : "[&>section]:flex-auto"}`}
+      style={isList ? { height } : { maxHeight: height }}
+    >
       {isList ? (
         <div className="w-2/5 max-w-[400px] shrink-0 overflow-y-auto overscroll-y-none pb-1 shadow-hairline-r @max-[560px]/peek:h-1/2 @max-[560px]/peek:w-full @max-[560px]/peek:max-w-none @max-[560px]/peek:shadow-hairline-b">
           <PlaceList label={title} groups={groups} name={name} active={selected} onSelect={onSelect} onOpen={onOpen} />

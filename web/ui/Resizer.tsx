@@ -1,6 +1,6 @@
 /**
  * Drag handle on a panel's inner edge. Drag or arrow keys resize; double-click resets.
- * `edge` is the side of the panel the handle sits on.
+ * `edge` is the side of the panel the handle sits on: at the bottom, it sets a height.
  */
 export function Resizer({
   edge,
@@ -11,7 +11,7 @@ export function Resizer({
   onReset,
   label,
 }: {
-  edge: "left" | "right";
+  edge: "left" | "right" | "bottom";
   value: number;
   min: number;
   max: number;
@@ -20,12 +20,14 @@ export function Resizer({
   label: string;
 }) {
   const clamp = (v: number) => Math.min(max, Math.max(min, v));
-  const sign = edge === "right" ? 1 : -1;
+  const sign = edge === "left" ? -1 : 1;
+  const isBottom = edge === "bottom";
+  const [less, more] = isBottom ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
   return (
     // biome-ignore lint/a11y/useSemanticElements: a focusable splitter needs the separator role on a div
     <div
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={isBottom ? "horizontal" : "vertical"}
       aria-label={label}
       aria-valuenow={value}
       aria-valuemin={min}
@@ -34,8 +36,8 @@ export function Resizer({
       onDoubleClick={onReset}
       onKeyDown={(e) => {
         const step = e.shiftKey ? 48 : 16;
-        if (e.key === "ArrowLeft") onChange(clamp(value - step * sign));
-        else if (e.key === "ArrowRight") onChange(clamp(value + step * sign));
+        if (e.key === less) onChange(clamp(value - step * sign));
+        else if (e.key === more) onChange(clamp(value + step * sign));
         else return;
         e.preventDefault();
         e.stopPropagation();
@@ -45,9 +47,10 @@ export function Resizer({
         e.preventDefault();
         const el = e.currentTarget;
         el.setPointerCapture(e.pointerId);
-        const x0 = e.clientX;
-        const w0 = value;
-        const move = (m: PointerEvent) => onChange(clamp(w0 + (m.clientX - x0) * sign));
+        const at = (p: { clientX: number; clientY: number }) => (isBottom ? p.clientY : p.clientX);
+        const start = at(e);
+        const size = value;
+        const move = (m: PointerEvent) => onChange(clamp(size + (at(m) - start) * sign));
         const up = () => {
           el.removeEventListener("pointermove", move);
           el.removeEventListener("pointerup", up);
@@ -57,11 +60,17 @@ export function Resizer({
         el.addEventListener("pointerup", up);
         el.addEventListener("pointercancel", up);
       }}
-      className={`group/resizer absolute top-0 bottom-0 z-10 w-2 cursor-col-resize outline-none ${
-        edge === "right" ? "-right-1" : "-left-1"
+      className={`group/resizer absolute z-10 outline-none ${
+        isBottom
+          ? "inset-x-0 -bottom-1 h-2 cursor-row-resize"
+          : `top-0 bottom-0 w-2 cursor-col-resize ${edge === "right" ? "-right-1" : "-left-1"}`
       }`}
     >
-      <span className="absolute inset-y-0 left-0.75 w-px bg-transparent group-hover/resizer:bg-accent group-focus-visible/resizer:bg-accent group-active/resizer:bg-accent" />
+      <span
+        className={`absolute bg-transparent group-hover/resizer:bg-accent group-focus-visible/resizer:bg-accent group-active/resizer:bg-accent ${
+          isBottom ? "inset-x-0 top-0.75 h-px" : "inset-y-0 left-0.75 w-px"
+        }`}
+      />
     </div>
   );
 }

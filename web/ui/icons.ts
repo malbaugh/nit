@@ -13,6 +13,7 @@ export { ArrowElbowDownLeftIcon as ReturnArrow } from "@phosphor-icons/react/dis
 export { ArrowLeftIcon as ArrowLeft } from "@phosphor-icons/react/dist/csr/ArrowLeft";
 export { ArrowRightIcon as ArrowRight } from "@phosphor-icons/react/dist/csr/ArrowRight";
 export { ArrowSquareOutIcon as OpenNewWindow } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
+export { ArrowsInIcon as Shrink } from "@phosphor-icons/react/dist/csr/ArrowsIn";
 export {
   ArrowsInLineVerticalIcon as ArrowsInLineVertical,
   ArrowsInLineVerticalIcon as CompressLines,

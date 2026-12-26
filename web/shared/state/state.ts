@@ -38,6 +38,8 @@ export const settingsPageOf = (word: string | null | undefined): SettingsPage =>
   SETTINGS_PAGES.find((p) => p === word) ?? "appearance";
 /** Side panel widths in px; saved in nit's database so every repo and reload keeps them. */
 export type Widths = { files: number; outline: number };
+/** The references and definition peek's height in px, saved with the widths. */
+export type PeekHeight = number;
 
 /** One line of the agent's live activity: a file it read or edited, or something it said. */
 export type AgentActivity = { kind: "tool"; tool: string; target: string } | { kind: "text"; text: string };
@@ -220,6 +222,7 @@ export type State = {
   /** A draft's lines being edited in the diff to make its suggestion (modules/comments/suggestion-service.ts). */
   suggesting: { draftId: string; path: string; start: number; end: number; ending: boolean } | null;
   widths: Widths;
+  peekHeight: PeekHeight;
   /** The pull request and its existing threads; null until the first answer from the server. */
   github: GitHubState | null;
   /** The code changed underneath the review since it loaded: a marker until you refresh. */
