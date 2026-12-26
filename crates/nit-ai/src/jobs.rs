@@ -352,6 +352,8 @@ pub struct ReviewDone {
     /// together.
     pub parts: Vec<Vec<String>>,
     pub more: Vec<String>,
+    /// Trivy's findings the reviewer was given, for what it made of each (`coreview::trivy_verdicts`).
+    pub trivy: Vec<nit_app::types::TrivyFinding>,
 }
 
 /// The most reviewers of one review whose sessions run at once: two parts' angles and rules.
@@ -1347,6 +1349,7 @@ impl Inner {
             gaps,
             parts,
             more: _,
+            trivy,
         } = done;
         let findings = if out["findings"].is_array() {
             out["findings"].clone()
@@ -1385,6 +1388,7 @@ impl Inner {
         report.head = head;
         report.since = since;
         report.untested = gaps;
+        report.trivy = coreview::trivy_verdicts(out, &drafts, &trivy);
         // Taken off the diff: what they asked for is done. One accepted since is yours to keep.
         for d in resolved_by(out, &earlier) {
             let still = self.store.draft(&d.id).ok().flatten();
@@ -1883,6 +1887,7 @@ mod tests {
                     gaps: vec![gap.clone()],
                     parts: vec![vec!["a.ts".into(), "b.ts".into()]],
                     more: Vec::new(),
+                    trivy: Vec::new(),
                 })),
             )
         };

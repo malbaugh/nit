@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit } from "effect";
 import { reasonOf, type TrivyFinding, type TrivyLevel, type TrivyScan } from "~/shared/server/answers";
 import type { api } from "~/shared/server/api";
+import type { TrivyVerdict } from "~/shared/server/types";
 import { createServiceId, type IStore } from "~/shared/state/service";
 
 export type TrivyServer = Pick<typeof api, "scanTrivy">;
@@ -113,4 +114,31 @@ export function notesOf(findings: readonly TrivyFinding[], path: string) {
     byEnd.set(f.end, [...(byEnd.get(f.end) ?? []), f]);
   }
   return byEnd;
+}
+
+/** The co-review's word on `f`, if it gave one. */
+export function verdictOf(verdicts: readonly TrivyVerdict[] | undefined, f: TrivyFinding) {
+  return verdicts?.find((v) => v.path === f.path && v.rule === f.rule) ?? null;
+}
+
+/** The findings that matter here first, then those not judged, then those that don't apply; worst first within each. */
+export function byVerdict(findings: readonly TrivyFinding[], verdicts: readonly TrivyVerdict[] | undefined) {
+  const rank = (f: TrivyFinding) => {
+    const v = verdictOf(verdicts, f);
+    return v === null ? 1 : v.matters ? 0 : 2;
+  };
+  return [...findings].sort((a, b) => rank(a) - rank(b));
+}
+
+/** "2 matter here, 5 don't apply", by the co-review; null when it judged none of them. */
+export function verdictsSaid(findings: readonly TrivyFinding[], verdicts: readonly TrivyVerdict[] | undefined) {
+  const judged = findings.map((f) => verdictOf(verdicts, f)).filter((v) => v !== null);
+  if (!judged.length) return null;
+  const matter = judged.filter((v) => v.matters).length;
+  const not = judged.length - matter;
+  const parts = [
+    matter ? `${matter} ${matter === 1 ? "matters" : "matter"} here` : null,
+    not ? `${not} ${not === 1 ? "doesn't" : "don't"} apply` : null,
+  ].filter(Boolean);
+  return `The co-review says ${parts.join(", ")}`;
 }

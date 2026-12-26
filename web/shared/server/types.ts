@@ -147,7 +147,12 @@ export type CoReview = {
   resolved: { path: string; line: number; body: string }[];
   /** How the change is built: a line always, and what it noticed short of a comment. */
   structure: { said: string; notes: { path: string | null; line: number | null; note: string }[] };
+  /** What it made of each of Trivy's findings it was given; none in a report from before 1.20. */
+  trivy?: TrivyVerdict[];
 };
+
+/** A co-review's word on one of Trivy's findings (by path and rule): whether this code reaches it. */
+export type TrivyVerdict = { path: string; rule: string; matters: boolean; why: string };
 
 /** A few files that belong together, in the order to read them. */
 export type GuideChapter = { title: string; why: string; files: string[] };

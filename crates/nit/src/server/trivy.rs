@@ -31,8 +31,9 @@ pub(super) fn routes() -> Router<Shared> {
 /// Trivy again.
 const KEPT: usize = 8;
 
-/// The review's scan: the latest, the ones kept, and the one running.
-pub struct Scans(Mutex<Inner>);
+/// The review's scan: the latest, the ones kept, and the one running; `changed` wakes whoever
+/// waits for a scan to settle.
+pub struct Scans(Mutex<Inner>, tokio::sync::Notify);
 
 struct Inner {
     now: Option<TrivyScan>,
@@ -44,12 +45,15 @@ struct Inner {
 
 impl Default for Scans {
     fn default() -> Self {
-        Self(Mutex::new(Inner {
-            now: None,
-            kept: VecDeque::new(),
-            running: None,
-            seq: u64::try_from(now_ms()).unwrap_or(0),
-        }))
+        Self(
+            Mutex::new(Inner {
+                now: None,
+                kept: VecDeque::new(),
+                running: None,
+                seq: u64::try_from(now_ms()).unwrap_or(0),
+            }),
+            tokio::sync::Notify::new(),
+        )
     }
 }
 
@@ -75,7 +79,13 @@ impl Scans {
     }
 
     /// Makes `scan` the review's and tells the page.
-    fn show(&self, s: &AppState, mut scan: TrivyScan) {
+    fn show(&self, s: &AppState, scan: TrivyScan) {
+        let scan = self.set(scan);
+        s.publish(&LiveEvent::Trivy { scan });
+    }
+
+    /// Makes `scan` the review's, keeps it when done, and wakes whoever waits for it.
+    fn set(&self, mut scan: TrivyScan) -> TrivyScan {
         let mut inner = self.lock();
         inner.seq += 1;
         scan.seq = inner.seq;
@@ -86,8 +96,43 @@ impl Scans {
         }
         inner.now = Some(scan.clone());
         drop(inner);
-        s.publish(&LiveEvent::Trivy { scan });
+        self.1.notify_waiters();
+        scan
     }
+
+    /// The scan `key` names once it has settled; still running after `most`, as it is then.
+    async fn settled(&self, key: &str, most: std::time::Duration) -> Option<TrivyScan> {
+        let wait = async {
+            loop {
+                let changed = self.1.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if let Some(now) = self
+                    .now()
+                    .filter(|n| n.key == key && n.state != TrivyState::Running)
+                {
+                    return now;
+                }
+                changed.await;
+            }
+        };
+        match tokio::time::timeout(most, wait).await {
+            Ok(scan) => Some(scan),
+            Err(_) => self.now().filter(|n| n.key == key),
+        }
+    }
+}
+
+/// How long a co-review waits for Trivy before going on without it: a scan takes about a second,
+/// a first one that fetches Trivy's database much longer.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The scan of the review's patch as it stands, started if none is kept or running, once it has
+/// settled; still running after [`WAIT`], as it is then.
+pub async fn settled(s: &Shared) -> Option<TrivyScan> {
+    let patch = s.patch(false).await;
+    let key = start(s, &patch, false);
+    s.trivy.settled(&key, WAIT).await
 }
 
 /// What the settings make of Trivy's command line.
@@ -160,7 +205,8 @@ pub fn scan(s: &Shared, again: bool) {
     });
 }
 
-fn start(s: &Shared, patch: &str, again: bool) {
+/// Starts the scan `patch` needs, and gives its key.
+fn start(s: &Shared, patch: &str, again: bool) -> String {
     let set = settings();
     let key = format!(
         "{}·{}·{:?}·{}",
@@ -190,19 +236,19 @@ fn start(s: &Shared, patch: &str, again: bool) {
             TrivyState::Off
         };
         scans.show(s, scan(state));
-        return;
+        return key;
     }
     {
         let inner = scans.lock();
         let current = inner.now.as_ref().filter(|n| n.key == key);
         if !again && current.is_some_and(|n| n.state == TrivyState::Running) {
-            return;
+            return key;
         }
         let kept = inner.kept.iter().find(|k| k.key == key).cloned();
         drop(inner);
         if let Some(kept) = kept.filter(|_| !again) {
             scans.show(s, kept);
-            return;
+            return key;
         }
     }
     let running = scan(TrivyState::Running);
@@ -218,6 +264,7 @@ fn start(s: &Shared, patch: &str, again: bool) {
     inner.running = Some(task.abort_handle());
     drop(inner);
     scans.show(s, running);
+    key
 }
 
 async fn finish(

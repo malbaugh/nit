@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 
 use crate::coreview::file_diff;
 use crate::guidelines::{guideline_text, is_guideline_file, Guidelines};
+use nit_app::types::{TrivyFinding, TrivyLevel, TrivyScan, TrivyState};
 
 /// What the tools read: the review's warm file index, its patch, and its reading of the code.
 #[async_trait]
@@ -48,6 +49,11 @@ pub trait Engine: Send + Sync {
     /// The errors the change introduces, as the language servers see them (`errors`, `other`,
     /// `unanswered`, `notes`, `cantTell`); null where there are none to ask.
     async fn introduced(&self) -> Value {
+        Value::Null
+    }
+    /// Trivy's scan of the patch as it is now (`TrivyScan`), waited for while it runs; null where
+    /// nothing scans.
+    async fn trivy(self: Arc<Self>) -> Value {
         Value::Null
     }
     /// The branch under review and its base, for saying a review has no changes.
@@ -896,12 +902,13 @@ pub async fn brief(engine: &Arc<dyn Engine>) -> String {
         items.extend(restated_items(&f.name, &restated));
     }
     let changed = crate::guidelines::changed_paths(&patch);
-    let (impact, github, local, guidelines, every) = tokio::join!(
+    let (impact, github, local, guidelines, every, trivy) = tokio::join!(
         Arc::clone(engine).intel("impact", HashMap::new()),
         engine.github(),
         engine.introduced(),
         crate::guidelines::load_guidelines(engine.root(), &base, &changed),
-        crate::guidelines::every_guideline(engine.root(), &base)
+        crate::guidelines::every_guideline(engine.root(), &base),
+        Arc::clone(engine).trivy()
     );
     let files = crate::guidelines::rules_for_files(&guidelines);
     if !files.is_empty() {
@@ -934,6 +941,7 @@ pub async fn brief(engine: &Arc<dyn Engine>) -> String {
                 .map_or_default(|s| format!(" ({s})"))
         ));
     }
+    items.extend(trivy_item(&trivy));
     let mut out = String::new();
     if !items.is_empty() {
         out.push_str("== Check and report these (nit found them; each is a claim to verify)\n");
@@ -2123,7 +2131,7 @@ async fn answer_with(
         "outline" => outline(text("path")?, &ask("symbols", &["path"]).await?),
         "blast_radius" if engine.patch().await.trim().is_empty() => no_change(engine.as_ref()),
         "blast_radius" => backdated(engine.as_ref()).await + &radius(&ask("impact", &[]).await?),
-        "checks" => checks_and_errors(engine.as_ref()).await,
+        "checks" => checks_and_errors(engine).await,
         "source" => source(engine.root(), args).await?,
         "semantic_diff" => {
             let path = text("path")?;
@@ -2372,15 +2380,88 @@ pub(crate) async fn call(
 }
 
 /// CI's checks and the errors the change introduces; with neither, a line saying so.
-async fn checks_and_errors(engine: &(impl Engine + ?Sized)) -> String {
-    let (github, local) = tokio::join!(engine.github(), engine.introduced());
+async fn checks_and_errors(engine: &Arc<dyn Engine>) -> String {
+    let (github, local, trivy) = tokio::join!(
+        engine.github(),
+        engine.introduced(),
+        Arc::clone(engine).trivy()
+    );
     let local = introduced(&github, &local);
     let ci = checks(&github);
-    if local.is_empty() && github["status"] != "ready" {
+    let ci = if local.is_empty() && github["status"] != "ready" {
         ci + " Nothing more here."
     } else {
         ci + &local
+    };
+    ci + &trivy_section(&trivy)
+}
+
+/// How many of Trivy's findings the first answer lists; `checks` lists them all.
+const MOST_TRIVY: usize = 15;
+
+/// Trivy's scan as the reviewer's first answer has it: one item, since Trivy can't tell whether
+/// the code reaches what it found and the reviewer can.
+fn trivy_item(trivy: &Value) -> Option<String> {
+    let scan: TrivyScan = serde_json::from_value(trivy.clone()).ok()?;
+    if scan.state != TrivyState::Done || scan.findings.is_empty() {
+        return None;
     }
+    let n = scan.findings.len();
+    let more = n.saturating_sub(MOST_TRIVY);
+    let mut lines = trivy_lines(&scan.findings[..n.min(MOST_TRIVY)]);
+    if more > 0 {
+        let _ = write!(lines, "\n   and {more} more: checks lists them all.");
+    }
+    Some(format!(
+        "Trivy found {n} in the changed files. It can't tell whether this code reaches them, so decide each: is the vulnerable call made, with input someone else controls; is the secret real, and does anything read it; does the misconfiguration apply where this runs? One that matters is a finding on the changed line that brings it in or makes it reachable, with its rule in the body. One that doesn't is cleared, with its rule in the concern and why it doesn't apply.\n   {lines}"
+    ))
+}
+
+/// Trivy's scan as `checks` answers it: every finding, or why there are none.
+fn trivy_section(trivy: &Value) -> String {
+    let Ok(scan) = serde_json::from_value::<TrivyScan>(trivy.clone()) else {
+        return String::new();
+    };
+    let said = match scan.state {
+        TrivyState::Off => "Trivy is off in nit's settings.".to_owned(),
+        TrivyState::Missing => "Trivy isn't installed, so nothing scanned the change.".to_owned(),
+        TrivyState::Running => "Trivy is still scanning.".to_owned(),
+        TrivyState::Failed => format!(
+            "Trivy failed: {}",
+            scan.error.as_deref().unwrap_or("it gave no reason")
+        ),
+        TrivyState::Done if scan.findings.is_empty() => {
+            "Trivy found nothing in the changed files.".to_owned()
+        }
+        TrivyState::Done => format!(
+            "Trivy found {} in the changed files:\n   {}",
+            scan.findings.len(),
+            trivy_lines(&scan.findings)
+        ),
+    };
+    let outside = if scan.outside > 0 {
+        format!(" {} more in files the change leaves alone.", scan.outside)
+    } else {
+        String::new()
+    };
+    format!("\n\n== Trivy\n{said}{outside}")
+}
+
+/// One line a finding: severity, rule, title and place.
+fn trivy_lines(findings: &[TrivyFinding]) -> String {
+    findings
+        .iter()
+        .map(|f| {
+            let level = match f.severity {
+                TrivyLevel::Critical => "CRITICAL",
+                TrivyLevel::High => "HIGH",
+                TrivyLevel::Medium => "MEDIUM",
+                TrivyLevel::Low => "LOW",
+            };
+            format!("{level} {}: {} ({}:{})", f.rule, f.title, f.path, f.line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n   ")
 }
 
 /// Whether `path` ends in `.ext`, whatever its letter case.
@@ -3796,5 +3877,59 @@ mod tests {
             .collect();
         assert_eq!(lines, [325, 7, 3], "the declaration isn't a caller");
         assert!(!is_call("Mesh remesh(Shape s);", "mesh"));
+    }
+
+    fn trivy_scan(state: &str, findings: usize) -> Value {
+        let found: Vec<Value> = (1..=findings)
+            .map(|i| json!({"path": "package-lock.json", "line": i, "end": i, "severity": if i == 1 { "critical" } else { "high" },
+                "rule": format!("CVE-{i}"), "title": format!("lodash {i}"), "url": null}))
+            .collect();
+        json!({"seq": 1, "state": state, "key": "k", "startedAt": 0, "tookMs": 900, "findings": found, "outside": 2,
+            "error": if state == "failed" { json!("no database") } else { Value::Null }})
+    }
+
+    #[test]
+    fn trivys_findings_are_one_item_to_decide_listing_the_first_fifteen() {
+        let item = trivy_item(&trivy_scan("done", 17)).unwrap();
+        assert!(item.starts_with("Trivy found 17 in the changed files. It can't tell whether this code reaches them, so decide each"), "{item}");
+        assert!(item.contains("\n   CRITICAL CVE-1: lodash 1 (package-lock.json:1)\n   HIGH CVE-2: lodash 2 (package-lock.json:2)"), "{item}");
+        assert!(
+            item.contains("HIGH CVE-15") && !item.contains("CVE-16"),
+            "{item}"
+        );
+        assert!(
+            item.ends_with("and 2 more: checks lists them all."),
+            "{item}"
+        );
+        for quiet in [
+            trivy_scan("done", 0),
+            trivy_scan("running", 0),
+            trivy_scan("missing", 0),
+            Value::Null,
+        ] {
+            assert_eq!(trivy_item(&quiet), None, "{quiet}");
+        }
+    }
+
+    #[test]
+    fn checks_lists_every_trivy_finding_or_says_why_there_are_none() {
+        let all = trivy_section(&trivy_scan("done", 17));
+        assert!(
+            all.starts_with(
+                "\n\n== Trivy\nTrivy found 17 in the changed files:\n   CRITICAL CVE-1"
+            ),
+            "{all}"
+        );
+        assert!(
+            all.contains("CVE-17") && all.ends_with(" 2 more in files the change leaves alone."),
+            "{all}"
+        );
+        let said = |state: &str| trivy_section(&trivy_scan(state, 0));
+        assert!(said("done").contains("Trivy found nothing in the changed files."));
+        assert!(said("missing").contains("Trivy isn't installed"));
+        assert!(said("off").contains("Trivy is off"));
+        assert!(said("running").contains("Trivy is still scanning."));
+        assert!(said("failed").contains("Trivy failed: no database"));
+        assert_eq!(trivy_section(&Value::Null), "");
     }
 }

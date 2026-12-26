@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { Refused, type TrivyFinding, type TrivyScan } from "~/shared/server/answers";
 import { Store } from "~/shared/state/service";
-import { countOf, notesOf, type TrivyServer, TrivyService } from "./trivy-service";
+import { byVerdict, countOf, notesOf, type TrivyServer, TrivyService, verdictOf, verdictsSaid } from "./trivy-service";
 
 const finding = (over: Partial<TrivyFinding> = {}): TrivyFinding => ({
   path: "package-lock.json",
@@ -97,4 +97,27 @@ test("a file's findings sit under their last line, those on the same lines toget
   );
   expect([...notes.keys()]).toEqual([37]);
   expect(notes.get(37)?.map((f) => f.rule)).toEqual(["a", "b"]);
+});
+
+test("the co-review's word on a finding is matched by its path and rule", () => {
+  const lodash = finding({ rule: "CVE-2021-23337" });
+  const verdicts = [
+    { path: "yarn.lock", rule: "CVE-2021-23337", matters: false, why: "other file" },
+    { path: "package-lock.json", rule: "CVE-2021-23337", matters: true, why: "renderEmail calls _.template" },
+  ];
+  expect(verdictOf(verdicts, lodash)?.why).toBe("renderEmail calls _.template");
+  expect(verdictOf(verdicts, finding({ rule: "CVE-1" }))).toBeNull();
+  expect(verdictOf(undefined, lodash)).toBeNull();
+});
+
+test("what matters here comes first and what doesn't apply last, and the count says so", () => {
+  const [a, b, c, d] = ["A", "B", "C", "D"].map((rule) => finding({ rule }));
+  const verdicts = [
+    { path: a.path, rule: "A", matters: false, why: "never called" },
+    { path: c.path, rule: "C", matters: true, why: "called with the user's name" },
+    { path: d.path, rule: "D", matters: false, why: "test only" },
+  ];
+  expect(byVerdict([a, b, c, d], verdicts).map((f) => f.rule)).toEqual(["C", "B", "A", "D"]);
+  expect(verdictsSaid([a, b, c, d], verdicts)).toBe("The co-review says 1 matters here, 2 don't apply");
+  expect(verdictsSaid([b], verdicts)).toBeNull();
 });

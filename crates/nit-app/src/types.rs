@@ -449,6 +449,19 @@ pub struct CoReview {
     pub resolved: Vec<ResolvedNote>,
     /// What it thought of how the change is built.
     pub structure: Structure,
+    /// What it made of each of Trivy's findings it was given: whether it matters in this code.
+    pub trivy: Vec<TrivyVerdict>,
+}
+
+/// A co-review's word on one of Trivy's findings, matched to it by path and rule: Trivy can't
+/// tell whether the code reaches what it found, and the co-review read whether it does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrivyVerdict {
+    pub path: String,
+    pub rule: String,
+    pub matters: bool,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

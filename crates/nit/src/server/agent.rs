@@ -54,6 +54,13 @@ impl Engine for AppState {
         super::intel::introduced(self).await
     }
 
+    async fn trivy(self: Arc<Self>) -> Value {
+        super::trivy::settled(&self)
+            .await
+            .and_then(|scan| serde_json::to_value(scan).ok())
+            .unwrap_or(Value::Null)
+    }
+
     fn scope(&self) -> (String, String) {
         (self.branch.clone(), self.base.clone())
     }
@@ -495,6 +502,15 @@ async fn found(s: &Arc<AppState>) -> String {
     review_block(answer.split(tools::WHOLE_CHANGE).next().unwrap_or_default())
 }
 
+/// What Trivy found in the change, which `found` waited for: the agent decides whether each
+/// matters.
+fn trivy_found(s: &AppState) -> Vec<nit_app::types::TrivyFinding> {
+    s.trivy
+        .now()
+        .filter(|scan| scan.state == nit_app::types::TrivyState::Done)
+        .map_or_default(|scan| scan.findings)
+}
+
 /// The agent reviews the diff; what survives nit's checks becomes proposed drafts. `{lens}`
 /// names a focus (security, data, api, performance); anything else is general. Reviewed before
 /// at a commit the branch has moved on from, only what changed since is reviewed, and the
@@ -601,6 +617,7 @@ pub(super) async fn coreview(
             gaps,
             parts,
             more: prompts,
+            trivy: trivy_found(&s),
         })),
     };
     launch(&s, request).await

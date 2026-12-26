@@ -1,6 +1,7 @@
 import { Popover } from "@base-ui/react/popover";
 import { INavigationService } from "~/modules/review/navigation-service";
 import type { TrivyFinding, TrivyScan } from "~/shared/server/answers";
+import type { TrivyVerdict } from "~/shared/server/types";
 import { IPreferencesService } from "~/shared/services/preferences-service";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
@@ -8,7 +9,8 @@ import { Button, buttonLook } from "~/ui/Button";
 import { OpenNewWindow, ShieldCheck, ShieldWarning, WarningCircle } from "~/ui/icons";
 import { POPUP } from "~/ui/Menu";
 import { Spinner, statusItem, useAfter } from "~/ui/marks";
-import { countOf, ITrivyService, LEVEL_INK, LEVEL_WORDS } from "../trivy-service";
+import { byVerdict, countOf, ITrivyService, LEVEL_INK, LEVEL_WORDS, verdictOf, verdictsSaid } from "../trivy-service";
+import { VerdictLine } from "./TrivyNote";
 
 /** A scan quicker than this shows nothing while it runs. */
 const SHOW_SCANNING_AFTER_MS = 400;
@@ -138,21 +140,25 @@ function Card({ title, detail, children }: { title: string; detail: string; chil
 }
 
 function Findings({ scan, again }: { scan: TrivyScan; again: React.ReactNode }) {
+  const verdicts = useStore((s) => s.data?.coreview?.trivy);
   const elsewhere = scan.outside ? `${scan.outside} more in files this change leaves alone` : null;
+  const judged = verdictsSaid(scan.findings, verdicts);
   return (
     <>
       <div className="shrink-0 px-3 pt-3 pb-2">
         <Popover.Title className="text-body font-medium text-ink">
           {scan.findings.length ? countOf(scan.findings) : "Nothing found in the changed files"}
         </Popover.Title>
-        {elsewhere ? (
-          <Popover.Description className="mt-0.5 text-caption text-ink-3">{elsewhere}</Popover.Description>
+        {judged || elsewhere ? (
+          <Popover.Description className="mt-0.5 text-caption text-ink-3">
+            {[judged, elsewhere].filter(Boolean).join(" · ")}
+          </Popover.Description>
         ) : null}
       </div>
       {scan.findings.length ? (
         <ul className="min-h-0 flex-1 overflow-y-auto overscroll-y-none border-y border-line-soft py-1">
-          {scan.findings.map((f) => (
-            <Finding key={`${f.rule}·${f.path}·${f.line}`} finding={f} />
+          {byVerdict(scan.findings, verdicts).map((f) => (
+            <Finding key={`${f.rule}·${f.path}·${f.line}`} finding={f} verdict={verdictOf(verdicts, f)} />
           ))}
         </ul>
       ) : null}
@@ -166,7 +172,7 @@ function Findings({ scan, again }: { scan: TrivyScan; again: React.ReactNode }) 
   );
 }
 
-function Finding({ finding: f }: { finding: TrivyFinding }) {
+function Finding({ finding: f, verdict }: { finding: TrivyFinding; verdict: TrivyVerdict | null }) {
   const navigation = useService(INavigationService);
   const trivy = useService(ITrivyService);
   return (
@@ -183,7 +189,9 @@ function Finding({ finding: f }: { finding: TrivyFinding }) {
           <span className={`w-14 shrink-0 text-caption font-medium ${LEVEL_INK[f.severity]}`}>
             {LEVEL_WORDS[f.severity]}
           </span>
-          <span className="min-w-0 truncate text-body text-ink">{f.title}</span>
+          <span className={`min-w-0 truncate text-body ${verdict?.matters === false ? "text-ink-2" : "text-ink"}`}>
+            {f.title}
+          </span>
         </span>
         <span className="flex min-w-0 gap-2 pl-16 text-caption text-ink-3">
           <span className="min-w-0 truncate font-mono">
@@ -191,6 +199,7 @@ function Finding({ finding: f }: { finding: TrivyFinding }) {
           </span>
           <span className="shrink-0">{f.rule}</span>
         </span>
+        <VerdictLine verdict={verdict} className="pl-16" />
       </button>
     </li>
   );

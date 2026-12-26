@@ -187,3 +187,49 @@ async fn a_scan_stopped_takes_its_whole_process_group_with_it() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
+
+fn scan_of(key: &str, state: TrivyState) -> TrivyScan {
+    TrivyScan {
+        seq: 0,
+        state,
+        key: key.into(),
+        started_at: 0,
+        took_ms: None,
+        findings: vec![],
+        outside: 0,
+        error: None,
+    }
+}
+
+#[tokio::test]
+async fn a_co_review_waits_for_the_running_scan_of_its_patch_and_not_for_another() {
+    let scans = Arc::new(Scans::default());
+    scans.set(scan_of("now", TrivyState::Running));
+    let later = Arc::clone(&scans);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        later.set(scan_of("other", TrivyState::Done));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        later.set(scan_of("now", TrivyState::Done));
+    });
+    let settled = scans.settled("now", Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        (settled.key.as_str(), settled.state),
+        ("now", TrivyState::Done)
+    );
+}
+
+#[tokio::test]
+async fn a_scan_still_running_when_the_wait_is_up_is_given_as_it_is() {
+    let scans = Scans::default();
+    scans.set(scan_of("now", TrivyState::Running));
+    let settled = scans
+        .settled("now", Duration::from_millis(20))
+        .await
+        .unwrap();
+    assert_eq!(settled.state, TrivyState::Running);
+    assert!(scans
+        .settled("gone", Duration::from_millis(20))
+        .await
+        .is_none());
+}
