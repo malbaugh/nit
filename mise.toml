@@ -11,7 +11,7 @@ bun = "1.4.4"
 # (https://mr-boxington.jdx.dev): a new worktree or a clean build restores its dependencies
 # instead of compiling them. Pull request checks turn it off with mise.ci.toml.
 rust = { version = "1.100.0", components = "clippy,rustfmt", mr_boxington = true }
-mr-boxington = "1.30.0"
+mr-boxington = "2.5.1"
 
 [tasks.install]
 description = "The page's dependencies"
@@ -94,6 +94,17 @@ run = [
   "bun scripts/layers.ts --check",
   "bun scripts/compiler.ts",
 ]
+
+[tasks.scan]
+description = "Look for known vulnerabilities in every lock file, and secrets in the code (Trivy)"
+# Findings nobody has fixed yet don't fail it; .trivyignore.yaml has those set aside, and why.
+run = """
+trivy fs --disable-telemetry --skip-version-check --scanners vuln,secret --include-dev-deps \
+  --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1 \
+  --skip-dirs crates/target --skip-dirs dist --skip-dirs '**/node_modules' .
+"""
+# mise checks Trivy's signature as it installs it.
+tools = { trivy = "0.77.0" }
 
 [tasks.release]
 description = "Build and pack a release in dist/release: mise release -- <os-arch> (on a Mac, mise release:local builds all four)"

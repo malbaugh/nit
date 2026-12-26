@@ -16,16 +16,16 @@ body:
       description: The output of `nit --version`
     validations:
       required: true
-  - type: dropdown
+  - type: input
     id: os
     attributes:
       label: System
-      options: [macOS (Apple silicon), macOS (Intel), Linux x64, Linux arm64]
+      placeholder: macOS 26 (arm64)
     validations:
       required: true
   - type: textarea
     id: log
     attributes:
-      label: Log
-      description: The last lines of `nit --attach`, if they say anything. Remove anything private first.
+      label: Details
+      description: Settings → About → Report a problem fills this in. Otherwise the last lines of `nit logs`. Remove anything private first.
       render: text

@@ -1,0 +1,28 @@
+# Known vulnerabilities in what nit is built from, and secrets in its code (Trivy). Every week too,
+# since a new one is found in code that hasn't changed. It reads the code and nothing else.
+name: scan
+on:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trivy:
+    runs-on: ubuntu-24.04
+    # Trivy alone: the lock files are read as they are, with nothing to build.
+    env:
+      MISE_DISABLE_TOOLS: mr-boxington,rust,bun
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v2
+      - run: mise run scan

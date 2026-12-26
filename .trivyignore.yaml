@@ -1,0 +1,13 @@
+# What `mise run scan` sets aside, each until a date: then it fails again and is looked at again.
+vulnerabilities:
+  # A slow or memory-hungry parse of hostile HTML. Only the website's build has this package, through
+  # Astro's SVGO and the share picture's HTML reader, and it reads this repository's own files.
+  # Neither has a version on domutils 4 yet.
+  - id: CVE-2026-145164
+    paths: [docs/site/bun.lock]
+    expired_at: 2027-03-31
+    statement: Build-time only, on our own files
+  - id: CVE-2026-145165
+    paths: [docs/site/bun.lock]
+    expired_at: 2027-03-31
+    statement: Build-time only, on our own files
