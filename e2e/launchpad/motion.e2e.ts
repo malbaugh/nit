@@ -17,6 +17,8 @@ test("a panel slides in for the pointer, with the page dimming in step, and is j
   await button.click();
   await expect(sheet).toBeVisible();
   expect(await times()).toEqual(["0.22s", "0.22s"]);
+  // Esc is the sheet's once it has the keyboard; before that it is Settings'.
+  await expect(sheet).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
 

@@ -266,9 +266,8 @@ function Keys({
 }
 
 /**
- * Settings: every page on one long scroll, in a panel set into the window, and the list of them beside
- * it, which follows the scroll and goes to the one you pick. Typing in the search leaves
- * the matching rows. Every change applies at once and is saved for
+ * Settings: the page you pick, in a panel set into the window, and the list of pages beside it.
+ * Typing in the search shows the matching rows from every page. Every change applies at once and is saved for
  * every review. In a narrow window the list of pages becomes a menu in a bar across the top.
  */
 export function SettingsDialog({
@@ -284,11 +283,13 @@ export function SettingsDialog({
   // The page is part of the address, so Back, Forward and a reload keep it. On its own page the
   // address holds it and the store follows; a link to a page ("nit Pro") sets the store, and the
   // address follows that.
-  const page = useStore((s) => s.settingsPage);
+  const stored = useStore((s) => s.settingsPage);
   // A language open in its drawer, over Language servers.
   const language = useStore((s) => (s.settingsPage === "language-servers" ? s.settingsLanguage : null));
   const goStandalone = standalone?.go;
   const standalonePage = standalone ? settingsPageOf(standalone.page) : null;
+  // From the first draw: the store only follows the address once this has drawn.
+  const page = standalonePage ?? stored;
   const standaloneLanguage = standalone ? settingsLanguageOf(standalone.page) : null;
   const setPage = (id: SettingsPage) =>
     goStandalone ? goStandalone(id) : setState({ settingsPage: id, settingsLanguage: null });
@@ -303,7 +304,7 @@ export function SettingsDialog({
   });
   // A link (Settings → Pro from a toast, a language's drawer) changes the stored page: the standalone page goes there too.
   // biome-ignore lint/correctness/useExhaustiveDependencies: run when the stored page changes; what it reads is read then
-  useEffect(() => followLink(), [page, language]);
+  useEffect(() => followLink(), [stored, language]);
   const [filter, setFilter] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const pages = useRef<HTMLElement>(null);
