@@ -47,6 +47,7 @@ export { CommandIcon as KeyCommand } from "@phosphor-icons/react/dist/csr/Comman
 export { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
 export { CrosshairIcon as Crosshair } from "@phosphor-icons/react/dist/csr/Crosshair";
 export { CursorTextIcon as CursorText } from "@phosphor-icons/react/dist/csr/CursorText";
+export { DatabaseIcon as Database } from "@phosphor-icons/react/dist/csr/Database";
 export { DotsThreeIcon as More } from "@phosphor-icons/react/dist/csr/DotsThree";
 export { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
 export { ExcludeIcon as PixelDiff } from "@phosphor-icons/react/dist/csr/Exclude";

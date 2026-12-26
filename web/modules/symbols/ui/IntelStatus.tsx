@@ -219,7 +219,7 @@ function ServerSwitch({ server: p, read }: { server: IntelProvider; read: ReadPr
         {STATE.installing}
       </span>
     );
-  if (p.state === "not-installed") return <InstallMenu server={p} onInstall={install} className="size-6" />;
+  if (p.state === "not-installed") return <InstallMenu server={p} onInstall={() => install()} className="size-6" />;
   return (
     <Switch
       on={isOn}

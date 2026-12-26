@@ -96,18 +96,24 @@ export function Card({ children }: { children: ReactNode }) {
   );
 }
 
+const MARKS = {
+  info: { says: "About", look: "text-ink-3 data-popup-open:text-ink hover:text-ink" },
+  caution: { says: "Before you turn on", look: "text-orange" },
+  problem: { says: "Problem with", look: "text-red" },
+};
+
 /** What a row keeps behind a mark by its name: an example of what it changes, or what is wrong with it. */
-function About({
+export function About({
   label,
   doc,
   example,
-  problem = false,
+  mark = "info",
 }: {
   label: string;
   doc?: string;
   example?: ReactNode;
-  /** What it says is something wrong: a warning mark, in red. */
-  problem?: boolean;
+  /** `caution`: something to know first, in orange. `problem`: something wrong, in red. */
+  mark?: keyof typeof MARKS;
 }) {
   return (
     <Popover.Root>
@@ -115,12 +121,10 @@ function About({
         openOnHover
         delay={150}
         closeDelay={80}
-        aria-label={problem ? `Problem with ${label}` : `About ${label}`}
-        className={`flex size-5 shrink-0 items-center justify-center rounded-chip ${
-          problem ? "text-red" : "text-ink-3 data-popup-open:text-ink hover:text-ink"
-        }`}
+        aria-label={`${MARKS[mark].says} ${label}`}
+        className={`flex size-5 shrink-0 items-center justify-center rounded-chip ${MARKS[mark].look}`}
       >
-        {problem ? <WarningTriangle width={14} height={14} /> : <InfoCircle width={14} height={14} />}
+        {mark === "info" ? <InfoCircle width={14} height={14} /> : <WarningTriangle width={14} height={14} />}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="start" sideOffset={6} collisionPadding={12} className="z-[60]">
@@ -185,7 +189,7 @@ function RowName({
       ) : null}
       {keys ? <Kbd k={keys} /> : null}
       {meta ? <span className="shrink-0 font-mono text-micro text-ink-3 tabular-nums">{meta}</span> : null}
-      {error ? <About label={label} doc={error} problem /> : null}
+      {error ? <About label={label} doc={error} mark="problem" /> : null}
       {example || more ? <About label={label} doc={more} example={example} /> : null}
       {configKey ? (
         <button

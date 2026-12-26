@@ -2,7 +2,7 @@ import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "../test.ts";
 
-test("a language server that isn't installed installs from its menu, or says why it didn't", async ({
+test("a language server that isn't installed shows its command, installs and is turned on, or says why it didn't", async ({
   shop,
   nit,
   app,
@@ -17,17 +17,17 @@ test("a language server that isn't installed installs from its menu, or says why
   try {
     program("brew", 'echo "Error: No internet" >&2\nexit 1');
     await app.open(`${nit.url}/settings?page=languages`);
-    const menu = screen.getByRole("button", { name: "Install the Zig server" });
-    await menu.click();
-    await expect(screen.getByRole("menu")).toContainText("brew install zls");
-    await screen.getByRole("menuitem", { name: "Copy command" }).click();
-    await expect(screen.getByRole("menu")).toBeHidden();
+    const install = screen.getByRole("button", { name: "Install the Zig server" });
+    await install.click();
+    await expect(screen.getByText("brew install zls")).toBeVisible();
+    await screen.getByRole("button", { name: "Cancel" }).click();
+    await expect(screen.getByText("brew install zls")).toBeHidden();
 
-    await menu.click();
-    await screen.getByRole("menuitem", { name: "Install" }).click();
-    const why = browser.locator(".toast").filter({ hasText: "Couldn't set up the Zig server" });
-    await expect(why).toBeVisible();
-    await expect(screen.getByText(/^Install failed/)).toBeVisible();
+    await install.click();
+    await screen.getByRole("button", { name: "Run it" }).click();
+    // Under its row, where it stays: no toast says it again.
+    await expect(screen.getByRole("alert").filter({ hasText: "No internet" })).toBeVisible();
+    await expect(browser.locator(".toast")).toHaveCount(0);
 
     // Homebrew's part: the arguments it was given, and the program it leaves on PATH.
     const zls = join(nit.binDir, "zls");
@@ -35,11 +35,10 @@ test("a language server that isn't installed installs from its menu, or says why
       "brew",
       `[ "$*" = "install zls" ] || exit 1\nprintf '#!/bin/sh\\necho 0.15.0\\n' > '${zls}'\nchmod 755 '${zls}'`,
     );
-    await menu.click();
-    await screen.getByRole("menuitem", { name: "Install" }).click();
-    await expect(screen.getByRole("switch", { name: /^Zig server for this repository/ })).toBeVisible();
-    await expect(why).toBeHidden();
-    await expect(menu).toBeHidden();
+    await screen.getByRole("button", { name: "Try again" }).click();
+    await expect(screen.getByRole("switch", { name: /^Zig server for this repository/ })).toBeChecked();
+    await expect(screen.getByText("No internet")).toBeHidden();
+    await expect(install).toBeHidden();
   } finally {
     // The nit is shared by the worker's tests.
     for (const name of ["brew", "zls"]) rmSync(join(nit.binDir, name), { force: true });

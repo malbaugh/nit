@@ -87,6 +87,9 @@ async function installed(id: string, read: ReadProviders, review?: string | null
  * Languages: the switch moves at once and the server's answer follows. A refusal puts the switch
  * back where the server has it. That, and an install that fails, are said in a toast, with Try
  * again, though its row may be gone by then. `read` asks the server again.
+ *
+ * `turnOn`: a server that installs is turned on for the repository too. `saysWhy`: whether the row
+ * is there to say why an install failed, so that no toast has to.
  */
 export function useServerSwitch(p: IntelProvider, read: ReadProviders, review?: string | null) {
   const notifications = useService(INotificationService);
@@ -109,15 +112,20 @@ export function useServerSwitch(p: IntelProvider, read: ReadProviders, review?: 
       on ? "on" : "off",
     );
 
-  const install = () =>
+  const install = ({ turnOn = false, saysWhy = () => false }: { turnOn?: boolean; saysWhy?: () => boolean } = {}) =>
     installing.start(async () => {
       const notInstalled = `Couldn't set up the ${p.name} server`;
       notifications.retractError(notInstalled);
       try {
         await installed(p.id, read, review);
       } catch (e) {
-        notifications.error(notInstalled, { why: reasonOf(e), again: install });
+        const again = () => install({ turnOn, saysWhy });
+        // A request nit refused leaves nothing on the row, so it is always said.
+        const isOnRow = (await read())?.some((now) => now.id === p.id && now.installFailed);
+        if (!isOnRow || !saysWhy()) notifications.error(notInstalled, { why: reasonOf(e), again });
+        return;
       }
+      if (turnOn) flip(true);
     });
 
   return { isOn: switching.isWorking ? switching.of === "on" : p.enabled, flip, install };
