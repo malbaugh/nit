@@ -1,4 +1,5 @@
 import type { ColorMode, ColorScheme, ThemeCatalog } from "@pierre/theming";
+import { roundFrom } from "~/shared/lib/words";
 import { IThemeService, themeNameFor, useTheme } from "~/shared/services/theme-service";
 import { useService } from "~/shared/state/service";
 import { NavArrowLeft, NavArrowRight } from "~/ui/icons";
@@ -27,9 +28,6 @@ const MODES: { value: ColorMode; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
-/** The themes nit starts with, for marking a changed pick and resetting it. */
-const DEFAULT_THEME: Record<ColorScheme, string> = { light: "night-owl-light", dark: "vesper" };
-
 const STEP =
   "flex size-6 shrink-0 items-center justify-center rounded-chip text-ink-3 active:scale-97 hover:bg-hover hover:text-ink";
 
@@ -39,18 +37,19 @@ function ThemeRow({ scheme }: { scheme: ColorScheme }) {
   const t = useTheme();
   const options = themeOptions(themes.catalog, scheme);
   const value = themeNameFor(t, scheme);
+  const defaultTheme = scheme === "light" ? themes.catalog.defaultLightThemeName : themes.catalog.defaultDarkThemeName;
   const set = (v: string) => void themes.selectTheme(scheme, v);
   const step = (d: number) => {
     const at = options.findIndex((o) => o.value === value);
-    set(options[(at + d + options.length) % options.length].value);
+    set(options[roundFrom(options.length, at, d)].value);
   };
   return (
     <Row
       label={scheme === "light" ? "Light theme" : "Dark theme"}
       configKey={`appearance.${scheme}-theme`}
       find="colour color scheme"
-      changed={value !== DEFAULT_THEME[scheme]}
-      onReset={() => set(DEFAULT_THEME[scheme])}
+      changed={value !== defaultTheme}
+      onReset={() => set(defaultTheme)}
     >
       {/* One control: the list, with a step either side to walk it while the example follows. */}
       <div className="flex h-7 items-center rounded-control bg-field p-0.5 inset-ring inset-ring-line">

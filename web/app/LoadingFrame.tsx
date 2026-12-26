@@ -1,8 +1,8 @@
 import { Overview } from "~/modules/pull-request/ui/PullRequest";
 import { noop } from "~/shared/lib/lifecycle";
-import { type Page, pageOf, paneOf } from "~/shared/sheets";
-import { lastSeen } from "~/shared/state/last-seen";
-import { useStore } from "~/shared/state/state";
+import { paneOf } from "~/shared/sheets";
+import { useLastSeen } from "~/shared/state/last-seen";
+import { type Page, readyGitHub, useStore } from "~/shared/state/state";
 import { Skeleton, Spinner, statusItem } from "~/ui/marks";
 import { PaneHeader } from "~/ui/Tabs";
 import { FILE_VIEWS, PaneShell, SIDE_VIEWS } from "./SidePanes";
@@ -41,12 +41,10 @@ function FocusPlace() {
 function WindowPlace() {
   const narrow = useStore((s) => s.narrow);
   const left = useStore((s) => s.sidebar);
-  const page = useStore(pageOf);
-  const isRemembered = useStore((s) => pageOf(s) === "overview" && s.github?.status === "ready");
+  const page = useStore((s) => s.page);
+  const isRemembered = useStore((s) => s.page === "overview" && readyGitHub(s) !== null);
   const rail = useStore((s) => s.widths.outline);
-  const right = useStore(
-    (s) => s.reviewOpen || s.agentOpen || s.peopleOpen || (s.outlineOpen && pageOf(s) === "files"),
-  );
+  const right = useStore((s) => s.beside !== null || (s.outlineOpen && s.page === "files"));
   return (
     <div className="flex h-full flex-col" aria-busy="true">
       <TitleBar />
@@ -78,6 +76,7 @@ function WindowPlace() {
 
 function LeftPlace() {
   const isSearching = useStore((s) => s.searchOpen);
+  const lastSeen = useLastSeen();
   return (
     <PaneShell side="left">
       <PaneHeader label="Which files" value={isSearching ? "search" : "changed"} options={FILE_VIEWS} onChange={noop} />
@@ -88,7 +87,7 @@ function LeftPlace() {
 }
 
 function RightPlace() {
-  const page = useStore(pageOf);
+  const page = useStore((s) => s.page);
   const pane = useStore(paneOf);
   return (
     <PaneShell side="right">

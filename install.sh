@@ -10,8 +10,8 @@
 #   curl -fsSL …/install.sh | sh -s -- --dir ~/bin        where it goes (default ~/.local/bin)
 #
 # NIT_VERSION and NIT_INSTALL_DIR say the same from the environment; an argument wins.
-# The asset names and URLs here match scripts/compile.ts and crates/nit/src/app/selfcmd.rs
-# (nit update): keep them in step.
+# The asset names and URLs here match scripts/compile.ts and crates/nit/src/app/release.rs
+# (nit update), whose tests check the asset name and repository against this file.
 set -eu
 
 repo="sidwebworks/nit"

@@ -1,6 +1,7 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { changedLines, diffLineAt } from "~/modules/review/lines";
-import type { RemovedMatch, SearchMatch } from "~/shared/server/types";
+import { changedLines, diffLineAt, holdsLine } from "~/modules/review/lines";
+import type { SearchMatch } from "~/shared/server/code";
+import type { RemovedMatch } from "~/shared/server/nit";
 
 /** One line a search found: as it is on disk, or as it was before the change removed it. */
 export type Found = {
@@ -44,7 +45,7 @@ export function foundFiles(pages: readonly Page[], files: readonly FileDiffMetad
       const file = byName.get(path);
       if (!file) return { path, isChanged: false, list: matches.toSorted((a, b) => a.line - b.line) };
       const { added } = changedLines(file);
-      const now = matches.map((m): Found => (added.has(m.line) ? { ...m, change: "added" } : m));
+      const now = matches.map((m): Found => (holdsLine(added, m.line) ? { ...m, change: "added" } : m));
       const gone = first.has(path) ? goneIn(path) : [];
       // A removed line's number is the old file's: it goes where it stood, above what came in its place.
       const at = (m: Found) =>

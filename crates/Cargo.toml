@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["nit-core", "nit-agents", "nit-lsp", "nit-providers", "nit-app", "nit-repo", "nit-code", "nit-ai", "nit-plugins", "nit"]
+members = ["nit-core", "nit-agents", "nit-lsp", "nit-app", "nit-repo", "nit-code", "nit-ai", "nit-plugins", "nit"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,7 +17,6 @@ nit-app = { path = "nit-app" }
 nit-repo = { path = "nit-repo" }
 nit-code = { path = "nit-code" }
 nit-ai = { path = "nit-ai" }
-nit-providers = { path = "nit-providers" }
 nit-plugins = { path = "nit-plugins" }
 tree-sitter = "0.25"
 tree-sitter-typescript = "0.23.2"
@@ -104,6 +103,8 @@ clap_complete = "4.6"
 # The agents' structured answers: schemas from the Rust types, and the check on what comes back.
 schemars = "1.2"
 jsonschema = { version = "0.61", default-features = false }
+# The page's TypeScript wire types, written by a test from the Rust ones (web/shared/server/wire.ts).
+ts-rs = { version = "12", features = ["no-serde-warnings"] }
 # What nit reads from files' syntax, kept on disk between runs by the text's git blob id.
 redb = "4.6"
 # nit's tools for an agent, served over MCP's streamable HTTP on nit's own server.

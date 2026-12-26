@@ -8,6 +8,9 @@
  * Read the file's sections on the server if a wrong card ever matters. Rust and Python imports
  * are identifiers, which the language server answers; their manifests are covered here.
  */
+
+import { basename } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
 import type { PackageInfo } from "~/shared/server/api";
 import { packageQuery, queryClient } from "~/shared/server/query";
 import type { IHoverService } from "./hover-service";
@@ -23,7 +26,6 @@ export type Package = {
   end: number;
 };
 
-const fileNameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
 const NPM_NAME = /^(?:@[a-z0-9~][\w.~-]*\/)?[a-z0-9~][\w.~-]*/i;
 /** A version, range or protocol a dependency is given: not a script, a path or a description. */
@@ -42,7 +44,7 @@ function toPackage(eco: Ecosystem, line: string, name: string, from: number, spe
 
 /** Every package named on the line; `packageAt` picks the one under a column. */
 export function packagesOn(path: string, line: string): Package[] {
-  const file = fileNameOf(path);
+  const file = basename(path);
   const out: (Package | null)[] = [];
   let m: RegExpExecArray | null;
   if (file === "package.json") {
@@ -158,10 +160,7 @@ export function openPackage(hover: IHoverService, el: Element, path: string, col
   queryClient.query(query).then(
     (info) => hover.updatePinnedCard(el, packageCardMarkdown(p, info)),
     (e) =>
-      hover.updatePinnedCard(
-        el,
-        packageCardMarkdown(p, undefined, e instanceof Error ? e.message : "The registry couldn't be reached."),
-      ),
+      hover.updatePinnedCard(el, packageCardMarkdown(p, undefined, reasonOf(e, "The registry couldn't be reached."))),
   );
   return true;
 }

@@ -1,17 +1,14 @@
+import { openDocs } from "@docs/toc";
 import { useState } from "react";
-import { openDocs } from "~/modules/docs/toc";
-import { api } from "~/shared/server/api";
 import { IClipboardService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { Button } from "~/ui/Button";
-import { Switch } from "~/ui/Field";
 import { Copy } from "~/ui/icons";
 import { Select } from "~/ui/Select";
 import { Tooltip } from "~/ui/Tooltip";
 import { Card, Page, Row, Section } from "../controls/layout";
-import { refreshConfig, useEntry } from "../controls/Setting";
+import { ConfigSwitch } from "../controls/Setting";
 import { TrialLink } from "../LicenseSettings";
-import { useSwitchNotSaved } from "./ai/Learned";
 
 /**
  * How each agent is told about nit's server (the command to run once), and how it gets the skills
@@ -33,8 +30,6 @@ const MCP_AGENTS: { value: string; label: string; add: string; skill: string; by
   { value: "other", label: "Another agent", add: "nit mcp", skill: "nit mcp skill --print", byHand: true },
 ];
 
-/** What the tools answer, for a reader who wants all of it. */
-
 /** A command in a field: a click copies it. */
 function CopyCommand({ command }: { command: string }) {
   const clipboard = useService(IClipboardService);
@@ -52,40 +47,8 @@ function CopyCommand({ command }: { command: string }) {
   );
 }
 
-/** A setting of what the agent's tools may do on their own: on unless set off. */
-function AgentSwitch({
-  configKey,
-  label,
-  doc,
-  more,
-  find,
-}: {
-  configKey: string;
-  label: string;
-  doc: string;
-  more?: string;
-  find: string;
-}) {
-  const entry = useEntry(configKey);
-  const [flipped, setFlipped] = useState<boolean>();
-  const notSaved = useSwitchNotSaved();
-  if (!entry) return null;
-  const set = async (on: boolean) => {
-    setFlipped(on);
-    try {
-      await api.setConfig(configKey, on);
-    } catch (e) {
-      notSaved(label, on, e, () => void set(on));
-    }
-    refreshConfig();
-    setFlipped(undefined);
-  };
-  return (
-    <Row label={label} doc={doc} more={more} configKey={configKey} find={find}>
-      <Switch on={flipped ?? entry.value !== false} onChange={(on) => void set(on)} label={label} />
-    </Row>
-  );
-}
+/** On unless set off: what the agent's tools may do on their own. */
+const isNotOff = (value: unknown) => value !== false;
 
 /** `nit mcp`: nit's code tools for an agent of your own. Pick the agent; it shows the two commands to run. */
 export function Mcp() {
@@ -127,14 +90,16 @@ export function Mcp() {
       </Section>
       <Section title="The agent may">
         <Card>
-          <AgentSwitch
+          <ConfigSwitch
+            on={isNotOff}
             configKey="ai.start-language-servers"
             label="Start a language server"
             doc="So callers, types and the blast radius are exact."
             more="When the agent asks about a file, nit starts the language server installed for it, for that review. Never one that runs the branch's build files (Rust, Ruby, C#, Zig) or one you added in config.toml: turn those on in Languages."
             find="lsp language server exact callers types typescript go python automatic"
           />
-          <AgentSwitch
+          <ConfigSwitch
+            on={isNotOff}
             configKey="ai.fetch-sources"
             label="Fetch a dependency's source"
             doc="For a package this checkout hasn't installed."

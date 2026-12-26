@@ -49,6 +49,14 @@ impl Probe {
     pub(crate) fn missing(note: impl Into<String>) -> Self {
         Self {
             installed: false,
+            ..Self::unknown(note)
+        }
+    }
+
+    /// Installed, but what it is and who is signed in couldn't be read: `note` says why.
+    pub(crate) fn unknown(note: impl Into<String>) -> Self {
+        Self {
+            installed: true,
             version: None,
             auth: Auth::Unknown,
             models: Vec::new(),
@@ -65,6 +73,7 @@ pub enum Auth {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "testing", derive(ts_rs::TS))]
 pub struct Model {
     pub id: String,
     pub name: String,
@@ -166,8 +175,6 @@ pub struct Item {
     pub id: ItemId,
     pub kind: ItemKind,
     pub status: Status,
-    /// Agent-specific data the adapter needs back. Opaque to nit.
-    pub native: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,11 +232,49 @@ pub struct Outcome {
     pub cost_usd: Option<f64>,
 }
 
+impl Outcome {
+    /// A turn that ended with `status`: the session can take another, and the cost isn't known.
+    #[must_use]
+    pub fn ended(status: Status, failure: Option<Failure>, structured: Option<Value>) -> Self {
+        Self {
+            status,
+            failure,
+            structured,
+            reusable: true,
+            cost_usd: None,
+        }
+    }
+
+    /// A turn that failed for `class`, said in `message`.
+    #[must_use]
+    pub fn failed(class: FailureClass, message: impl Into<String>) -> Self {
+        Self::ended(Status::Failed, Some(Failure::new(class, message)), None)
+    }
+
+    /// A turn the agent went away in: its session can't take another.
+    #[must_use]
+    pub fn lost(message: impl Into<String>) -> Self {
+        Self {
+            reusable: false,
+            ..Self::failed(FailureClass::Transport, message)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub class: FailureClass,
     pub message: String,
-    pub retryable: bool,
+}
+
+impl Failure {
+    #[must_use]
+    pub fn new(class: FailureClass, message: impl Into<String>) -> Self {
+        Self {
+            class,
+            message: message.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,8 +332,6 @@ pub enum AgentError {
     Busy,
     #[error("no request {0:?} is waiting for an answer")]
     UnknownRequest(RequestId),
-    #[error("{0} is not supported yet")]
-    Unsupported(&'static str),
 }
 
 #[cfg(test)]

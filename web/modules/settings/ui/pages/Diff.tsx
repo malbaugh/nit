@@ -63,10 +63,9 @@ export function Diff() {
       </Section>
       <Section title="Set aside" about="Files kept out of the list; search and links still open them">
         <Card>
-          {SET_ASIDE.map((def) => {
+          {SET_ASIDE.map(({ config, def }) => {
             // Generated, tests and docs take your own patterns: files.generated beside diff.hide.generated.
-            const kind = def.configKey?.replace("diff.hide.", "");
-            const yours = kind && kind !== "viewed" ? `files.${kind}` : undefined;
+            const yours = config !== "viewed" ? `files.${config}` : undefined;
             return (
               <Setting
                 key={def.label}

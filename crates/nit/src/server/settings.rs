@@ -1,100 +1,144 @@
 //! Settings: config.toml, the keys in the keychain, the editor and checkout commands, and the
-//! theme and layout every review shares.
+//! theme and layout every review shares. A review answers them at `/r/<id>/api/…`, and nit itself
+//! at its own address, so Settings opens with no review (`daemon/settings.rs`): one table,
+//! [`routes`], for both.
 
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Weak;
 use std::time::Duration;
 
-use axum::extract::State;
-use axum::Json;
+use axum::extract::{Query, State};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::agent::{not_started, sign_in_routes};
 use super::api::{fail, internal, ok, ApiResult};
 use super::state::{AppState, Shared};
-use nit_app::conf::{self, ConfigFile};
-use nit_app::store::Store;
+use nit_ai::jobs::NotStarted;
+use nit_app::conf::page::prefs_now;
+use nit_app::conf::{self, file::ConfigFile};
+use nit_app::license::License;
+use nit_app::store::{home, Store};
 use nit_app::types::LiveEvent;
-use nit_app::{keychain, prefs, term};
+use nit_app::{keychain, term};
 use nit_repo::config;
 use nit_repo::{git, github};
 
-/// Every setting, as config.toml holds it, for the page's settings list.
-pub(super) async fn config_list(State(s): State<Shared>) -> ApiResult {
-    ok(conf::listing(
-        ConfigFile::shared(),
-        s.repo.get().map(String::as_str),
-    ))
+/// What a settings request is answered for: a review, or nit itself with no review open.
+pub trait Scope: Clone + Send + Sync + 'static {
+    fn store(&self) -> &Store;
+    /// Asked before anything that starts AI.
+    fn license(&self) -> &License;
+    /// The repository whose own settings show beside yours: a review's.
+    fn repo(&self) -> Option<&str>;
+    /// The review's checkout. Without one, editors and agents start in your home folder.
+    fn root(&self) -> Option<&Path>;
+    /// The GitHub host an account is asked of.
+    fn host(&self, q: &HashMap<String, String>) -> impl Future<Output = Option<String>> + Send;
+    /// A setting the review's open pages show was saved.
+    fn changed(&self) {}
 }
 
-// What the handlers below do, for a review and for nit itself (`daemon/settings.rs`), which
-// has no repository: `repo` and `root` are `None` there.
+impl Scope for Shared {
+    fn store(&self) -> &Store {
+        &self.store
+    }
+    fn license(&self) -> &License {
+        self.agent.license()
+    }
+    fn repo(&self) -> Option<&str> {
+        Some(&self.repo)
+    }
+    fn root(&self) -> Option<&Path> {
+        Some(&self.root)
+    }
+    async fn host(&self, _: &HashMap<String, String>) -> Option<String> {
+        git::origin(&self.root).await.map(|r| r.host)
+    }
+    fn changed(&self) {
+        self.push_settings();
+    }
+}
+
+pub fn routes<S: Scope>() -> Router<S> {
+    Router::new()
+        .route("/api/config", get(config_list::<S>).put(config_set::<S>))
+        .route("/api/config/open", post(config_open::<S>))
+        .route("/api/settings", put(save_settings::<S>))
+        .route("/api/settings/prefs", put(save_prefs::<S>))
+        .route("/api/settings/codex-key", put(save_codex_key))
+        .route("/api/settings/claude-key", put(save_claude_key))
+        .route(
+            "/api/settings/compatible-key",
+            get(compatible_key).put(save_compatible_key),
+        )
+        .route(
+            "/api/settings/github",
+            get(github_account::<S>).put(save_github_token::<S>),
+        )
+        .route(
+            "/api/settings/commands",
+            get(commands::<S>).put(save_commands::<S>),
+        )
+        .route("/api/agents/choices", get(agent_choices::<S>))
+        .route("/api/ai/models", get(models::<S>))
+        // How AI runs now, or what is missing: the page says it before you ask, not after.
+        .route("/api/ai/runs", get(ai_runs))
+        .merge(sign_in_routes())
+}
+
+type Params = Query<HashMap<String, String>>;
+
+/// Every setting, as config.toml holds it, for the page's settings list.
+async fn config_list<S: Scope>(State(s): State<S>) -> ApiResult {
+    ok(conf::page::listing(ConfigFile::shared(), s.repo()))
+}
 
 #[derive(Deserialize)]
-pub struct ConfigSet {
+struct ConfigSet {
     key: String,
     value: Value,
 }
 
 /// Sets one key in config.toml (null or its default removes it) and answers with its entry.
-pub(super) async fn config_set(State(s): State<Shared>, Json(body): Json<ConfigSet>) -> ApiResult {
-    let entry = set_config(&s.store, s.repo.get().map(String::as_str), &body)?;
-    s.push_settings();
-    Ok(entry)
-}
-
-/// Sets one key in config.toml and answers with its entry, as `repo` sees it.
-///
-/// # Errors
-/// A key or value config.toml refuses.
-pub fn set_config(store: &Store, repo: Option<&str>, body: &ConfigSet) -> ApiResult {
+async fn config_set<S: Scope>(State(s): State<S>, Json(body): Json<ConfigSet>) -> ApiResult {
     let file = ConfigFile::shared();
-    file.set(store, &body.key, &body.value)
+    file.set(s.store(), &body.key, &body.value)
         .map_err(|e| fail(400, e))?;
-    conf::entry(file, repo, &body.key)
+    s.changed();
+    conf::page::entry(file, s.repo(), &body.key)
         .map_or_else(|| ok(json!({"key": body.key, "value": Value::Null})), ok)
 }
 
 /// Opens config.toml in your editor, creating it first when there's none.
-pub(super) async fn config_open(State(s): State<Shared>) -> ApiResult {
-    open_config(&s.root).await
-}
-
-/// Opens config.toml in your editor from `cwd`, creating it first when there's none.
-///
-/// # Errors
-/// The file can't be made, or the editor didn't start.
-pub async fn open_config(cwd: &std::path::Path) -> ApiResult {
+async fn config_open<S: Scope>(State(s): State<S>) -> ApiResult {
     let file = ConfigFile::shared();
     file.ensure().map_err(|e| fail(500, e))?;
-    config::open_in_editor(cwd, file.path(), 1)
+    let home = home();
+    config::open_in_editor(s.root().unwrap_or(&home), file.path(), 1)
         .await
         .map_err(|e| fail(502, e))?;
     ok(json!({"ok": true, "file": term::tilde(file.path())}))
 }
 
-/// config.toml's JSON schema.
-pub async fn config_schema() -> Json<Value> {
-    Json(conf::schema().clone())
-}
-
-pub(super) async fn save_prefs(State(s): State<Shared>, Json(body): Json<Value>) -> ApiResult {
-    let saved = set_prefs(&s.store, &body)?;
-    s.push_settings();
-    Ok(saved)
-}
-
 /// Saves the page's preferences into config.toml and answers with them all.
-///
-/// # Errors
-/// A body that isn't preferences, or one config.toml refuses.
-pub fn set_prefs(store: &Store, body: &Value) -> ApiResult {
+async fn save_prefs<S: Scope>(State(s): State<S>, Json(body): Json<Value>) -> ApiResult {
     if !body.is_object() {
         return Err(fail(400, "invalid preferences"));
     }
-    conf::set_all(ConfigFile::shared(), store, &conf::prefs_patch(body))
-        .map_err(|e| fail(400, e))?;
-    ok(prefs::now())
+    conf::page::set_all(
+        ConfigFile::shared(),
+        s.store(),
+        &conf::page::prefs_patch(&body),
+    )
+    .map_err(|e| fail(400, e))?;
+    s.changed();
+    ok(prefs_now())
 }
 
 /// A secret from a settings request: trimmed, `None` to remove it, `Err` when it is not the right shape.
@@ -121,7 +165,7 @@ fn put_key(body: &Value, shape: &str, wrong: &str, name: &str) -> ApiResult {
     ok(json!({"hasKey": key.is_some()}))
 }
 
-pub async fn save_codex_key(Json(body): Json<Value>) -> ApiResult {
+async fn save_codex_key(Json(body): Json<Value>) -> ApiResult {
     put_key(
         &body,
         r"^sk-[\w-]{20,}$",
@@ -130,27 +174,7 @@ pub async fn save_codex_key(Json(body): Json<Value>) -> ApiResult {
     )
 }
 
-/// How AI runs now, or what is missing (`nit_ai::jobs::decided`): the page says it before you
-/// ask, rather than after a job fails to start.
-pub async fn ai_runs() -> ApiResult {
-    ok(nit_ai::jobs::decided().await)
-}
-
-/// The key for the model server nit's own engine calls at its own address (`ai.nit.url`).
-pub async fn compatible_key() -> ApiResult {
-    ok(json!({"hasKey": keychain::get(keychain::COMPATIBLE).is_some()}))
-}
-
-pub async fn save_compatible_key(Json(body): Json<Value>) -> ApiResult {
-    put_key(
-        &body,
-        r"^\S{8,}$",
-        "That isn't an API key: at least 8 characters, no spaces.",
-        keychain::COMPATIBLE,
-    )
-}
-
-pub async fn save_claude_key(Json(body): Json<Value>) -> ApiResult {
+async fn save_claude_key(Json(body): Json<Value>) -> ApiResult {
     put_key(
         &body,
         r"^sk-ant-[\w-]{20,}$",
@@ -159,64 +183,65 @@ pub async fn save_claude_key(Json(body): Json<Value>) -> ApiResult {
     )
 }
 
-pub(super) async fn github_account(State(s): State<Shared>) -> ApiResult {
-    let host = git::origin(&s.root).await.map(|r| r.host);
-    account_at(host.as_deref()).await
+/// The key for the model server nit's own engine calls at its own address (`ai.nit.url`).
+async fn compatible_key() -> ApiResult {
+    ok(json!({"hasKey": keychain::get(keychain::COMPATIBLE).is_some()}))
 }
 
-/// The GitHub account nit uses at `host`; null with no host (a repository with no GitHub remote).
-///
-/// # Errors
-/// None: an account that can't be read says so in its fields.
-pub async fn account_at(host: Option<&str>) -> ApiResult {
-    match host {
-        Some(host) => ok(github::account(host).await),
+async fn save_compatible_key(Json(body): Json<Value>) -> ApiResult {
+    put_key(
+        &body,
+        r"^\S{8,}$",
+        "That isn't an API key: at least 8 characters, no spaces.",
+        keychain::COMPATIBLE,
+    )
+}
+
+/// How AI runs now, or what is missing (`nit_ai::jobs::decided`): the page says it before you
+/// ask, rather than after a job fails to start.
+async fn ai_runs() -> ApiResult {
+    ok(nit_ai::jobs::decided().await)
+}
+
+/// The GitHub account nit uses at the scope's host; null with no host (a repository with no
+/// GitHub remote).
+async fn github_account<S: Scope>(State(s): State<S>, Query(q): Params) -> ApiResult {
+    match s.host(&q).await {
+        Some(host) => ok(github::read::account(&host).await),
         None => ok(Value::Null),
     }
 }
 
-pub(super) async fn save_github_token(
-    State(s): State<Shared>,
+/// Saves (or, with null, removes) the GitHub token nit uses at the scope's host, and answers
+/// with the account. Every open review signs in again with it.
+async fn save_github_token<S: Scope>(
+    State(s): State<S>,
+    Query(q): Params,
     Json(body): Json<Value>,
 ) -> ApiResult {
-    let host = git::origin(&s.root).await.map(|r| r.host);
-    let account = save_token_at(host.as_deref(), &body).await?;
-    s.github.reconnect();
-    Ok(account)
-}
-
-/// Saves (or, with null, removes) the GitHub token nit uses at `host`, and answers with the account.
-///
-/// # Errors
-/// No host, a token of the wrong shape, or a keychain nit can't reach.
-pub async fn save_token_at(host: Option<&str>, body: &Value) -> ApiResult {
-    let host = host.ok_or_else(|| fail(400, "This repo has no origin remote on GitHub."))?;
+    let host = s
+        .host(&q)
+        .await
+        .ok_or_else(|| fail(400, "This repo has no origin remote on GitHub."))?;
     let token =
-        secret_in(body, "token", r"^(ghp_|github_pat_|gho_|ghu_)\w{20,}$").map_err(|()| {
+        secret_in(&body, "token", r"^(ghp_|github_pat_|gho_|ghu_)\w{20,}$").map_err(|()| {
             fail(
                 400,
                 "That isn't a GitHub token (they start with ghp_ or github_pat_).",
             )
         })?;
-    github::save_token(host, token.as_deref())
+    github::api::save_token(&host, token.as_deref())
         .map_err(|e| fail(500, format!("Couldn't reach your keychain: {e}")))?;
-    ok(github::account(host).await)
+    ok(github::read::account(&host).await)
 }
 
-pub(super) async fn commands(State(s): State<Shared>) -> ApiResult {
-    ok(config::command_settings(Some(&s.root)))
+async fn commands<S: Scope>(State(s): State<S>) -> ApiResult {
+    ok(config::command_settings(s.root()))
 }
 
-pub(super) async fn save_commands(State(s): State<Shared>, Json(body): Json<Value>) -> ApiResult {
-    set_commands(&s.store, Some(&s.root), &body)
-}
-
-/// Saves your editor and checkout commands into config.toml, and answers with them as `root`'s
-/// repository sees them (yours alone without one).
-///
-/// # Errors
-/// A command that isn't text, or a config.toml nit can't write.
-pub fn set_commands(store: &Store, root: Option<&std::path::Path>, body: &Value) -> ApiResult {
+/// Saves your editor and checkout commands into config.toml, and answers with them as the
+/// review's repository sees them (yours alone without one).
+async fn save_commands<S: Scope>(State(s): State<S>, Json(body): Json<Value>) -> ApiResult {
     let mut patch = serde_json::Map::new();
     for k in ["checkout", "editor"] {
         if let Some(v) = body.get(k) {
@@ -227,8 +252,61 @@ pub fn set_commands(store: &Store, root: Option<&std::path::Path>, body: &Value)
             patch.insert(k.into(), v.clone());
         }
     }
-    config::save_user_commands(ConfigFile::shared(), store, &patch).map_err(|e| fail(400, e))?;
-    ok(config::command_settings(root))
+    config::save_user_commands(ConfigFile::shared(), s.store(), &patch)
+        .map_err(|e| fail(400, e))?;
+    ok(config::command_settings(s.root()))
+}
+
+/// What Settings' other agent lets you choose (its models, how hard it thinks), asked of the
+/// agent itself, started in the review's checkout or your home folder. Locked is 402, as for a
+/// job. `?agent=&command=` ask of an agent not saved yet.
+async fn agent_choices<S: Scope>(State(s): State<S>, Query(q): Params) -> ApiResult {
+    let shown = q
+        .get("agent")
+        .map(|agent| (agent.as_str(), q.get("command").map_or("", String::as_str)));
+    let home = home();
+    let asked = nit_ai::jobs::agent_choices(s.license(), s.root().unwrap_or(&home), shown).await;
+    agent_answer(asked.map(|choices| AgentChoices { choices }))
+}
+
+/// What the chosen agent offers (`/api/agents/choices`).
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct AgentChoices {
+    choices: Vec<nit_agents::acp::Choice>,
+}
+
+/// The models Settings → AI lists for `?source=`: a provider's own list on its saved key, or
+/// what an agent says it offers.
+async fn models<S: Scope>(State(s): State<S>, Query(q): Params) -> ApiResult {
+    let source = q.get("source").map_or("", String::as_str);
+    let asked = nit_ai::jobs::models(s.license(), source).await;
+    agent_answer(asked.map(|models| Models { models }))
+}
+
+/// The models a source offers (`/api/ai/models`).
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Models {
+    models: Vec<nit_agents::Model>,
+}
+
+/// An agent's answer, or why it couldn't give one: the agent's state, not a failed request.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(untagged)]
+pub(super) enum Asked<T> {
+    Answer(T),
+    Failed { error: String },
+}
+
+/// An agent's answer as [`Asked`]; locked AI is 402.
+fn agent_answer<T: serde::Serialize>(asked: Result<T, NotStarted>) -> ApiResult {
+    match asked {
+        Ok(answer) => ok(Asked::Answer(answer)),
+        Err(NotStarted::Other(error)) => ok(Asked::<T>::Failed { error }),
+        Err(locked @ NotStarted::Locked(_)) => not_started(locked),
+    }
 }
 
 pub(super) async fn open_in_editor(State(s): State<Shared>, Json(body): Json<Value>) -> ApiResult {
@@ -259,34 +337,14 @@ pub(super) async fn reveal(State(s): State<Shared>, Json(body): Json<Value>) -> 
         .find(|p| p.exists())
         .unwrap_or(&s.root)
         .to_path_buf();
-    let mut cmd = if cfg!(target_os = "macos") {
-        let mut c = std::process::Command::new("open");
-        // -R selects the item in its folder; a folder asked for by name is opened itself.
-        if there.is_file() {
-            c.arg("-R");
-        }
-        c.arg(&there);
-        c
-    } else {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(if there.is_file() {
-            there.parent().unwrap_or(&s.root)
-        } else {
-            &there
-        });
-        c
-    };
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+    crate::opener::reveal(&there)
         .map_err(|e| fail(500, format!("Couldn't open the file manager: {e}")))?;
     ok(json!({"ok": true}))
 }
 
-pub(super) async fn save_settings(State(s): State<Shared>, Json(body): Json<Value>) -> ApiResult {
-    save_shared(&s.store, &body)?;
-    s.push_settings();
+async fn save_settings<S: Scope>(State(s): State<S>, Json(body): Json<Value>) -> ApiResult {
+    save_shared(s.store(), &body)?;
+    s.changed();
     ok(json!({"ok": true}))
 }
 
@@ -296,7 +354,7 @@ pub(super) async fn save_settings(State(s): State<Shared>, Json(body): Json<Valu
 ///
 /// # Errors
 /// A body that isn't settings, or one that can't be saved.
-pub fn save_shared(store: &Store, body: &Value) -> ApiResult {
+fn save_shared(store: &Store, body: &Value) -> ApiResult {
     // User settings shared by every review: the theme and the panel layout.
     let keys: Vec<&str> = ["theme", "layout"]
         .into_iter()
@@ -314,11 +372,11 @@ pub fn save_shared(store: &Store, body: &Value) -> ApiResult {
     }
     // The theme's mode and names and the diff's layout are settings, in config.toml; the rest
     // (the theme's computed colours, panel widths) stays in the database.
-    let mut pairs = conf::theme_patch(&body["theme"]);
+    let mut pairs = conf::page::theme_patch(&body["theme"]);
     if let Some(style) = body["layout"].get("style").filter(|v| v.is_string()) {
         pairs.push(("diff.layout", style.clone()));
     }
-    conf::set_all(ConfigFile::shared(), store, &pairs).map_err(|e| fail(400, e))?;
+    conf::page::set_all(ConfigFile::shared(), store, &pairs).map_err(|e| fail(400, e))?;
     for k in keys {
         let mut value = body[k].clone();
         // A tab sends only the layout it changed: what it leaves out stays as another tab saved it.
@@ -352,7 +410,7 @@ pub fn watch_settings(s: Weak<AppState>) {
             if now_read != read {
                 s.publish(&LiveEvent::Config);
                 // Viewed files may be synced from now on.
-                if s.visible.load(Ordering::SeqCst) > 0 {
+                if s.watched.visible.load(Ordering::SeqCst) > 0 {
                     super::marks::sync(&s, true);
                 }
             }
@@ -362,4 +420,49 @@ pub fn watch_settings(s: Weak<AppState>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nit_app::license::Locked;
+
+    #[tokio::test]
+    async fn locked_agent_choices_are_402_like_a_job_and_an_agent_that_failed_is_200() {
+        let Ok(locked) = agent_answer::<Models>(Err(NotStarted::Locked(Locked::KeyInvalid))) else {
+            panic!("a locked ask is an answer")
+        };
+        assert_eq!(locked.status(), axum::http::StatusCode::PAYMENT_REQUIRED);
+        let body = axum::body::to_bytes(locked.into_body(), 10_000)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["locked"]["locked"], "key-invalid");
+        let Ok(failed) = agent_answer::<Models>(Err(NotStarted::Other("no agent chosen".into())))
+        else {
+            panic!("an agent that didn't answer is its state")
+        };
+        assert_eq!(failed.status(), axum::http::StatusCode::OK);
+    }
+
+    /// The chosen agent's choices, or why it couldn't be asked: one object, with one of the two.
+    #[test]
+    fn an_agent_answer_is_the_answer_or_the_error() {
+        let asked = Asked::Answer(AgentChoices {
+            choices: Vec::new(),
+        });
+        assert_eq!(json!(asked), json!({"choices": []}));
+        let model = nit_agents::Model {
+            id: "m".into(),
+            name: "M".into(),
+        };
+        let listed = Asked::Answer(Models {
+            models: vec![model],
+        });
+        assert_eq!(json!(listed), json!({"models": [{"id": "m", "name": "M"}]}));
+        let failed = Asked::<Models>::Failed {
+            error: "no agent chosen".into(),
+        };
+        assert_eq!(json!(failed), json!({"error": "no agent chosen"}));
+    }
 }

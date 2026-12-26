@@ -154,7 +154,7 @@ async fn the_list_has_each_plugin_and_its_commands() {
         list.iter()
             .map(|p| (p.name.as_str(), p.state))
             .collect::<Vec<_>>(),
-        [("broken", "broken"), ("demo", "on")]
+        [("broken", PluginState::Broken), ("demo", PluginState::On)]
     );
     assert!(list[0]
         .error
@@ -167,11 +167,11 @@ async fn the_list_has_each_plugin_and_its_commands() {
     );
     assert_eq!(
         demo.commands[0],
-        CommandInfo {
+        Command {
             id: "demo.ok".into(),
             title: "Works".into(),
             keys: vec!["g d".into()],
-            when: "review".into()
+            when: When::Review
         }
     );
 }
@@ -303,7 +303,7 @@ async fn a_nit_error_keeps_its_kind_and_isnt_a_crash() {
     }
     assert_eq!(
         f.plugins.list()[0].state,
-        "on",
+        PluginState::On,
         "being offline isn't the plugin's fault"
     );
 
@@ -325,6 +325,19 @@ async fn a_nit_error_keeps_its_kind_and_isnt_a_crash() {
         bad.fault.unwrap().message,
         "nit.error: there's no kind \"nope\""
     );
+}
+
+/// `nit.error` takes each fault by the name the page knows it by, and `cancelled`; running too
+/// long and being turned off are nit's to say.
+#[test]
+fn nit_error_takes_the_faults_a_plugin_raises_by_their_names() {
+    let fault = |kind| Some(Raised::Fault(kind));
+    assert_eq!(raised("not_found"), fault(PluginFaultKind::NotFound));
+    assert_eq!(raised("rate_limited"), fault(PluginFaultKind::RateLimited));
+    assert_eq!(raised(CANCELLED), Some(Raised::Cancelled));
+    assert_eq!(raised("too_long"), None);
+    assert_eq!(raised("stopped"), None);
+    assert_eq!(fault_kind("nope"), Some(PluginFaultKind::Failed));
 }
 
 #[tokio::test]
@@ -353,7 +366,7 @@ async fn three_crashes_in_a_minute_turn_a_plugin_off_until_turned_back_on() {
         third.fault.unwrap().message,
         "Demo failed 3 times in a minute, so nit turned it off."
     );
-    assert_eq!(f.plugins.list()[0].state, "off");
+    assert_eq!(f.plugins.list()[0].state, PluginState::Off);
 
     let refused = f.start("demo.ok");
     assert_eq!(
@@ -400,7 +413,7 @@ async fn a_command_past_its_limit_is_stopped_and_isnt_a_crash() {
         "nor does waiting"
     );
 
-    assert_eq!(f.plugins.list()[0].state, "on");
+    assert_eq!(f.plugins.list()[0].state, PluginState::On);
     assert_eq!(
         f.run("demo.ok").await.state,
         PluginRunState::Done,

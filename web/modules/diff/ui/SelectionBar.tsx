@@ -36,7 +36,7 @@ export function SelectionBar() {
       <div className="pop pointer-events-auto starting:scale-97 starting:opacity-0 flex h-8 items-center gap-0.5 rounded-card bg-overlay py-1 pr-1 pl-3 shadow-pop">
         <span className="mr-1.5 text-caption text-ink-3 tabular-nums">{lines} lines</span>
         {actions.map(({ action, word }) => (
-          <Tooltip key={action.id} label={action.label} keys={action.keys[0]} side="top">
+          <Tooltip key={action.id} label={action.label} action={action.id} side="top">
             <button
               type="button"
               onClick={() => action.run(services)}

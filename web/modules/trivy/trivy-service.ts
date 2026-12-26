@@ -1,7 +1,9 @@
 import { Cause, Effect, Exit } from "effect";
+import { indexBy, oncePer } from "~/shared/lib/memo";
+import { counted } from "~/shared/lib/words";
 import { reasonOf, type TrivyFinding, type TrivyLevel, type TrivyScan } from "~/shared/server/answers";
 import type { api } from "~/shared/server/api";
-import type { TrivyVerdict } from "~/shared/server/types";
+import type { TrivyVerdict } from "~/shared/server/wire";
 import { createServiceId, type IStore } from "~/shared/state/service";
 
 export type TrivyServer = Pick<typeof api, "scanTrivy">;
@@ -9,7 +11,7 @@ export type TrivyServer = Pick<typeof api, "scanTrivy">;
 /**
  * Trivy, built into nit: the server scans each review as it loads and keeps the scan by its
  * patch; this keeps the page's copy and asks for a scan again. Its findings are drawn in the
- * status bar (`ui/TrivyStatus.tsx`) and on the diff's lines (`ui/TrivyNotes.tsx`).
+ * status bar (`ui/TrivyStatus.tsx`) and on the diff's lines (`ui/TrivyNote.tsx`).
  */
 export interface ITrivyService {
   /** The review's scan as it stands, started on the server when its patch has none. */
@@ -110,11 +112,12 @@ export const LEVEL_INK: Record<TrivyLevel, string> = {
 export function countOf(findings: readonly TrivyFinding[]) {
   const n = findings.length;
   if (!n) return "No findings";
+  const counts: Record<TrivyLevel, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const f of findings) counts[f.severity]++;
   const by = (["critical", "high", "medium", "low"] as const)
-    .map((l) => [findings.filter((f) => f.severity === l).length, l] as const)
-    .filter(([c]) => c > 0)
-    .map(([c, l]) => `${c} ${l}`);
-  return `${n} ${n === 1 ? "finding" : "findings"}: ${by.join(", ")}`;
+    .filter((l) => counts[l] > 0)
+    .map((l) => `${counts[l]} ${l}`);
+  return `${counted(n, "finding")}: ${by.join(", ")}`;
 }
 
 /** The findings on one file's lines, by the line their notes sit under (their last). */
@@ -122,15 +125,19 @@ export function notesOf(findings: readonly TrivyFinding[], path: string) {
   const byEnd = new Map<number, TrivyFinding[]>();
   for (const f of findings) {
     if (f.path !== path) continue;
-    byEnd.set(f.end, [...(byEnd.get(f.end) ?? []), f]);
+    const at = byEnd.get(f.end);
+    if (at) at.push(f);
+    else byEnd.set(f.end, [f]);
   }
   return byEnd;
 }
 
+const verdictKey = (v: Pick<TrivyVerdict, "path" | "rule">) => `${v.path}\0${v.rule}`;
+const verdictsByKey = oncePer((verdicts: readonly TrivyVerdict[]) => indexBy(verdicts, verdictKey));
+
 /** The co-review's word on `f`, if it gave one. */
-export function verdictOf(verdicts: readonly TrivyVerdict[] | undefined, f: TrivyFinding) {
-  return verdicts?.find((v) => v.path === f.path && v.rule === f.rule) ?? null;
-}
+export const verdictOf = (verdicts: readonly TrivyVerdict[] | undefined, f: TrivyFinding) =>
+  (verdicts && verdictsByKey(verdicts).get(verdictKey(f))) ?? null;
 
 /** The findings that matter here first, then those not judged, then those that don't apply; worst first within each. */
 export function byVerdict(findings: readonly TrivyFinding[], verdicts: readonly TrivyVerdict[] | undefined) {
@@ -138,18 +145,25 @@ export function byVerdict(findings: readonly TrivyFinding[], verdicts: readonly 
     const v = verdictOf(verdicts, f);
     return v === null ? 1 : v.matters ? 0 : 2;
   };
-  return [...findings].sort((a, b) => rank(a) - rank(b));
+  // Ranked once each, not in the comparator; the sort is stable, so equals keep their order.
+  return findings
+    .map((f) => ({ f, rank: rank(f) }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ f }) => f);
 }
 
 /** "2 matter here, 5 don't apply", by the co-review; null when it judged none of them. */
 export function verdictsSaid(findings: readonly TrivyFinding[], verdicts: readonly TrivyVerdict[] | undefined) {
-  const judged = findings.map((f) => verdictOf(verdicts, f)).filter((v) => v !== null);
-  if (!judged.length) return null;
-  const matter = judged.filter((v) => v.matters).length;
-  const not = judged.length - matter;
+  let matter = 0;
+  let not = 0;
+  for (const f of findings) {
+    const v = verdictOf(verdicts, f);
+    if (v) v.matters ? matter++ : not++;
+  }
+  if (!matter && !not) return null;
   const parts = [
-    matter ? `${matter} ${matter === 1 ? "matters" : "matter"} here` : null,
-    not ? `${not} ${not === 1 ? "doesn't" : "don't"} apply` : null,
+    matter ? `${counted(matter, "matters", "matter")} here` : null,
+    not ? `${counted(not, "doesn't", "don't")} apply` : null,
   ].filter(Boolean);
   return `The co-review says ${parts.join(", ")}`;
 }

@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import { basename, count, folderOf } from "~/shared/lib/words";
 import { Tooltip } from "./Tooltip";
 
 /** The file a list's next rows are in: its name, then its folder, which gives way first. */
@@ -18,9 +19,7 @@ export function FileRow({
   return (
     <div className="flex h-7 items-center gap-1.5 px-3.5 text-caption" title={path}>
       <span className="min-w-0 truncate font-medium text-ink">{basename(path)}</span>
-      <span className="min-w-0 flex-1 shrink-[999] truncate text-ink-3">
-        {children ?? dirname(path).replace(/\/$/, "")}
-      </span>
+      <span className="min-w-0 flex-1 shrink-[999] truncate text-ink-3">{children ?? folderOf(path)}</span>
       {isChanged ? (
         <Tooltip label="Changed in this review">
           <span role="img" aria-label="Changed" className="size-1.5 shrink-0 rounded-full bg-orange" />
@@ -102,12 +101,3 @@ export const fileSize = (bytes: number) =>
     : bytes < 1024 * 1024
       ? `${(bytes / 1024).toFixed(1)} KB`
       : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-
-/** A number as nit writes every count: "20,000". */
-export const count = (n: number) => n.toLocaleString("en");
-
-/** A count where there is room for four characters: "999", "1.2k", "20k". */
-export const shortCount = (n: number) => (n < 1000 ? String(n) : `${Number((n / 1000).toFixed(n < 9950 ? 1 : 0))}k`);
-
-export const basename = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-export const dirname = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/") + 1) : "");

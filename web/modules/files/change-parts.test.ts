@@ -1,20 +1,8 @@
 import { expect, test } from "bun:test";
 import { areaOf, type ChangedFile, type FillOf, inOrder, partsOf, stretchesOf } from "./change-parts";
+import { changedFile } from "./fake-files";
 
-const file = (path: string, add = 5, more: Partial<ChangedFile> = {}): ChangedFile => ({
-  path,
-  add,
-  del: 0,
-  kind: "read",
-  viewed: false,
-  uses: 0,
-  untested: 0,
-  isBackdated: false,
-  isAtRisk: false,
-  flagged: 0,
-  comments: 0,
-  ...more,
-});
+const file = (path: string, add = 5, more: Partial<ChangedFile> = {}) => changedFile(path, { add, ...more });
 const many = (folder: string, n: number, add = 5) =>
   Array.from({ length: n }, (_, i) => file(`${folder}/${i}.ts`, add));
 const fill: FillOf = (f) => (f.viewed ? "viewed" : f.isAtRisk ? "risk" : f.kind === "read" ? "read" : "aside");
@@ -74,4 +62,16 @@ test("small files drawn alike share a stretch of the bar, and none of its lines 
     ["read", 20, 100],
     ["viewed", 1, 5],
   ]);
+});
+
+test("13,000 small files drawn alike become one stretch each kind, in order, with every line kept", () => {
+  const files = many("src", 13_000, 1).map((f, i) => ({ ...f, viewed: i % 2 === 0 }));
+  const ordered = inOrder(files, fill);
+  expect(ordered.slice(-1)[0].viewed).toBe(true);
+  const stretches = stretchesOf(ordered, 1_000_000, fill);
+  expect(stretches.map((s) => [s.fill, s.files.length])).toEqual([
+    ["read", 6_500],
+    ["viewed", 6_500],
+  ]);
+  expect(stretches.reduce((sum, s) => sum + s.lines, 0)).toBe(ordered.reduce((sum, f) => sum + f.add + f.del, 0));
 });

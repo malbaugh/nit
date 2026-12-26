@@ -1,14 +1,17 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { newsPaths } from "~/modules/ai/agent-news";
-import { draftCountsOf } from "~/modules/comments/drafts-service";
+import { hasNewsAt } from "~/modules/ai/agent-news";
+import { draftCountsOf } from "~/modules/comments/drafts";
 import { stats } from "~/modules/review/lines";
+import { fileIndexOf } from "~/modules/review/patch-files";
 import { IReviewService } from "~/modules/review/review-service";
 import { listedOf } from "~/modules/review/viewed-service";
+import { isIn } from "~/shared/lib/memo";
+import { basename, folderOf, shortCount } from "~/shared/lib/words";
 import { useService, useServices } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
-import { shortCount } from "~/ui/files";
 import { RightClick } from "~/ui/Menu";
-import { ChangedMark, countWidths, fileMenu, ViewedMark } from "./ChangedTree";
+import { ChangedMark, countWidths, ViewedMark } from "./ChangedTree";
+import { fileMenu } from "./file-menu";
 
 const LETTER: Record<FileDiffMetadata["type"], { text: string; ink: string }> = {
   new: { text: "A", ink: "text-green" },
@@ -40,18 +43,17 @@ function Counts({ add, del }: { add: number; del: number }) {
   );
 }
 
-function Row({ index }: { index: number }) {
+function Row({ index, hasLetters }: { index: number; hasLetters: boolean }) {
   const review = useService(IReviewService);
   const file = useStore((s) => s.files[index]);
   const current = useStore((s) => s.current === index);
   const viewed = useStore((s) => s.viewed.has(file.name));
   const changed = useStore((s) => s.changedSinceViewed.has(file.name));
   const drafts = useStore((s) => draftCountsOf(s.drafts).get(file.name) ?? 0);
-  const news = useStore((s) => newsPaths(s).includes(file.name));
+  const news = useStore((s) => hasNewsAt(s, file.name));
   const { add, del } = stats(file);
-  const slash = file.name.lastIndexOf("/");
+  const folder = folderOf(file.name);
   const letter = LETTER[file.type];
-  const hasLetters = useStore((s) => s.files.some((f) => f.type !== "change"));
   return (
     <button
       type="button"
@@ -63,8 +65,8 @@ function Row({ index }: { index: number }) {
       className="group flex h-6 w-full items-center gap-2 pr-3 pl-7.5 text-left text-body text-ink hover:bg-hover aria-current:bg-open-row"
     >
       <span className="min-w-0 flex-1 truncate">
-        <span className={viewed && !current ? "text-ink-3" : ""}>{file.name.slice(slash + 1)}</span>
-        {slash > 0 ? <span className="ml-1.5 text-caption text-ink-3">{file.name.slice(0, slash)}</span> : null}
+        <span className={viewed && !current ? "text-ink-3" : ""}>{basename(file.name)}</span>
+        {folder ? <span className="ml-1.5 text-caption text-ink-3">{folder}</span> : null}
       </span>
       {news ? <span title="Your agent changed it" className="size-1.75 shrink-0 rounded-full bg-accent" /> : null}
       {viewed ? (
@@ -92,12 +94,17 @@ export function GuideList() {
   const guide = useStore((s) => s.data?.guide);
   const files = useStore((s) => s.files);
   // Hidden files (generated, tests…) stay out, as in the tree.
-  const shownNames = useStore((s) => listedOf(s).shown);
-  const shown = new Set(shownNames);
-  const at = new Map(files.map((f, i) => [f.name, i]));
+  const shown = useStore((s) => listedOf(s).shown);
   const chapters = (guide ?? [])
-    .map((c) => ({ ...c, rows: c.files.filter((n) => shown.has(n)).flatMap((n) => at.get(n) ?? []) }))
+    .map((c) => ({
+      ...c,
+      rows: c.files
+        .filter((n) => isIn(shown, n))
+        .map((n) => fileIndexOf(files, n))
+        .filter((i) => i >= 0),
+    }))
     .filter((c) => c.rows.length);
+  const hasLetters = files.some((f) => f.type !== "change");
   const services = useServices();
   return (
     <RightClick
@@ -116,7 +123,7 @@ export function GuideList() {
             </h3>
             <p className="mb-1 pr-3 pl-7.5 text-caption leading-4 text-ink-3">{c.why}</p>
             {c.rows.map((i) => (
-              <Row key={i} index={i} />
+              <Row key={i} index={i} hasLetters={hasLetters} />
             ))}
           </section>
         ))}

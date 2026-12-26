@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
-import type { AgentRun, Draft } from "~/shared/server/types";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import { Effect } from "effect";
+import type { AgentRun, Draft } from "~/shared/server/wire";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import { Store } from "~/shared/state/service";
 import type { State } from "~/shared/state/state";
 import { AgentService } from "./agent-service";
@@ -11,17 +13,20 @@ const run = (patch: Partial<AgentRun>): AgentRun =>
 
 const IDLE = { editing: null, answering: null, suggesting: null, asking: null, agentNews: null };
 
-function setUp(stopAgent: () => Promise<unknown> = async () => ({ ok: true })) {
-  const toasts: string[] = [];
-  const manager = { add: (t: { title: string }) => void toasts.push(t.title) } as unknown as ToastManager;
+function setUp(
+  stopAgent: () => Promise<unknown> = async () => ({ ok: true }),
+  readyToPost: () => Promise<string[]> = async () => ["a", "b"],
+) {
+  const { manager, titles: toasts } = fakeToasts();
   const store = new Store<State>({ agent: null, agentActivity: [] } as unknown as State);
   const calls: string[] = [];
   const api = {
     stopAgent,
-    applyAgent: async (ids?: string[]) => {
-      calls.push(`apply ${ids?.join(",")}`);
-      return { run: run({ drafts: ids ?? [] }) };
-    },
+    applyAgent: (ids?: string[]) =>
+      Effect.sync(() => {
+        calls.push(`apply ${ids?.join(",")}`);
+        return { run: run({ drafts: ids ?? [] }) };
+      }),
   };
   const agent = new AgentService(
     store,
@@ -29,7 +34,7 @@ function setUp(stopAgent: () => Promise<unknown> = async () => ({ ok: true })) {
     new NotificationService(manager),
     { loadReview: async () => void calls.push("reload"), refreshFromCode: async () => void calls.push("bring in") },
     {} as ILicenseService,
-    { readyToPost: async () => ["a", "b"] },
+    { readyToPost },
   );
   return { agent, store, calls, toasts };
 }
@@ -39,6 +44,13 @@ test("a pass applies the comments on screen, or the ones it is given", async () 
   await agent.apply();
   await agent.apply(["b"]);
   expect(calls).toEqual(["apply a,b", "apply b"]);
+});
+
+test("a pass isn't started on comments nit couldn't save", async () => {
+  const { agent, calls, toasts } = setUp(undefined, () => Promise.reject(new TypeError("Failed to fetch")));
+  await agent.apply();
+  expect(calls).toEqual([]);
+  expect(toasts).toEqual(["nit couldn't save your comments, so AI wasn't started. Is nit still running?"]);
 });
 
 test("a pass that ends reads the review again and says what it did", async () => {

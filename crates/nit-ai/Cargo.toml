@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 nit-app.workspace = true
 nit-repo.workspace = true
-nit-providers.workspace = true
 nit-agents.workspace = true
 nit-code.workspace = true
 nit-core.workspace = true
@@ -31,7 +30,6 @@ async-trait.workspace = true
 [dev-dependencies]
 # Tests never read your config.toml or your keychain.
 nit-app = { workspace = true, features = ["testing"] }
-nit-lsp.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -22,12 +22,7 @@ pub enum StoreError {
 /// Where nit keeps its data: `NIT_DATA_DIR`, else `$XDG_DATA_HOME/nit`, else `~/.local/share/nit`.
 #[must_use]
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("NIT_DATA_DIR") {
-        return PathBuf::from(dir);
-    }
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map_or_else(|| home().join(".local/share"), PathBuf::from);
-    base.join("nit")
+    crate::env::own_data_dir().unwrap_or_else(|| crate::env::data_home().join("nit"))
 }
 
 /// nit's data folder, made when it isn't there, and yours alone: your drafts, the text of files
@@ -54,7 +49,7 @@ pub fn home() -> PathBuf {
 }
 
 /// How many dismissed proposals nit remembers for one repository: the newest.
-pub const DISMISSALS_KEPT: usize = 200;
+const DISMISSALS_KEPT: usize = 200;
 
 /// A proposed comment the reviewer dismissed, by the kind of finding it was: what later
 /// co-reviews of the repository raise less of.
@@ -191,7 +186,7 @@ impl Store {
 
     fn db(&self) -> MutexGuard<'_, Connection> {
         // A connection is still usable after a panic elsewhere.
-        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::sync::lock(&self.db)
     }
 
     /// How many comments each review has that are not yet posted: the reviewer's own, with
@@ -214,10 +209,9 @@ impl Store {
     /// On a database error.
     pub fn drafts(&self) -> Result<Vec<Draft>, StoreError> {
         let db = self.db();
-        let mut query = db.prepare_cached(
-            "select id, path, side, start_line, end_line, body, suggestion, anchor, reply_to, proposal, created_at, updated_at, replies
-             from draft where review = ?1 order by path, start_line",
-        )?;
+        let mut query = db.prepare_cached(&format!(
+            "select {DRAFT_COLUMNS} from draft where review = ?1 order by path, start_line"
+        ))?;
         let rows = query.query_map([&self.review], to_draft)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -226,10 +220,9 @@ impl Store {
     /// On a database error.
     pub fn draft(&self, id: &str) -> Result<Option<Draft>, StoreError> {
         let db = self.db();
-        let mut query = db.prepare_cached(
-            "select id, path, side, start_line, end_line, body, suggestion, anchor, reply_to, proposal, created_at, updated_at, replies
-             from draft where review = ?1 and id = ?2",
-        )?;
+        let mut query = db.prepare_cached(&format!(
+            "select {DRAFT_COLUMNS} from draft where review = ?1 and id = ?2"
+        ))?;
         Ok(query.query_row([&self.review, id], to_draft).optional()?)
     }
 
@@ -516,6 +509,10 @@ impl Store {
     }
 }
 
+/// A draft's columns, in the order [`to_draft`] reads them.
+const DRAFT_COLUMNS: &str = "id, path, side, start_line, end_line, body, suggestion, anchor, \
+     reply_to, proposal, created_at, updated_at, replies";
+
 fn to_draft(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
     let side: String = row.get(2)?;
     let anchor: String = row.get(7)?;
@@ -565,20 +562,16 @@ mod tests {
     }
 
     fn draft(id: &str, path: &str, start: u32) -> Draft {
-        Draft {
-            replies: Vec::new(),
-            id: id.into(),
+        let at = crate::types::Place {
             path: path.into(),
             side: Side::Additions,
             start,
             end: start,
-            body: "hm".into(),
-            suggestion: None,
+        };
+        Draft {
+            id: id.into(),
             anchor: vec!["x".into()],
-            reply_to: None,
-            proposal: None,
-            created_at: 1,
-            updated_at: 2,
+            ..Draft::written(at, "hm".into())
         }
     }
 
@@ -631,7 +624,7 @@ mod tests {
     }
 
     /// An existing user's database, written by the Bun server, reads in full: every draft, ask
-    /// thread and apply run of every review. `NIT_COMPAT_DB=<copy of nit.db> cargo test -p nit --
+    /// thread and apply run of every review. `NIT_COMPAT_DB=<copy of nit.db> cargo test -p nit-app --
     /// --ignored existing_database`. Point it at a copy: opening migrates the file.
     #[test]
     #[ignore = "needs NIT_COMPAT_DB, a copy of a real nit.db"]
@@ -687,7 +680,7 @@ mod tests {
         let saved: Value = store.setting("prefs");
         for (k, v) in saved.as_object().into_iter().flatten() {
             let one = serde_json::json!({ k.as_str(): v });
-            assert_eq!(crate::conf::prefs_patch(&one).len(), 1, "pref {k}");
+            assert_eq!(crate::conf::page::prefs_patch(&one).len(), 1, "pref {k}");
         }
         eprintln!("{} reviews read in full", reviews.len());
     }

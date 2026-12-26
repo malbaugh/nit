@@ -1,5 +1,4 @@
-import { type Browser, test as base } from "@e2e-dev/web";
-import { expect, type Screen } from "e2e";
+import { test as base, expect, type Page, type Route } from "@playwright/test";
 import { type FakeGitHub, startGitHub } from "./github.ts";
 import { makeRepo, type Nit, type Repo, startNit } from "./nit.ts";
 
@@ -11,15 +10,19 @@ export function lines(count: number, line = (n: number) => `line ${n}`) {
 }
 
 /** A file or folder in the file list, by its own name: the row's full name says its counts and status too. */
-export function fileRow(screen: Screen, name: string) {
-  return screen.getByRole("treeitem", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,|$)`) });
+export function fileRow(page: Page, name: string) {
+  return page.getByRole("treeitem", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,|$)`) });
 }
 
 /** Line `n` on the diff's new side: its code, or its number in the gutter. */
-export function newLine(browser: Browser, n: number, part: "code" | "number" = "code") {
+export function newLine(page: Page, n: number, part: "code" | "number" = "code") {
   const cell = part === "code" ? `[data-line="${n}"]` : `[data-column-number="${n}"]`;
-  return browser.locator(`[data-additions] ${cell}`);
+  return page.locator(`[data-additions] ${cell}`);
 }
+
+/** Answers the page's `method` requests to `url` with `handle`; the others go on as they were. */
+export const onRequest = (page: Page, method: string, url: string | RegExp, handle: (route: Route) => Promise<void>) =>
+  page.route(url, (route) => (route.request().method() === method ? handle(route) : route.fallback()));
 
 export interface Shop {
   /**
@@ -35,10 +38,10 @@ export interface Shop {
   refresh(): Promise<void>;
 }
 
-/** e2e's `test`, with a nit and a GitHub for each worker and a repository for each test. */
+/** Playwright's `test`: a nit and a GitHub for each worker, a repository and nit's first settings for each test. */
 export const test = base.extend<{ shop: Shop }, { github: FakeGitHub; nit: Nit }>({
   github: [
-    // biome-ignore lint/correctness/noEmptyPattern: e2e reads a fixture's needs from its first parameter, and this one has none
+    // biome-ignore lint/correctness/noEmptyPattern: Playwright reads a fixture's needs from its first parameter, and this one has none
     async ({}, use) => {
       const github = await startGitHub();
       await use(github);
@@ -54,7 +57,8 @@ export const test = base.extend<{ shop: Shop }, { github: FakeGitHub; nit: Nit }
     },
     { scope: "worker" },
   ],
-  shop: async ({ nit, github, app, screen }, use) => {
+  shop: async ({ nit, github, page }, use) => {
+    nit.reset();
     const made: Repo[] = [];
     const shop: Shop = {
       repo(baseFiles, featFiles) {
@@ -64,8 +68,8 @@ export const test = base.extend<{ shop: Shop }, { github: FakeGitHub; nit: Nit }
         return repo;
       },
       async review(repo) {
-        await app.open(nit.review(repo));
-        await expect(screen.getByRole("navigation", { name: "File path" })).toBeVisible();
+        await page.goto(nit.review(repo));
+        await expect(page.getByRole("navigation", { name: "File path" })).toBeVisible();
       },
       async open(baseFiles, featFiles) {
         const repo = shop.repo(baseFiles, featFiles);
@@ -73,7 +77,7 @@ export const test = base.extend<{ shop: Shop }, { github: FakeGitHub; nit: Nit }
         return repo;
       },
       async refresh() {
-        const refresh = screen.getByRole("button", { name: "Refresh R" });
+        const refresh = page.getByRole("button", { name: "Refresh r" });
         await refresh.click();
         await expect(refresh).toBeHidden();
       },

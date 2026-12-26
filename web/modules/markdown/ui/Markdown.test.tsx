@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SuggestionDiff } from "~/modules/comments/ui/SuggestionDiff";
-import { CodeBlock } from "~/modules/diff/ui/Code";
+import { CodeBlock } from "~/modules/highlight/ui/CodeBlock";
 import { packageCardMarkdown } from "~/modules/symbols/packages";
+import { SuggestionDiff } from "~/ui/SuggestionDiff";
 import { toggleTask } from "../markdown-edit";
 import { loadWords, words } from "../safe-html";
 import { isGitHubImage, Markdown, markdownNodes } from "./Markdown";

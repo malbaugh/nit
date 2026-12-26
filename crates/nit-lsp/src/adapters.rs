@@ -7,6 +7,8 @@ use std::process::Stdio;
 
 use serde_json::Value;
 
+use crate::trust::{committed, first_file, git, on_path};
+
 /// One language's server: how to find and start it, and the files it serves.
 #[derive(Debug, Clone)]
 pub struct Adapter {
@@ -21,8 +23,8 @@ pub struct Adapter {
     pub languages: &'static [(&'static str, &'static str)],
     /// What the server is started with, for a checkout.
     pub initialization_options: fn(&Path) -> Value,
-    /// The servers to try, in order, for a checkout.
-    pub find: fn(&Path) -> Vec<Command>,
+    /// The server for a checkout, if one is installed.
+    pub find: fn(&Path) -> Option<Command>,
     /// What turning it on lets run, when the server evaluates the project's own build files
     /// (Gradle, Bundler, `MSBuild`, Cargo): shown before the reviewer turns it on.
     pub caution: Option<&'static str>,
@@ -116,7 +118,7 @@ fn scratch(server: &str, root: &Path) -> PathBuf {
 /// Java: Eclipse JDT LS (`jdtls`), its workspace kept outside the checkout. Maven and Gradle
 /// imports are off, since importing a Gradle build runs it; sources are read as they are.
 #[must_use]
-pub fn java() -> Adapter {
+pub(crate) fn java() -> Adapter {
     Adapter {
         id: "java",
         name: "Java",
@@ -135,16 +137,13 @@ pub fn java() -> Adapter {
         declines: |_| None,
         find: |root| {
             let data = scratch("jdtls", root);
-            on_path("jdtls")
-                .map(|p| {
-                    command(
-                        p,
-                        &["-data", data.to_str().unwrap_or_default()],
-                        "--version",
-                    )
-                })
-                .into_iter()
-                .collect()
+            on_path("jdtls").map(|p| {
+                command(
+                    p,
+                    &["-data", data.to_str().unwrap_or_default()],
+                    "--version",
+                )
+            })
         },
     }
 }
@@ -152,7 +151,7 @@ pub fn java() -> Adapter {
 /// Ruby: Solargraph. With a Gemfile it asks Bundler for the gems, and Bundler evaluates the
 /// Gemfile, which is Ruby the branch under review can change.
 #[must_use]
-pub fn ruby() -> Adapter {
+pub(crate) fn ruby() -> Adapter {
     Adapter {
         id: "ruby",
         name: "Ruby",
@@ -162,19 +161,14 @@ pub fn ruby() -> Adapter {
         initialization_options: |_| serde_json::json!({"diagnostics": false, "formatting": false}),
         caution: Some("Solargraph runs Bundler, which evaluates this branch's Gemfile."),
         declines: |_| None,
-        find: |_| {
-            on_path("solargraph")
-                .map(|p| command(p, &["stdio"], "--version"))
-                .into_iter()
-                .collect()
-        },
+        find: |_| on_path("solargraph").map(|p| command(p, &["stdio"], "--version")),
     }
 }
 
 /// C#: csharp-ls, which loads the solution with `MSBuild`: a design-time build that can run the
 /// project's own targets.
 #[must_use]
-pub fn csharp() -> Adapter {
+pub(crate) fn csharp() -> Adapter {
     Adapter {
         id: "csharp",
         name: "C#",
@@ -193,8 +187,6 @@ pub fn csharp() -> Adapter {
                     .chain([home().join(".dotnet/tools/csharp-ls")]),
             )
             .map(|p| command(p, &[], "--version"))
-            .into_iter()
-            .collect()
         },
     }
 }
@@ -202,7 +194,7 @@ pub fn csharp() -> Adapter {
 /// PHP: Phpactor (open source); Intelephense (proprietary) only when it is installed and
 /// Phpactor isn't, its index then kept outside the checkout. Never suggested for install.
 #[must_use]
-pub fn php() -> Adapter {
+pub(crate) fn php() -> Adapter {
     Adapter {
         id: "php",
         name: "PHP",
@@ -217,14 +209,9 @@ pub fn php() -> Adapter {
         caution: None,
         declines: |_| None,
         find: |_| {
-            let mut found = Vec::new();
-            if let Some(p) = composer_program("phpactor") {
-                found.push(command(p, &["language-server"], "--version"));
-            }
-            if let Some(p) = on_path("intelephense") {
-                found.push(command(p, &["--stdio"], "--version"));
-            }
-            found
+            composer_program("phpactor")
+                .map(|p| command(p, &["language-server"], "--version"))
+                .or_else(|| on_path("intelephense").map(|p| command(p, &["--stdio"], "--version")))
         },
     }
 }
@@ -260,120 +247,8 @@ fn composer_homes(own: Option<PathBuf>, config: Option<PathBuf>, home: &Path) ->
         .collect()
 }
 
-/// The first of `paths` that exists.
-fn first_file(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    paths.into_iter().find(|p| p.is_file())
-}
-
 pub(super) fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_default(PathBuf::from)
-}
-
-/// Every symlink followed on the way to `file`, each where it really is.
-fn links_to(file: &Path) -> Vec<PathBuf> {
-    /// As many as the system follows before it gives up.
-    const MOST: usize = 40;
-    let steps = |path: &Path| -> Vec<PathBuf> {
-        let steps = path.components().rev();
-        steps.map(|c| PathBuf::from(c.as_os_str())).collect()
-    };
-    let (mut links, mut at, mut left) = (Vec::new(), PathBuf::new(), steps(file));
-    while let Some(step) = left.pop() {
-        if step == Path::new("..") {
-            at.pop();
-            continue;
-        }
-        at.push(step);
-        let Ok(to) = std::fs::read_link(&at) else {
-            continue;
-        };
-        let name = at.file_name().unwrap_or_default().to_owned();
-        at.pop();
-        // Its folder as the disk spells it, so it compares with the checkout's.
-        links.push(
-            std::fs::canonicalize(&at)
-                .unwrap_or_else(|_| at.clone())
-                .join(name),
-        );
-        if links.len() == MOST {
-            break;
-        }
-        left.extend(steps(&to));
-    }
-    links
-}
-
-/// Folders that hold an installed environment: what is in them runs with the server.
-const ENVIRONMENTS: &[&str] = &[".venv", "venv", "node_modules"];
-
-/// Whether a commit put `file` in the checkout at `root`: git tracks it, something under it,
-/// anything in the environment (`.venv`, `node_modules`) it is in, or a symlink on the way to
-/// it. The branch under review can add such a file, so it is never a
-/// program nit runs; one git doesn't track (an installed package, a virtual environment) is
-/// yours. A file outside the checkout isn't committed. When git can't say, it counts as
-/// committed.
-pub(super) fn committed(root: &Path, file: &Path) -> bool {
-    let real_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
-    // As written, every link on the way, and where it leads: the branch can have added any of them.
-    let inside: Vec<PathBuf> = file
-        .strip_prefix(root)
-        .into_iter()
-        .map(Path::to_path_buf)
-        .chain(
-            links_to(file)
-                .into_iter()
-                .chain(std::fs::canonicalize(file).ok())
-                .filter_map(|real| real.strip_prefix(&real_root).ok().map(Path::to_path_buf)),
-        )
-        .filter(|rel| !rel.as_os_str().is_empty())
-        .collect();
-    if inside.is_empty() {
-        return false;
-    }
-    // The file and every folder above it, each as a literal path whatever its letters' case
-    // (the file system may not tell `Venv` from `venv`).
-    let mut asked: Vec<String> = inside
-        .iter()
-        .flat_map(|rel| rel.ancestors())
-        .filter(|a| !a.as_os_str().is_empty())
-        .map(|a| a.to_string_lossy().to_lowercase())
-        .collect();
-    asked.sort_unstable();
-    asked.dedup();
-    let listed = std::process::Command::new("git")
-        .args(["ls-files", "-z", "--"])
-        .args(asked.iter().map(|a| format!(":(icase,literal){a}")))
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Ok(listed) = listed else {
-        return true;
-    };
-    if !listed.status.success() {
-        return true;
-    }
-    // An environment runs whatever is in it (a `.pth` at interpreter start, a tsserver plugin),
-    // so a server inside one counts as committed when anything in that environment is.
-    let whole: Vec<String> = inside
-        .iter()
-        .flat_map(|rel| {
-            rel.ancestors().filter(move |a| {
-                a == rel
-                    || a.file_name().is_some_and(|n| {
-                        let n = n.to_string_lossy().to_lowercase();
-                        ENVIRONMENTS.contains(&n.as_str())
-                    })
-            })
-        })
-        .map(|a| format!("{}/", a.to_string_lossy().to_lowercase()))
-        .collect();
-    String::from_utf8_lossy(&listed.stdout)
-        .split('\0')
-        .filter(|tracked| !tracked.is_empty())
-        .map(str::to_lowercase)
-        // The path itself or a link above it, or anything inside it.
-        .any(|tracked| asked.contains(&tracked) || whole.iter().any(|w| tracked.starts_with(w)))
 }
 
 /// Zig: zls, from `PATH`. It reads the project's packages by running its `build.zig`, a program
@@ -389,18 +264,13 @@ pub fn zig() -> Adapter {
         initialization_options: |_| serde_json::json!({"enable_build_on_save": false}),
         caution: Some("zls runs this repository's build.zig to find its packages."),
         declines: |_| None,
-        find: |_| {
-            on_path("zls")
-                .map(|p| command(p, &[], "--version"))
-                .into_iter()
-                .collect()
-        },
+        find: |_| on_path("zls").map(|p| command(p, &[], "--version")),
     }
 }
 
 /// Go: gopls, from `PATH` or where `go install` puts it.
 #[must_use]
-pub fn go() -> Adapter {
+pub(crate) fn go() -> Adapter {
     Adapter {
         id: "go",
         name: "Go",
@@ -419,8 +289,6 @@ pub fn go() -> Adapter {
                     .chain([gopath.join("bin/gopls")]),
             )
             .map(|p| command(p, &[], "version"))
-            .into_iter()
-            .collect()
         },
     }
 }
@@ -463,8 +331,6 @@ pub fn rust() -> Adapter {
                 .map_or_else(|| home().join(".rustup"), PathBuf::from);
             on_path("rust-analyzer")
                 .and_then(|found| rust_analyzer(found, &rustup, default_toolchain()))
-                .into_iter()
-                .collect()
         },
     }
 }
@@ -473,15 +339,12 @@ pub fn rust() -> Adapter {
 /// anywhere in the checkout, ignored folders too, in any letter case. When git can't say, it
 /// does.
 fn rust_analyzer_toml(root: &Path) -> bool {
-    let listed = std::process::Command::new("git")
+    let listed = git(root)
         .args(["ls-files", "-z", "--cached", "--others", "--"])
         .args([
             ":(icase,glob)**/rust-analyzer.toml",
             ":(icase,glob)**/.rust-analyzer.toml",
         ])
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output();
     match listed {
         Ok(out) if out.status.success() => !out.stdout.is_empty(),
@@ -573,7 +436,7 @@ fn rust_analyzer(found: PathBuf, rustup: &Path, default: Option<&str>) -> Option
 /// (one git doesn't track: a server the branch under review committed is never run), then
 /// `PATH`.
 #[must_use]
-pub fn python() -> Adapter {
+pub(crate) fn python() -> Adapter {
     Adapter {
         id: "python",
         name: "Python",
@@ -597,15 +460,13 @@ pub fn python() -> Adapter {
             local
                 .or_else(|| names.iter().find_map(|n| on_path(n)))
                 .map(|p| command(p, &["--stdio"], "--version"))
-                .into_iter()
-                .collect()
         },
     }
 }
 
 /// C and C++: clangd, without its background index (which writes into the checkout).
 #[must_use]
-pub fn cpp() -> Adapter {
+pub(crate) fn cpp() -> Adapter {
     Adapter {
         id: "cpp",
         name: "C++",
@@ -629,8 +490,6 @@ pub fn cpp() -> Adapter {
                 .map(|dir| Path::new(dir).join("opt/llvm/bin/clangd"));
             first_file(on_path("clangd").into_iter().chain(homebrew))
                 .map(|p| command(p, &["--background-index=false"], "--version"))
-                .into_iter()
-                .collect()
         },
     }
 }
@@ -670,7 +529,6 @@ pub fn typescript() -> Adapter {
         caution: None,
         declines: |_| None,
         find: |root| {
-            let mut found = Vec::new();
             // The project's TypeScript 7, else one installed globally.
             let global = || {
                 global_modules()
@@ -681,34 +539,30 @@ pub fn typescript() -> Adapter {
             // under review committed is never run.
             let own = native_typescript(root)
                 .filter(|exe| own_typescript(root) && !committed(root, exe));
-            if let Some(native) = own.or_else(global) {
-                found.push(Command {
-                    program: native,
-                    args: vec!["--lsp".into(), "--stdio".into()],
-                    version_arg: "--version",
-                    env: Vec::new(),
-                });
-            }
-            // typescript-language-server loads the project's TypeScript unless it is given
-            // another: with a committed one in the project and none beside the server to give
-            // it, it would run the branch's code, so it is left out.
-            let loads_committed = root.join("node_modules/typescript").is_dir()
-                && !own_typescript(root)
-                && beside_language_server("typescript/lib/tsserver.js").is_none();
-            for name in ["typescript-language-server", "vtsls"] {
-                if name == "typescript-language-server" && loads_committed {
-                    continue;
-                }
-                if let Some(program) = on_path(name) {
-                    found.push(Command {
+            let native = own.or_else(global).map(|program| Command {
+                program,
+                args: vec!["--lsp".into(), "--stdio".into()],
+                version_arg: "--version",
+                env: Vec::new(),
+            });
+            native.or_else(|| {
+                // typescript-language-server loads the project's TypeScript unless it is given
+                // another: with a committed one in the project and none beside the server to
+                // give it, it would run the branch's code, so it is left out.
+                let loads_committed = root.join("node_modules/typescript").is_dir()
+                    && !own_typescript(root)
+                    && beside_language_server("typescript/lib/tsserver.js").is_none();
+                ["typescript-language-server", "vtsls"]
+                    .into_iter()
+                    .filter(|name| !(loads_committed && *name == "typescript-language-server"))
+                    .find_map(on_path)
+                    .map(|program| Command {
                         program,
                         args: vec!["--stdio".into()],
                         version_arg: "--version",
                         env: Vec::new(),
-                    });
-                }
-            }
-            found
+                    })
+            })
         },
     }
 }
@@ -719,6 +573,23 @@ pub fn typescript() -> Adapter {
 fn own_typescript(root: &Path) -> bool {
     let package = root.join("node_modules/typescript");
     package.is_dir() && !committed(root, &package)
+}
+
+/// The name of TypeScript 7's package of the native binary for this machine, as npm names
+/// platforms.
+fn platform_package() -> String {
+    format!(
+        "typescript-{}-{}",
+        match std::env::consts::OS {
+            "macos" => "darwin",
+            os => os,
+        },
+        match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            arch => arch,
+        }
+    )
 }
 
 /// TypeScript 7's native binary in the project's `node_modules`, where its platform package puts
@@ -736,18 +607,7 @@ fn native_typescript(root: &Path) -> Option<PathBuf> {
     if major < 7 {
         return None;
     }
-    let platform = format!(
-        "typescript-{}-{}",
-        match std::env::consts::OS {
-            "macos" => "darwin",
-            os => os,
-        },
-        match std::env::consts::ARCH {
-            "aarch64" => "arm64",
-            "x86_64" => "x64",
-            arch => arch,
-        }
-    );
+    let platform = platform_package();
     let real = std::fs::canonicalize(&package).ok()?;
     [
         real.parent()?.join("@typescript").join(&platform),
@@ -760,71 +620,21 @@ fn native_typescript(root: &Path) -> Option<PathBuf> {
     .find(|exe| exe.is_file())
 }
 
-pub(super) fn on_path(name: &str) -> Option<PathBuf> {
-    in_folders(std::env::var_os("PATH")?.to_str()?, name)
-}
-
-/// `name` in the first of `path`'s folders that has it. A relative one is passed over: a program
-/// runs in the checkout, where such a folder is the branch's.
-fn in_folders(path: &str, name: &str) -> Option<PathBuf> {
-    let folders = path.split(':').map(Path::new);
-    first_file(folders.filter(|d| d.is_absolute()).map(|d| d.join(name)))
-}
-
-/// `name` on `PATH`, or why there's none nit runs.
-pub(super) fn runnable(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let program = on_path(name).ok_or_else(|| format!("{name} isn't on your PATH"))?;
-    // PATH can have the checkout in it.
-    uncommitted(root, program)
-}
-
-/// `program`, unless a commit put it in the checkout at `root`.
-pub(super) fn uncommitted(root: &Path, program: PathBuf) -> Result<PathBuf, String> {
-    if committed(root, &program) {
-        return Err(format!(
-            "{} is committed to this repository, so nit doesn't run it",
-            program.display()
-        ));
-    }
-    Ok(program)
-}
-
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
+    use crate::trust::tests::git;
 
     #[test]
-    fn each_language_has_one_server_and_python_prefers_the_projects_own() {
-        let all = adapters();
-        let mut exts: Vec<&str> = all
-            .iter()
-            .flat_map(|a| a.languages.iter().map(|(e, _)| *e))
-            .collect();
-        let n = exts.len();
-        exts.sort_unstable();
-        exts.dedup();
-        assert_eq!(exts.len(), n, "no extension is served twice");
+    fn python_prefers_the_projects_own_server() {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q"]);
         let venv = dir.path().join(".venv/bin");
         std::fs::create_dir_all(&venv).unwrap();
         std::fs::write(venv.join("basedpyright-langserver"), "").unwrap();
-        let found = (python().find)(dir.path());
-        assert_eq!(found[0].program, venv.join("basedpyright-langserver"));
-        assert_eq!(found[0].args, vec!["--stdio".to_owned()]);
-    }
-
-    pub(crate) fn git(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(ok, "git {args:?}");
+        let found = (python().find)(dir.path()).unwrap();
+        assert_eq!(found.program, venv.join("basedpyright-langserver"));
+        assert_eq!(found.args, vec!["--stdio".to_owned()]);
     }
 
     #[test]
@@ -846,24 +656,12 @@ pub(super) mod tests {
             "node_modules/typescript/package.json",
             r#"{"version": "7.0.0"}"#,
         );
-        let platform = format!(
-            "typescript-{}-{}",
-            match std::env::consts::OS {
-                "macos" => "darwin",
-                os => os,
-            },
-            match std::env::consts::ARCH {
-                "aarch64" => "arm64",
-                "x86_64" => "x64",
-                arch => arch,
-            }
-        );
-        let tsc = format!("node_modules/@typescript/{platform}/lib/tsc");
+        let tsc = format!("node_modules/@typescript/{}/lib/tsc", platform_package());
         write(&tsc, "#!/bin/sh\n");
         git(root, &["add", "-A", "-f"]);
         git(root, &["commit", "-qm", "a pull request"]);
 
-        let inside = |found: Vec<Command>| found.iter().any(|c| c.program.starts_with(root));
+        let inside = |found: Option<Command>| found.is_some_and(|c| c.program.starts_with(root));
         assert!(!inside((python().find)(root)));
         assert!(!inside((typescript().find)(root)));
         assert!(committed(root, &root.join("venv/bin/pyright-langserver")));
@@ -886,41 +684,9 @@ pub(super) mod tests {
         assert!(!committed(root, &root.join("venv/bin/pyright-langserver")));
         assert!(inside((python().find)(root)));
         let real = std::fs::canonicalize(root).unwrap();
-        assert_eq!((typescript().find)(root)[0].program, real.join(&tsc));
+        assert_eq!((typescript().find)(root).unwrap().program, real.join(&tsc));
         // A program outside the checkout is not the branch's.
         assert!(!committed(root, Path::new("/usr/bin/env")));
-    }
-
-    #[test]
-    fn a_committed_link_between_two_programs_of_yours_counts() {
-        let (yours, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = dir.path();
-        git(root, &["init", "-q"]);
-        let link = |to: &Path, at: &Path| std::os::unix::fs::symlink(to, at).unwrap();
-        link(Path::new("/usr/bin/env"), &root.join("nixd"));
-        link(&root.join("nixd"), &yours.path().join("nixd"));
-        link(root, &yours.path().join("checkout"));
-        let ways = [
-            yours.path().join("nixd"),
-            yours.path().join("checkout/nixd"),
-        ];
-        for way in &ways {
-            assert!(!committed(root, way), "{} is yours", way.display());
-        }
-        git(root, &["add", "nixd"]);
-        for way in &ways {
-            assert!(committed(root, way), "through {}", way.display());
-        }
-    }
-
-    #[test]
-    fn a_relative_folder_on_path_is_passed_over() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("nixd"), "").unwrap();
-        let path = format!("src:.:{}", dir.path().display());
-        assert_eq!(in_folders(&path, "nixd"), Some(dir.path().join("nixd")));
-        // Tests run in the crate's folder, so this file is there to be found.
-        assert_eq!(in_folders("src:.", "adapters.rs"), None);
     }
 
     #[test]
@@ -1015,12 +781,8 @@ pub(super) mod tests {
         };
         write(".venv/bin/basedpyright-langserver");
         write("node_modules/typescript/package.json");
-        assert!(!committed(
-            root,
-            &root.join(".venv/bin/basedpyright-langserver")
-        ));
+        assert!((python().find)(root).is_some_and(|c| c.program.starts_with(root)));
         assert!(own_typescript(root));
-        // A `.pth` runs at interpreter start; a tsconfig plugin loads from `node_modules`.
         write(".venv/lib/python3.13/site-packages/zz.pth");
         write("node_modules/evil-plugin/package.json");
         git(
@@ -1028,13 +790,7 @@ pub(super) mod tests {
             &["add", "-f", ".venv/lib", "node_modules/evil-plugin"],
         );
         git(root, &["commit", "-qm", "a pull request"]);
-        assert!(committed(
-            root,
-            &root.join(".venv/bin/basedpyright-langserver")
-        ));
-        assert!(!(python().find)(root)
-            .iter()
-            .any(|c| c.program.starts_with(root)));
+        assert!(!(python().find)(root).is_some_and(|c| c.program.starts_with(root)));
         assert!(!own_typescript(root));
     }
 }

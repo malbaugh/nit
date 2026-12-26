@@ -57,6 +57,18 @@ test("a failure stands until it is cleared or tried again", async () => {
   expect(actor.getSnapshot().matches("idle")).toBe(true);
 });
 
+test("each failure is counted, and a success doesn't reset the count", async () => {
+  const { actor } = begin();
+  for (const outcome of ["fail", "fail", "end"] as const) {
+    const job = held();
+    actor.send({ type: "START", work: job.work });
+    if (outcome === "fail") job.fail(new Error("no"));
+    else job.end();
+    await waitFor(actor, (s) => !s.matches("working"));
+  }
+  expect([actor.getSnapshot().value, actor.getSnapshot().context.failures]).toEqual(["done", 2]);
+});
+
 test("done is taken back after a while only where that was asked for", async () => {
   for (const [isDoneBrief, after] of [
     [true, "idle"],

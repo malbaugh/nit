@@ -1,5 +1,6 @@
 import type { FileDiffEditCompleteEvent, FileDiffMetadata } from "@pierre/diffs";
 import { Editor, type EditorFactory } from "@pierre/diffs/edit";
+import { fileAt, fileIndexOf } from "~/modules/review/patch-files";
 import { currentFileOf, type IReviewService } from "~/modules/review/review-service";
 import type { INotificationService } from "~/shared/services/notification-service";
 import type { IStore } from "~/shared/state/service";
@@ -54,7 +55,7 @@ export class SuggestionService implements ISuggestionService {
     const s = this._state.get();
     const draft = s.drafts.find((d) => d.id === draftId);
     if (!draft || draft.side !== "additions" || draft.start === 0 || draft.replyTo) return;
-    const index = s.files.findIndex((f) => f.name === draft.path);
+    const index = fileIndexOf(s.files, draft.path);
     if (index === -1) return;
     const opening = this._review.openFile(index);
     if (opening) await opening;
@@ -87,7 +88,7 @@ export class SuggestionService implements ISuggestionService {
       else this._drafts.letGo(suggesting.draftId);
     };
     if (this._decision === "cancel") return reopen();
-    const file = this._state.get().files.find((f) => f.name === suggesting.path);
+    const file = fileAt(this._state.get().files, suggesting.path);
     const before = file ? (await this._review.getFileContents(file)).new : null;
     const after = event.newFile?.contents ?? null;
     if (before === null || after === null) return reopen();

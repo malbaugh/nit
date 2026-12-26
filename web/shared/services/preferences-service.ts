@@ -3,8 +3,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { disposablePacer } from "../lib/async";
 import { Emitter, type Event } from "../lib/event";
 import { Disposable } from "../lib/lifecycle";
-import { configQuery } from "../server/query";
-import { DEFAULT_PREFS, type Prefs } from "../server/types";
+import { reasonOf } from "../server/answers";
+import { aiRunsQuery, configQuery } from "../server/query";
+import { DEFAULT_PREFS, type Prefs } from "../server/wire";
 import type { IStore } from "../state/service";
 import { createServiceId } from "../state/service";
 import type { State } from "../state/state";
@@ -16,7 +17,7 @@ export type PreferencesSlice = Pick<State, "prefs">;
 /** Your preferences as the page starts: the saved ones the server put in the boot script. */
 export const initialPreferences = (): Prefs => ({
   ...DEFAULT_PREFS,
-  ...(globalThis as { nitPrefs?: Partial<Prefs> | null }).nitPrefs,
+  ...globalThis.nitPrefs,
 });
 
 /** What the diff leaves out, as the server names it (Settings → Diff → Hide). */
@@ -106,6 +107,7 @@ export class PreferencesService extends Disposable implements IPreferencesServic
     const isHiddenChanged = hiddenChangeKindsOf(prefs).join() !== hiddenChangeKindsOf(current).join();
     this._state.set({ prefs });
     void this._queryClient.invalidateQueries({ queryKey: configQuery.queryKey });
+    void this._queryClient.invalidateQueries({ queryKey: aiRunsQuery.queryKey });
     if (isHiddenChanged) this._onDidChangeHiddenChanges.fire();
   }
 
@@ -116,8 +118,9 @@ export class PreferencesService extends Disposable implements IPreferencesServic
       await this._savePreferences({ [key]: sent });
       Object.assign(this._savedValueByKey, { [key]: sent });
       void this._queryClient.invalidateQueries({ queryKey: configQuery.queryKey }); // Settings reads the file again
+      void this._queryClient.invalidateQueries({ queryKey: aiRunsQuery.queryKey }); // the server decides what runs AI
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "nit didn't take this value.";
+      const reason = reasonOf(error, "nit didn't take this value.");
       // A newer edit of the same preference is on its own way: leave it.
       if (this._state.get().prefs[key] === sent) this._showPreferences({ [key]: this._savedValueByKey[key] });
       this._notifications.error("Couldn't save that setting", {

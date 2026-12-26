@@ -30,10 +30,8 @@ mise install:local   # builds nit and installs it as yours; --pro asks for no li
 | `crates/nit-core/` | the code engine: tree-sitter parsing, its queries, search, token diff |
 | `crates/nit-agents/` | the agents nit drives and its own engine, behind one trait; knows nothing of a review |
 | `crates/nit-lsp/` | code questions answered by a project's language server, behind one trait |
-| `crates/nit-providers/` | the forge pull requests live on, behind one trait |
 | `web/` | the page. `modules/` has a folder for each part of the page, with its components in its own `ui/`. `shared/` holds the state, services and server calls they all use, `ui/` the pieces they are drawn with, and `app/` the window around them. `scripts/layers.ts` checks which may import which |
-| `web/modules/docs/pages/` | the docs: edit them here, and `docs/site/` is built from them |
-| `docs/site/` | nit.sidwebworks.com |
+| `docs/` | nit.sidwebworks.com, and nit's docs: edit them in `docs/pages/`. `docs/toc.ts` lists them in order, and the page's help links are checked against it |
 | `e2e/` | the browser tests |
 
 ## Pull requests

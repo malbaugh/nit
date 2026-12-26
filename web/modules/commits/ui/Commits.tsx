@@ -1,17 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { useOpenOther } from "~/modules/launchpad/ui/StartList";
-import { baseName } from "~/modules/review/base-service";
-import { useHeld } from "~/modules/symbols/ui/Outline";
+import { useOpenCommit } from "~/modules/launchpad/open-other";
+import { baseName } from "~/modules/review/base";
 import { isoOf, shortWhen } from "~/shared/lib/date";
+import { counted, shortSha } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
 import { commitPatchQuery, commitSizesQuery, commitsQuery } from "~/shared/server/query";
-import type { CommitSize, SizedCommit } from "~/shared/server/types";
-import { INotificationService } from "~/shared/services/notification-service";
-import { useService } from "~/shared/state/service";
+import type { CommitSize } from "~/shared/server/repo";
+import type { SizedCommit } from "~/shared/server/types";
 import { setState, useStore } from "~/shared/state/state";
 import { EmptyLine } from "~/ui/EmptyState";
-import { Spinner } from "~/ui/marks";
+import { Spinner, useHeld } from "~/ui/marks";
 import { commitGraph, type GraphRow } from "../commit-graph";
 import { ChangeSize, CommitDetail } from "./CommitDetail";
 import { GraphBase, GraphCell, RefLabels } from "./GraphCell";
@@ -36,10 +35,7 @@ export function Commits() {
   // Drawn with what each changed, so no row fills in after it shows.
   const data = sizes.data && listed.data;
   const error = listed.error ?? sizes.error;
-  const notifications = useService(INotificationService);
-  const { opening, open } = useOpenOther((why, sha, again) =>
-    notifications.error(`${sha.slice(0, 7)} didn't open`, { why, again }),
-  );
+  const { opening, open } = useOpenCommit();
   const list = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLElement>(null);
   const commits: SizedCommit[] = data?.commits.map((c) => ({ ...UNSIZED, ...c, ...sizes.data?.[c.sha] })) ?? [];
@@ -90,7 +86,7 @@ export function Commits() {
       <div className="@container/list flex min-w-0 flex-1 flex-col">
         <header className="flex h-9 shrink-0 items-center gap-2 px-3 text-body shadow-hairline-b">
           <h1 className="shrink-0 font-medium text-ink">
-            {data.own ? `${commits.length} ${commits.length === 1 ? "commit" : "commits"}` : "Latest commits"}
+            {data.own ? `${counted(commits.length, "commit")}` : "Latest commits"}
           </h1>
           <span className="truncate text-caption text-ink-3">
             {data.own ? `not on ${base} yet` : `nothing here that isn't on ${base}`}
@@ -127,7 +123,7 @@ export function Commits() {
       {read ? (
         <aside
           ref={detail}
-          aria-label={`Commit ${read.sha.slice(0, 7)}`}
+          aria-label={`Commit ${shortSha(read.sha)}`}
           className="relative flex w-1/2 max-w-[760px] shrink-0 flex-col shadow-hairline-l @max-3xl/page:hidden"
         >
           <CommitDetail

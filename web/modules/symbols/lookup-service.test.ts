@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import type { FileDiffMetadata } from "@pierre/diffs";
+import { Effect, Schedule } from "effect";
 import { noop } from "~/shared/lib/lifecycle";
+import { onTestClock, wait } from "~/shared/lib/test-clock";
+import type { IntelStatus } from "~/shared/server/nit";
 import { Store } from "~/shared/state/service";
 import type { LookupApi, LookupSlice } from "./lookup-service";
-import { hasLookupLine, LookupService, lookupLineOf, signatureOf } from "./lookup-service";
+import { hasLookupLine, LookupService, lookupLineOf, signatureOf, untilReady } from "./lookup-service";
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+onTestClock();
 const place = (path: string, line: number) => ({ path, line, col: 0, preview: "" });
 
 function setUp(api: Partial<LookupApi>) {
@@ -84,6 +87,76 @@ test("a definition nothing has read yet is asked again once the file's language 
   expect(store.get().peek).toMatchObject({ results: [{ path: "lib.nix" }], source: "lsp" });
 });
 
+test("the re-ask waits while the server loads and goes once it is ready", async () => {
+  const states = ["starting", "loading", "ready"];
+  const status = async () =>
+    ({
+      providers: [{ id: "go", source: "lsp", state: states.shift() ?? "ready" }],
+      file: { path: "main.go", provider: "go" },
+    }) as unknown as IntelStatus;
+  const ready = (path: string, ask: () => Promise<IntelStatus>, times = 5) =>
+    Effect.runPromise(untilReady(path, ask, Schedule.recurs(times)));
+  expect(await ready("main.go", status)).toBe(true);
+  expect(states).toEqual([]);
+  // No server for the file, or one that never settles: no question.
+  const none = async () => ({ providers: [], file: { path: "x", provider: "tree-sitter" } }) as unknown as IntelStatus;
+  expect(await ready("x", none)).toBe(false);
+  states.push("starting", "starting", "starting");
+  expect(await ready("main.go", status, 2)).toBe(false);
+});
+
+test("the language server isn't asked about again once the card it was for has gone", async () => {
+  let asked = 0;
+  const { lookups, store } = setUp({
+    definition: async () => ({ results: [], source: null, name: "greet" }) as never,
+    intelStatus: async () => {
+      asked++;
+      return {
+        providers: [{ id: "nix", source: "lsp", state: "loading" }],
+        file: { path: "a.ts", provider: "nix" },
+      } as never;
+    },
+  });
+  await lookups.lookUp("definition", { name: "greet" });
+  await wait(20);
+  expect(asked).toBe(1);
+  // Gone another way than Esc: something else took its place.
+  store.set({ peek: null });
+  await wait(1_600);
+  expect(asked).toBe(1);
+});
+
+test("the next lookup, or Esc, drops the last one's question on the server too", async () => {
+  const dropped: string[] = [];
+  const { lookups } = setUp({
+    definition: ((_at: unknown, by: { name: string }, signal: AbortSignal) =>
+      new Promise(() => signal.addEventListener("abort", () => dropped.push(by.name)))) as never,
+  });
+  void lookups.lookUp("definition", { name: "run" });
+  void lookups.lookUp("definition", { name: "stop" });
+  expect(dropped).toEqual(["run"]);
+  lookups.closePeek();
+  expect(dropped).toEqual(["run", "stop"]);
+});
+
+test("a lookup nit can't answer says why, whether or not its card was up", async () => {
+  const { lookups, store } = setUp({
+    definition: () => Promise.reject(new Error("nit is starting")),
+  });
+  await lookups.lookUp("definition", { name: "run" });
+  expect(store.get().peek).toMatchObject({ status: "error", error: "nit is starting" });
+});
+
+test("no loading card shows on a file you went to while the lookup was slow", async () => {
+  const { lookups, store } = setUp({ definition: () => new Promise(noop) as never });
+  store.set({ files: [{ name: "a.ts" }, { name: "b.ts" }] as FileDiffMetadata[] });
+  void lookups.lookUp("definition", { name: "run" });
+  store.set({ current: 1 });
+  await wait(200);
+  expect(store.get().peek).toBeNull();
+  lookups.closePeek();
+});
+
 test("Esc during a slow lookup keeps the peek closed, and its late answer is dropped", async () => {
   const answer = Promise.withResolvers<unknown>();
   const { lookups, store, opened } = setUp({ definition: () => answer.promise as never });
@@ -152,8 +225,8 @@ test("references say where the name was asked about, for a file only a language 
   const { lookups } = setUp({
     identifiers: async () => [{ name: "mkOption", col: 6 }],
     references: async (...args) => {
-      asked.push(args);
-      return { name: "mkOption", changed: [], untouched: [], text: [], truncated: false };
+      asked.push(args.slice(0, 2));
+      return { name: "mkOption", changed: [], untouched: [], text: [], truncated: false, source: "lsp" };
     },
   });
   await lookups.lookUp("references", { col: 8 });

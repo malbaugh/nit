@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
-import { basename, count, dirname } from "~/ui/files";
-import { ChatBubble, Check, WarningTriangle } from "~/ui/icons";
+import { basename, count, counted, dirname, folderOf } from "~/shared/lib/words";
+import { Check } from "~/ui/icons";
 import { Disclosure } from "~/ui/marks";
 import {
   type ChangedFile,
@@ -13,8 +13,7 @@ import {
   type Stretch,
   stretchesOf,
 } from "../change-parts";
-
-const plural = (n: number, one: string) => `${n.toLocaleString("en")} ${one}${n === 1 ? "" : "s"}`;
+import { factsOf, Marks, MOST, Some, walkRows } from "./file-rows";
 
 /** What a list draws and says of each file: a review's own, or how far AI got in it. */
 export type Telling = {
@@ -32,12 +31,10 @@ export const TO_REVIEW: Telling = {
   isDone: (f) => f.viewed,
   done: "Viewed",
   words: (f) => [
-    ...(f.uses ? [`used in ${plural(f.uses, "place")} outside`] : []),
+    ...(f.uses ? [`used in ${counted(f.uses, "place")} outside`] : []),
     ...(f.isBackdated ? ["dated before the base's newest"] : []),
-    ...(f.untested ? [`${plural(f.untested, "change")} no test uses`] : []),
-    ...(f.flagged ? [`${plural(f.flagged, "line")} flagged by checks`] : []),
-    ...(f.comments ? [plural(f.comments, "comment")] : []),
-    ...(f.viewed ? ["viewed"] : []),
+    ...(f.untested ? [`${counted(f.untested, "change")} no test uses`] : []),
+    ...factsOf(f),
   ],
 };
 
@@ -53,8 +50,9 @@ const COLUMNS =
 const ROW = `${COLUMNS} group/row relative h-7 w-full rounded-control px-1.5 text-left text-body hover:bg-hover`;
 /** Where a name starts. */
 const INSET = { edge: "", row: "pl-4", inside: "pl-7" };
-/** Parts, or files, a list shows before it asks. */
-const MOST = 8;
+/** The row that asks for the rest of a list. */
+const MORE =
+  "flex h-7 w-full items-center rounded-control px-1.5 text-left text-caption text-ink-3 hover:bg-hover hover:text-ink";
 
 /**
  * Where the lines of a change are: a row for each part of the codebase, its bar as long as there
@@ -66,7 +64,7 @@ export function Breakdown({ files, ...shared }: Shared & { files: readonly Chang
   const longest = Math.max(1, ...(parts.length ? parts.map((p) => p.lines) : files.map(linesOf)));
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the arrow keys of the rows in it
-    <div className="@container/parts -mx-1.5" onKeyDown={walk} onPointerLeave={() => shared.onPoint?.(null)}>
+    <div className="@container/parts -mx-1.5" onKeyDown={walkRows} onPointerLeave={() => shared.onPoint?.(null)}>
       <div aria-hidden className={`${COLUMNS} h-6 px-1.5 text-caption text-ink-3`}>
         <span className={parts.length ? "pl-4" : ""}>{parts.length ? "Part" : "File"}</span>
         <span />
@@ -75,65 +73,15 @@ export function Breakdown({ files, ...shared }: Shared & { files: readonly Chang
         <span className="hidden @2xl/parts:block">{parts.length ? "Start with" : null}</span>
       </div>
       {parts.length ? (
-        <Some of={parts} most={MOST} noun="part">
+        <Some of={parts} most={MOST} noun="part" className={MORE} inset={INSET.row}>
           {(p) => <PartRow key={p.name} part={p} longest={longest} {...shared} />}
         </Some>
       ) : (
-        <Some of={inOrder(files, shared.telling.fill)} most={FEW} noun="file" inset="edge">
+        <Some of={inOrder(files, shared.telling.fill)} most={FEW} noun="file" className={MORE} inset={INSET.edge}>
           {(f) => <FileRow key={f.path} file={f} longest={longest} {...shared} />}
         </Some>
       )}
     </div>
-  );
-}
-
-/** The up and down keys go between rows; right opens one, left closes it. */
-function walk(e: React.KeyboardEvent<HTMLElement>) {
-  const from = document.activeElement as HTMLElement;
-  const rows = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-row]")];
-  const at = rows.indexOf(from);
-  if (at === -1 || !e.key.startsWith("Arrow")) return;
-  e.preventDefault();
-  e.stopPropagation();
-  if (e.key === "ArrowUp" || e.key === "ArrowDown") rows[at + (e.key === "ArrowDown" ? 1 : -1)]?.focus();
-  else if (from.ariaExpanded === String(e.key === "ArrowLeft")) from.click();
-}
-
-/** The first of a list, and the rest once asked for: never a row that stands for a single one. */
-function Some<T extends ChangedFile | Part>({
-  of,
-  most,
-  noun,
-  inset = "row",
-  children,
-}: {
-  of: T[];
-  most: number;
-  noun: string;
-  /** Where its names start: on the edge, after a row's arrow, or in under a row's own name. */
-  inset?: keyof typeof INSET;
-  children: (item: T) => ReactNode;
-}) {
-  const [all, setAll] = useState(false);
-  const isLong = of.length > most + 1;
-  const rest = of.slice(most);
-  const lines = rest.reduce((n, x) => n + ("lines" in x ? x.lines : linesOf(x)), 0);
-  return (
-    <>
-      {(isLong && !all ? of.slice(0, most) : of).map(children)}
-      {isLong ? (
-        <button
-          type="button"
-          data-row
-          onClick={() => setAll(!all)}
-          className="flex h-7 w-full items-center rounded-control px-1.5 text-left text-caption text-ink-3 hover:bg-hover hover:text-ink"
-        >
-          <span className={INSET[inset]}>
-            {all ? "Show fewer" : `${plural(rest.length, `more ${noun}`)}, ${plural(lines, "line")}`}
-          </span>
-        </button>
-      ) : null}
-    </>
   );
 }
 
@@ -151,7 +99,7 @@ function PartRow({ part, longest, ...shared }: Shared & { part: Part; longest: n
           type="button"
           data-row
           aria-expanded={isOpen}
-          aria-label={`${part.name}, ${plural(part.lines, "line")}, ${read} of ${plural(part.files.length, "file")} ${done.toLowerCase()}`}
+          aria-label={`${part.name}, ${counted(part.lines, "line")}, ${read} of ${counted(part.files.length, "file")} ${done.toLowerCase()}`}
           onClick={() => setIsOpen(!isOpen)}
           className="flex min-w-0 items-center gap-1 outline-none after:absolute after:inset-0 after:rounded-control focus-visible:after:shadow-focus-field"
         >
@@ -167,12 +115,12 @@ function PartRow({ part, longest, ...shared }: Shared & { part: Part; longest: n
         </span>
         <span className="hidden min-w-0 items-center gap-2 @2xl/parts:flex">
           <StartWith files={part.files.filter((f) => !isDone(f))} {...shared} />
-          <Marks files={part.files} />
+          <Marks files={part.files} className="shrink-0" />
         </span>
       </div>
       {isOpen ? (
         <div className="pb-1.5">
-          <Some of={part.files} most={FEW} noun="file" inset="inside">
+          <Some of={part.files} most={FEW} noun="file" className={MORE} inset={INSET.inside}>
             {(f) => (
               <FileRow
                 key={f.path}
@@ -252,7 +200,7 @@ function FileRow({
         {said.length ? (
           <span className={file.isAtRisk && !isDone ? "text-orange-ink" : "text-ink-2"}>{said.join(" · ")}</span>
         ) : (
-          (place ?? dirname(file.path).replace(/\/$/, ""))
+          (place ?? folderOf(file.path))
         )}
       </span>
     </button>
@@ -281,7 +229,7 @@ function Bar({
   const nameOf = (s: Stretch) =>
     s.files.length === 1
       ? s.files[0].path
-      : plural(s.files.length, s.files.length === files.length ? "file" : "smaller file");
+      : counted(s.files.length, s.files.length === files.length ? "file" : "smaller file");
   return (
     <Track lines={lines} longest={longest}>
       {stretchesOf(files, longest, telling.fill).map((s) => (
@@ -291,7 +239,7 @@ function Bar({
           tabIndex={-1}
           data-fill={s.fill}
           aria-label={nameOf(s)}
-          title={`${nameOf(s)}, ${plural(s.lines, "line")}`}
+          title={`${nameOf(s)}, ${counted(s.lines, "line")}`}
           onClick={() => (s.files.length === 1 ? onOpen(s.files[0]) : onMore())}
           onPointerEnter={() => onPoint?.(s.files.length === 1 ? s.files[0] : null)}
           className="relative min-w-0.5 before:absolute before:-inset-y-2.5 before:inset-x-0"
@@ -307,25 +255,3 @@ const Lines = ({ n }: { n: number }) => (
 );
 
 const Done = () => <Check width={12} height={12} weight="bold" className="ml-auto text-green" />;
-
-/** What waits in a part besides its code: lines a check flagged, and comments. */
-function Marks({ files }: { files: ChangedFile[] }) {
-  const flagged = files.reduce((n, f) => n + f.flagged, 0);
-  const comments = files.reduce((n, f) => n + f.comments, 0);
-  return (
-    <span className="flex shrink-0 items-center gap-2 text-caption tabular-nums">
-      {flagged ? (
-        <span title={`${plural(flagged, "line")} flagged by checks`} className="flex items-center gap-1 text-red-ink">
-          <WarningTriangle width={12} height={12} />
-          {flagged}
-        </span>
-      ) : null}
-      {comments ? (
-        <span title={plural(comments, "comment")} className="flex items-center gap-1 text-accent-ink">
-          <ChatBubble width={12} height={12} weight="fill" />
-          {comments}
-        </span>
-      ) : null}
-    </span>
-  );
-}

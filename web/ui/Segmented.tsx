@@ -12,7 +12,7 @@ export function Segmented<T extends string>({
   size = "md",
 }: {
   value: T;
-  options: { value: T; label: string; icon: ReactNode; keys?: string }[];
+  options: { value: T; label: string; icon: ReactNode; action?: string }[];
   onChange: (v: T) => void;
   label: string;
   /** `sm` for a 36px strip. */
@@ -28,7 +28,7 @@ export function Segmented<T extends string>({
       className="flex items-center gap-0.5"
     >
       {options.map((o) => (
-        <Tooltip key={o.value} label={o.label} keys={o.keys}>
+        <Tooltip key={o.value} label={o.label} action={o.action}>
           <Toggle
             value={o.value}
             aria-label={o.label}

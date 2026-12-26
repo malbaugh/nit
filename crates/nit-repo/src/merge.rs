@@ -9,6 +9,11 @@ use super::git;
 
 /// A file the merge would leave in conflict.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "MergeConflict")
+)]
 pub struct Conflict {
     pub path: String,
     /// The regions git would mark in it; 0 for a conflict with no text to mark (deleted on one
@@ -45,10 +50,9 @@ pub async fn check(root: &Path, base: &str, merge_base: &str) -> Arc<Check> {
     CHECKS
         .get_with(key, async {
             let range = format!("{head}..{tip}");
-            let behind = git::out(root, ["rev-list", "--count", &range])
+            let behind = git::count(root, &[&range])
                 .await
-                .parse()
-                .unwrap_or(0);
+                .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
             // Nothing new on the base: nothing to merge.
             if behind == 0 {
                 return Arc::new(Check {
@@ -115,28 +119,8 @@ async fn would_conflict(root: &Path, ours: &str, theirs: &str) -> Option<Vec<Con
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
-
-    fn git(dir: &Path, args: &[&str]) {
-        let ok = Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(ok, "git {args:?}");
-    }
+    use crate::git::tests::git;
 
     #[tokio::test]
     async fn a_base_that_moved_is_checked_without_touching_the_tree() {

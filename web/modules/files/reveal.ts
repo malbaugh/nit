@@ -1,6 +1,7 @@
 import { currentFileOf } from "~/modules/review/review-service";
 import { isFileSetAside } from "~/modules/review/viewed-service";
 import { retryEachFrame } from "~/shared/lib/async";
+import { basename } from "~/shared/lib/words";
 import { ILayoutService, isFilesPanelShown } from "~/shared/services/layout-service";
 import { INotificationService } from "~/shared/services/notification-service";
 import { IPreferencesService } from "~/shared/services/preferences-service";
@@ -19,7 +20,7 @@ export function revealOpenFile(services: ServiceAccessor) {
   const s = getState();
   const path = s.browse?.path ?? currentFileOf(s)?.name;
   if (!path) return;
-  const name = path.split("/").pop();
+  const name = basename(path);
   const notifications = services.get(INotificationService);
   if (!s.files.some((f) => f.name === path))
     return notifications.notify(`${name} isn't one of the changed files, so the file list doesn't have it.`);

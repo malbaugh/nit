@@ -1,12 +1,15 @@
+import type { DocsPageId } from "@docs/toc";
+import { openDocs } from "@docs/toc";
 import { detectPlatform } from "@tanstack/react-hotkeys";
 import { barOf } from "~/modules/ai/agent-news";
 import { IAgentService } from "~/modules/ai/agent-service";
 import { IJobService } from "~/modules/ai/job-service";
 import { ILicenseService, isAiLockedIn } from "~/modules/ai/license-service";
-import { hasDraftToGoTo, IDraftsService, isWaiting } from "~/modules/comments/drafts-service";
+import { hasDraftToGoTo, isWaiting } from "~/modules/comments/drafts";
+import { IDraftsService } from "~/modules/comments/drafts-service";
 import { ISuggestionService } from "~/modules/comments/suggestion-service";
 import {
-  abortMerge,
+  abortMergeOrSay,
   canDeleteFile,
   canMoveConflict,
   canMoveFile,
@@ -23,10 +26,8 @@ import {
   undo as undoPick,
   wand,
 } from "~/modules/conflicts/session";
-import { doesSplitFit, openLineMenu, pageCode, revealCode } from "~/modules/diff/code-view";
+import { code, doesSplitFit, openLineMenu } from "~/modules/diff/code-view";
 import { hasPixelDiff } from "~/modules/diff/file-facts";
-import type { DocsPageId } from "~/modules/docs/toc";
-import { openDocs } from "~/modules/docs/toc";
 import { revealOpenFile, tree } from "~/modules/files/reveal";
 import { IGitHubService } from "~/modules/pull-request/github-service";
 import { isPosting } from "~/modules/pull-request/review-post-machine";
@@ -42,6 +43,7 @@ import { hasLookupLine, ILookupService } from "~/modules/symbols/lookup-service"
 import { ITrivyService } from "~/modules/trivy/trivy-service";
 import { IUpdateService, knownOffer } from "~/modules/updates/update-service";
 import { scheduleAtNextFrame } from "~/shared/lib/async";
+import { reasonOf } from "~/shared/server/answers";
 import { conflictsQuery, queryClient } from "~/shared/server/query";
 import { LENSES } from "~/shared/server/types";
 import type { Action } from "~/shared/services/action-registry";
@@ -49,9 +51,9 @@ import { changeLink, hostName } from "~/shared/services/host-links";
 import { IKeybindingService } from "~/shared/services/keybinding-service";
 import { ILayoutService, isFilesPanelShown } from "~/shared/services/layout-service";
 import { INotificationService } from "~/shared/services/notification-service";
-import { openAtYourReview, showPage, showPane, toggleReview, toggleRightPane } from "~/shared/sheets";
+import { openToSubmit, showPage, showPane, toggleReview, toggleRightPane } from "~/shared/sheets";
 import type { ServiceAccessor } from "~/shared/state/service";
-import { getState, setState } from "~/shared/state/state";
+import { getState, isAiBusy, setState, threadOf } from "~/shared/state/state";
 import {
   ArrowDown,
   ArrowLeft,
@@ -96,51 +98,10 @@ import {
   XmarkCircle,
 } from "~/ui/icons";
 
-// What acts on the diff in front of you: not from a screen that covers it, where you would write to
-// a file you can't see. A file opened outside the review has nothing to comment on either.
-const ON_THE_DIFF = new Set([
-  "comment",
-  "comment-file",
-  "viewed",
-  "edit-comment",
-  "delete-comment",
-  "apply-suggestion",
-  "revert-change",
-  "comment-now",
-  "accept-proposal",
-  "ask",
-  "suggest",
-  "reply",
-  "resolve",
-  "next-change",
-  "prev-change",
-  "extend-down",
-  "extend-up",
-  "full-file",
-  "imageDiff",
-  "reveal",
-]);
-// What acts on the line the cursor is on, in the diff or in a file outside the review.
-const AT_THE_CURSOR = new Set([
-  "line-down",
-  "line-up",
-  "page-down",
-  "page-up",
-  "half-page-down",
-  "half-page-up",
-  "definition",
-  "references",
-  "type-definition",
-  "implementations",
-  "callers",
-  "symbols",
-  "open-in-editor",
-  "line-menu",
-]);
 /** The line you picked, back on screen if you scrolled away: what opens under it is seen. */
 const showCursor = () => {
   const { cursor } = getState();
-  if (cursor) revealCode?.(cursor);
+  if (cursor) code.reveal?.(cursor);
 };
 /** A page, as a browser's Space goes: less an eighth, so the lines at the edge stay in sight. */
 const PAGE = 0.875;
@@ -148,11 +109,8 @@ const PAGE = 0.875;
 const vimKeys = (k: string) => (detectPlatform() === "mac" ? [k] : []);
 
 /** The code is covered: by the overview or the commits, or by what an AI pass changed. */
-const isCodeCovered = () =>
-  getState().prOpen || getState().commitsOpen || (getState().view === "agent" && !getState().browse);
+const isCodeCovered = () => getState().page !== "files" || (getState().view === "agent" && !getState().browse);
 
-// The conflict view has its own keys; of the review's, only what is about the page itself.
-const IN_CONFLICTS = new Set(["settings", "shortcuts", "update", "whats-new"]);
 const inConflicts = () => getState().view === "conflicts";
 
 /** The docs' page for where you are: the merge view, search, or the page or pane that is open. */
@@ -161,34 +119,14 @@ function docsHere(): DocsPageId | undefined {
   if (inConflicts()) return "merge-conflicts";
   if (s.settingsOpen) return "settings";
   if (s.searchOpen) return "search";
-  if (s.prOpen) return "pull-request";
-  if (s.agentOpen) return "ai";
+  if (s.page === "overview") return "pull-request";
+  if (s.beside === "ai") return "ai";
   return undefined;
 }
 /** A write the conflict view makes; the server's reason, when it refuses, is shown. */
 const written = (services: ServiceAccessor, write: Promise<void>) =>
-  void write.catch((e) => services.get(INotificationService).error(e instanceof Error ? e.message : String(e)));
+  void write.catch((e) => services.get(INotificationService).error(reasonOf(e)));
 
-// A review with nothing in it has no file to act on: only what is about the page itself.
-const WITH_NOTHING = new Set([
-  "settings",
-  "shortcuts",
-  "update",
-  "whats-new",
-  "reload",
-  "open-on-host",
-  "conflicts",
-  "change-base",
-  "search",
-  "files",
-  "filter-files",
-  "sidebar",
-  "outline",
-  "pull-request",
-  "commits",
-  "comments",
-  "agent-panel",
-]);
 const nothingToReview = () => {
   const s = getState();
   return s.data !== null && s.files.length === 0 && !s.browse;
@@ -197,10 +135,10 @@ const nothingToReview = () => {
 /** Whether an action can run right now (the palette lists only these). */
 export const available = (a: Action, services: ServiceAccessor) =>
   (!a.when || a.when(services)) &&
-  (!nothingToReview() || WITH_NOTHING.has(a.id)) &&
-  (!ON_THE_DIFF.has(a.id) || (!isCodeCovered() && !getState().browse)) &&
-  (!AT_THE_CURSOR.has(a.id) || !isCodeCovered()) &&
-  (!inConflicts() || a.id.startsWith("conflict") || IN_CONFLICTS.has(a.id));
+  (!nothingToReview() || !!a.alsoIn?.includes("empty")) &&
+  (a.needs !== "diff" || (!isCodeCovered() && !getState().browse)) &&
+  (a.needs !== "cursor" || !isCodeCovered()) &&
+  (!inConflicts() || a.group === "Merge conflicts" || !!a.alsoIn?.includes("merge"));
 
 const focusedDraft = () => getState().drafts.find((d) => d.id === getState().focused);
 const onPullRequest = () => reviewOnPullRequest(getState());
@@ -211,10 +149,7 @@ const withAgent = () => {
   const d = focusedDraft();
   return !!d && (!!d.replies?.length || getState().desk.working.includes(d.id));
 };
-const focusedThread = () => {
-  const gh = getState().github;
-  return gh?.status === "ready" ? gh.threads.find((t) => t.id === getState().focused) : undefined;
-};
+const focusedThread = () => threadOf(getState(), getState().focused);
 
 /**
  * An AI action: while AI features are locked (Community) it says so and opens nit Pro in Settings
@@ -234,12 +169,14 @@ function pro(a: Action): Action {
 }
 
 /**
- * The page's own actions, registered with the action registry by app/services.ts. Their ids are
- * read from this file when nit is built (crates/nit/src/app/conf.rs), to check the keys you set.
+ * The page's own actions, registered with the action registry by app/services.ts. Their ids and keys
+ * are written to actions.json by actions.test.ts, for nit's server to check the keys you set
+ * (crates/nit-app/src/conf/schema.rs) and for the docs to draw them.
  */
 export const actions: Action[] = [
   {
     id: "conflicts",
+    alsoIn: ["empty"],
     group: "Merge conflicts",
     label: "Resolve conflicts",
     keys: [],
@@ -391,13 +328,11 @@ export const actions: Action[] = [
     when: () => inConflicts() && queryClient.getQueryData(conflictsQuery.queryKey)?.operation?.kind === "merge",
     // Aborting drops every resolution made so far: it asks first.
     confirm: "Abort the merge? Your picks are dropped.",
-    run: (services) =>
-      void abortMerge().catch((e) =>
-        services.get(INotificationService).error(e instanceof Error ? e.message : "Couldn't abort the merge."),
-      ),
+    run: (services) => void abortMergeOrSay(services.get(INotificationService)),
   },
   {
     id: "comment",
+    needs: "diff",
     group: "Review",
     label: "Comment on selected lines",
     keys: ["c"],
@@ -411,6 +346,7 @@ export const actions: Action[] = [
   },
   {
     id: "comment-file",
+    needs: "diff",
     group: "Review",
     label: "Comment on file",
     keys: ["C"],
@@ -419,6 +355,7 @@ export const actions: Action[] = [
   },
   {
     id: "viewed",
+    needs: "diff",
     group: "Review",
     get label() {
       const s = getState();
@@ -484,6 +421,7 @@ export const actions: Action[] = [
   },
   {
     id: "edit-comment",
+    needs: "diff",
     group: "Review",
     label: "Edit comment",
     keys: ["e"],
@@ -493,6 +431,7 @@ export const actions: Action[] = [
   },
   {
     id: "delete-comment",
+    needs: "diff",
     group: "Review",
     label: "Delete comment",
     keys: ["Backspace"],
@@ -503,6 +442,7 @@ export const actions: Action[] = [
   },
   {
     id: "apply-suggestion",
+    needs: "diff",
     group: "Review",
     label: "Apply suggestion to working tree",
     keys: ["a"],
@@ -512,6 +452,7 @@ export const actions: Action[] = [
   },
   {
     id: "revert-change",
+    needs: "diff",
     group: "Review",
     label: "Revert this change in the working tree",
     keys: ["Mod+Backspace"],
@@ -531,6 +472,7 @@ export const actions: Action[] = [
   },
   {
     id: "comment-now",
+    needs: "diff",
     group: "Review",
     label: "Comment now",
     keys: ["Alt+Mod+Enter"],
@@ -548,7 +490,7 @@ export const actions: Action[] = [
     when: onPullRequest,
     run: (services) => {
       services.get(IReviewPostService).setVerdict("APPROVE");
-      openAtYourReview();
+      openToSubmit();
     },
   },
   {
@@ -560,7 +502,7 @@ export const actions: Action[] = [
     when: onPullRequest,
     run: (services) => {
       services.get(IReviewPostService).setVerdict("REQUEST_CHANGES");
-      openAtYourReview();
+      openToSubmit();
     },
   },
   pro({
@@ -596,7 +538,7 @@ export const actions: Action[] = [
     label: "Co-review the diff",
     keys: [],
     icon: <Sparks />,
-    when: () => getState().agent?.state !== "running" && getState().job?.state !== "running",
+    when: () => !isAiBusy(getState()),
     run: (services) => void services.get(IJobService).coreview(),
   }),
   // The same, with a focus: one palette entry each.
@@ -607,12 +549,13 @@ export const actions: Action[] = [
       label: `Co-review for ${l.label.toLowerCase()}`,
       keys: [],
       icon: <Sparks />,
-      when: () => getState().agent?.state !== "running" && getState().job?.state !== "running",
+      when: () => !isAiBusy(getState()),
       run: (services) => void services.get(IJobService).coreview(l.id),
     }),
   ),
   {
     id: "pull-request",
+    alsoIn: ["empty"],
     group: "Review",
     label: "Overview",
     keys: ["g p"],
@@ -621,6 +564,7 @@ export const actions: Action[] = [
   },
   {
     id: "commits",
+    alsoIn: ["empty"],
     group: "Review",
     label: "Commits",
     keys: ["g h"],
@@ -629,6 +573,7 @@ export const actions: Action[] = [
   },
   {
     id: "comments",
+    alsoIn: ["empty"],
     group: "Review",
     label: "Comments",
     keys: ["g m"],
@@ -644,7 +589,7 @@ export const actions: Action[] = [
     },
     keys: [],
     icon: <Sparks />,
-    when: () => getState().agent?.state !== "running" && getState().job?.state !== "running",
+    when: () => !isAiBusy(getState()),
     run: (services) => void services.get(IJobService).guide(),
   }),
   pro({
@@ -653,11 +598,12 @@ export const actions: Action[] = [
     label: "Learn from past reviews",
     keys: [],
     icon: <Sparks />,
-    when: () => getState().agent?.state !== "running" && getState().job?.state !== "running",
+    when: () => !isAiBusy(getState()),
     run: (services) => void services.get(IJobService).learn(),
   }),
   pro({
     id: "ask",
+    needs: "diff",
     group: "Review",
     label: "Ask about these lines",
     keys: ["Mod+i"],
@@ -670,6 +616,7 @@ export const actions: Action[] = [
   }),
   {
     id: "accept-proposal",
+    needs: "diff",
     group: "Review",
     label: "Accept the proposed comment",
     keys: ["y"],
@@ -682,6 +629,7 @@ export const actions: Action[] = [
   },
   {
     id: "agent-panel",
+    alsoIn: ["empty"],
     group: "Review",
     label: "AI panel",
     keys: ["Mod+Shift+i"],
@@ -691,6 +639,7 @@ export const actions: Action[] = [
   },
   {
     id: "suggest",
+    needs: "diff",
     group: "Review",
     label: "Suggest a change to these lines",
     keys: ["Mod+Shift+s"],
@@ -705,6 +654,7 @@ export const actions: Action[] = [
   },
   {
     id: "search",
+    alsoIn: ["empty"],
     group: "Navigate",
     label: "Search the repository",
     keys: ["Mod+Shift+f"],
@@ -713,6 +663,7 @@ export const actions: Action[] = [
   },
   {
     id: "update",
+    alsoIn: ["merge", "empty"],
     group: "View",
     get label() {
       return `Update nit to ${knownOffer(queryClient)?.latest ?? ""}`;
@@ -724,6 +675,7 @@ export const actions: Action[] = [
   },
   {
     id: "whats-new",
+    alsoIn: ["merge", "empty"],
     group: "View",
     label: "What's new in nit",
     keys: [],
@@ -732,6 +684,7 @@ export const actions: Action[] = [
   },
   {
     id: "change-base",
+    alsoIn: ["empty"],
     group: "Review",
     label: "Change base",
     keys: ["g b"],
@@ -741,6 +694,7 @@ export const actions: Action[] = [
   },
   {
     id: "open-on-host",
+    alsoIn: ["empty"],
     group: "View",
     get label() {
       const host = getState().data?.web;
@@ -761,6 +715,7 @@ export const actions: Action[] = [
   },
   {
     id: "docs",
+    alsoIn: ["merge", "empty", "pages"],
     group: "View",
     label: "Docs",
     keys: ["F1"],
@@ -769,6 +724,7 @@ export const actions: Action[] = [
   },
   {
     id: "report",
+    alsoIn: ["merge", "empty"],
     group: "View",
     label: "Report a problem",
     keys: [],
@@ -777,6 +733,7 @@ export const actions: Action[] = [
   },
   {
     id: "shortcuts",
+    alsoIn: ["merge", "empty", "pages"],
     group: "View",
     label: "Keyboard shortcuts",
     keys: ["Mod+/"],
@@ -785,6 +742,7 @@ export const actions: Action[] = [
   },
   {
     id: "settings",
+    alsoIn: ["merge", "empty", "pages"],
     group: "View",
     label: "Theme and appearance",
     keys: ["Mod+,"],
@@ -793,6 +751,7 @@ export const actions: Action[] = [
   },
   {
     id: "reply",
+    needs: "diff",
     group: "Review",
     label: "Reply to thread",
     keys: ["r"],
@@ -802,6 +761,7 @@ export const actions: Action[] = [
   },
   {
     id: "resolve",
+    needs: "diff",
     group: "Review",
     label: "Resolve or reopen thread",
     keys: ["x"],
@@ -877,6 +837,7 @@ export const actions: Action[] = [
   },
   {
     id: "next-change",
+    needs: "diff",
     group: "Navigate",
     label: "Next change",
     keys: ["n"],
@@ -885,6 +846,7 @@ export const actions: Action[] = [
   },
   {
     id: "prev-change",
+    needs: "diff",
     group: "Navigate",
     label: "Previous change",
     keys: ["p"],
@@ -893,6 +855,7 @@ export const actions: Action[] = [
   },
   {
     id: "filter-files",
+    alsoIn: ["empty"],
     group: "Navigate",
     label: "Filter the file list",
     keys: ["/"],
@@ -908,6 +871,7 @@ export const actions: Action[] = [
   },
   {
     id: "files",
+    alsoIn: ["empty"],
     group: "Navigate",
     label: "Go to file",
     keys: ["Mod+p"],
@@ -916,6 +880,7 @@ export const actions: Action[] = [
   },
   {
     id: "line-down",
+    needs: "cursor",
     group: "Navigate",
     label: "Next line",
     keys: ["ArrowDown"],
@@ -925,6 +890,7 @@ export const actions: Action[] = [
   },
   {
     id: "line-up",
+    needs: "cursor",
     group: "Navigate",
     label: "Previous line",
     keys: ["ArrowUp"],
@@ -934,38 +900,43 @@ export const actions: Action[] = [
   },
   {
     id: "page-down",
+    needs: "cursor",
     group: "Navigate",
     label: "Scroll down a page",
     keys: ["Space", "PageDown", ...vimKeys("Control+f")],
     icon: <ArrowDown />,
-    run: () => pageCode?.(PAGE),
+    run: () => code.page?.(PAGE),
   },
   {
     id: "page-up",
+    needs: "cursor",
     group: "Navigate",
     label: "Scroll up a page",
     keys: ["Shift+Space", "PageUp", ...vimKeys("Control+b")],
     icon: <ArrowUp />,
-    run: () => pageCode?.(-PAGE),
+    run: () => code.page?.(-PAGE),
   },
   {
     id: "half-page-down",
+    needs: "cursor",
     group: "Navigate",
     label: "Scroll down half a page",
     keys: vimKeys("Control+d"),
     icon: <ArrowDown />,
-    run: () => pageCode?.(0.5),
+    run: () => code.page?.(0.5),
   },
   {
     id: "half-page-up",
+    needs: "cursor",
     group: "Navigate",
     label: "Scroll up half a page",
     keys: vimKeys("Control+u"),
     icon: <ArrowUp />,
-    run: () => pageCode?.(-0.5),
+    run: () => code.page?.(-0.5),
   },
   {
     id: "extend-down",
+    needs: "diff",
     group: "Navigate",
     label: "Extend selection down",
     keys: ["Shift+ArrowDown"],
@@ -975,6 +946,7 @@ export const actions: Action[] = [
   },
   {
     id: "extend-up",
+    needs: "diff",
     group: "Navigate",
     label: "Extend selection up",
     keys: ["Shift+ArrowUp"],
@@ -985,6 +957,7 @@ export const actions: Action[] = [
 
   {
     id: "full-file",
+    needs: "diff",
     group: "View",
     label: "Show whole file / fold unchanged",
     keys: ["f"],
@@ -1006,6 +979,7 @@ export const actions: Action[] = [
   },
   {
     id: "imageDiff",
+    needs: "diff",
     group: "View",
     label: "Toggle pixel diff",
     keys: ["d"],
@@ -1015,6 +989,7 @@ export const actions: Action[] = [
   },
   {
     id: "sidebar",
+    alsoIn: ["empty"],
     group: "View",
     label: "Toggle the left pane",
     keys: ["Mod+\\"],
@@ -1033,6 +1008,7 @@ export const actions: Action[] = [
   // After the code moved underneath the review, this brings it up to the code (refreshCode).
   {
     id: "reload",
+    alsoIn: ["empty"],
     group: "View",
     label: "Reload changes",
     keys: ["r"],
@@ -1044,6 +1020,7 @@ export const actions: Action[] = [
   },
   {
     id: "outline",
+    alsoIn: ["empty"],
     group: "View",
     label: "Toggle the right pane",
     keys: ["O"],
@@ -1063,6 +1040,7 @@ export const actions: Action[] = [
 
   {
     id: "reveal",
+    needs: "diff",
     group: "Navigate",
     label: "Reveal the open file in the file list",
     keys: ["g f"],
@@ -1080,6 +1058,7 @@ export const actions: Action[] = [
   },
   {
     id: "definition",
+    needs: "cursor",
     group: "Navigate",
     label: "Go to definition",
     keys: ["g d"],
@@ -1089,6 +1068,7 @@ export const actions: Action[] = [
   },
   {
     id: "references",
+    needs: "cursor",
     group: "Navigate",
     label: "Find references",
     keys: ["g r"],
@@ -1099,6 +1079,7 @@ export const actions: Action[] = [
   // Asked of the file's language server; without one the peek says so.
   {
     id: "type-definition",
+    needs: "cursor",
     group: "Navigate",
     label: "Go to type definition",
     keys: ["g t"],
@@ -1108,6 +1089,7 @@ export const actions: Action[] = [
   },
   {
     id: "implementations",
+    needs: "cursor",
     group: "Navigate",
     label: "Find implementations",
     keys: ["g i"],
@@ -1117,6 +1099,7 @@ export const actions: Action[] = [
   },
   {
     id: "callers",
+    needs: "cursor",
     group: "Navigate",
     label: "Find callers",
     keys: ["g c"],
@@ -1126,6 +1109,7 @@ export const actions: Action[] = [
   },
   {
     id: "symbols",
+    needs: "cursor",
     group: "Navigate",
     label: "Go to symbol in file",
     keys: ["@"],
@@ -1139,10 +1123,12 @@ export const actions: Action[] = [
     keys: ["Mod+["],
     icon: <ArrowLeft />,
     when: (services) => services.get(INavigationService).canGoBack,
+    whenOff: "Nothing to go back to",
     run: (services) => services.get(INavigationService).goBack(),
   },
   {
     id: "open-in-editor",
+    needs: "cursor",
     group: "Navigate",
     label: "Open in editor",
     keys: ["o"],
@@ -1152,11 +1138,13 @@ export const actions: Action[] = [
   // The right-click menu without the mouse; Shift+F10 is the system's own key for it.
   {
     id: "line-menu",
+    needs: "cursor",
     group: "Navigate",
     label: "Show the line's actions",
     keys: ["Shift+F10"],
     icon: <More />,
     when: () => hasLookupLine(getState()),
+    whenOff: "No line here to show actions for",
     run: () => openLineMenu(),
   },
 ];

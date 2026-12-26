@@ -1,26 +1,25 @@
 import { Menu } from "@base-ui/react/menu";
-import { openConflicts } from "~/modules/conflicts/session";
+import { openConflicts, useConflicts } from "~/modules/conflicts/session";
+import { useMergeCheck } from "~/modules/pull-request/merge-steps";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { noop } from "~/shared/lib/lifecycle";
+import { basename, counted } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
-import { conflictsQuery, queryClient, useConflicts, useMergeCheck } from "~/shared/server/query";
+import { conflictsQuery, queryClient } from "~/shared/server/query";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
-import { getState } from "~/shared/state/state";
-import { basename } from "~/ui/files";
 import { GitMerge } from "~/ui/icons";
 import { POPUP } from "~/ui/Menu";
-import { statusItem } from "~/ui/marks";
+import { Spinner, statusItem } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
+import { usePending } from "~/ui/use-work";
 
 type Merge = NonNullable<ReturnType<typeof useMergeCheck>>;
 
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const ROW =
   "flex h-7 cursor-default items-center gap-2 rounded-chip px-2 text-body text-ink-2 outline-none select-none data-highlighted:bg-selected data-highlighted:text-ink";
 const HEADING = "px-2 pt-1.5 pb-1 text-caption text-ink-3";
-
-const message = (error: unknown, otherwise: string) => (error instanceof Error ? error.message : otherwise);
 
 /**
  * What merging the base in would do, before anyone merges: the files that would conflict, and
@@ -36,7 +35,7 @@ export function MergeChip() {
 
 /** A merge under way: how many files are still in conflict. */
 function Stopped({ left }: { left: number }) {
-  const label = left ? `${plural(left, "file")} in conflict. Resolve` : "Conflicts resolved. Open";
+  const label = left ? `${counted(left, "file")} in conflict. Resolve` : "Conflicts resolved. Open";
   return (
     <Tooltip label={label} side="top">
       <button
@@ -46,7 +45,7 @@ function Stopped({ left }: { left: number }) {
         className={statusItem(left ? "text-red-ink" : "text-green-ink")}
       >
         <GitMerge width={14} height={14} />
-        {left ? plural(left, "conflict") : "Resolved"}
+        {left ? counted(left, "conflict") : "Resolved"}
       </button>
     </Tooltip>
   );
@@ -56,15 +55,15 @@ function WouldBe({ merge }: { merge: Merge }) {
   const { base } = merge;
   const conflicts = merge.conflicts ?? [];
   const breaks = merge.breaks?.symbols ?? [];
-  const mayBreak = breaks.length ? `${plural(breaks.length, "name")} may break` : "";
-  const would = conflicts.length ? `${plural(conflicts.length, "file")} would conflict` : "";
+  const mayBreak = breaks.length ? `${counted(breaks.length, "name")} may break` : "";
+  const would = conflicts.length ? `${counted(conflicts.length, "file")} would conflict` : "";
   const label = `Merging ${base}: ${[would, mayBreak].filter(Boolean).join(", ")}`;
   return (
     <Menu.Root>
       <Tooltip side="top" label={label}>
         <Menu.Trigger aria-label={label} className={statusItem(conflicts.length ? "text-red-ink" : "text-orange-ink")}>
           <GitMerge width={14} height={14} />
-          {conflicts.length ? plural(conflicts.length, "conflict") : mayBreak}
+          {conflicts.length ? counted(conflicts.length, "conflict") : mayBreak}
         </Menu.Trigger>
       </Tooltip>
       <Menu.Portal>
@@ -99,23 +98,23 @@ function Conflicts({ merge }: { merge: Merge }) {
       await queryClient.query(conflictsQuery).catch(noop);
       openConflicts();
     } catch (error) {
-      notifications.error(message(error, "Couldn't start the merge."));
+      notifications.error("Couldn't start the merge", { why: reasonOf(error) });
     }
   };
+  const [isMerging, click] = usePending(start);
   // A file the review doesn't list opens on its own.
-  const open = (path: string) => {
-    const index = getState().files.findIndex((f) => f.name === path);
-    if (index === -1) navigation.openLocation({ path, line: 1 });
-    else void navigation.goToFile(index);
-  };
+  const open = (path: string) => navigation.openPath(path);
   return (
     <>
-      <Menu.Item className={`${ROW} text-ink`} onClick={() => void start()}>
-        <GitMerge width={14} height={14} />
-        <span className="min-w-0 flex-1 truncate">Merge {merge.base} and resolve here</span>
+      {/* The menu stays while git merges, which can take seconds; it goes with what it said once the merge stops. */}
+      <Menu.Item className={`${ROW} text-ink`} closeOnClick={false} aria-busy={isMerging || undefined} onClick={click}>
+        {isMerging ? <Spinner /> : <GitMerge width={14} height={14} />}
+        <span className="min-w-0 flex-1 truncate">
+          {isMerging ? `Merging ${merge.base}…` : `Merge ${merge.base} and resolve here`}
+        </span>
       </Menu.Item>
       <div className={HEADING}>
-        Would conflict with {merge.base} ({plural(merge.behind, "new commit")})
+        Would conflict with {merge.base} ({counted(merge.behind, "new commit")})
       </div>
       {merge.conflicts?.map((c) => (
         <Menu.Item key={c.path} className={ROW} onClick={() => open(c.path)}>

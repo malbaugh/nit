@@ -13,14 +13,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { $ } from "bun";
 import pkg from "../package.json" with { type: "json" };
-import { buildTarget, buildUi, clean, out, pack, stopAll, TARGETS, type Target } from "./compile";
+import {
+  assetName,
+  buildTarget,
+  buildUi,
+  clean,
+  host,
+  type LicenceVar,
+  out,
+  pack,
+  REPO as PUBLIC,
+  stopAll,
+  TARGETS,
+  TRIPLES,
+  type Target,
+} from "./compile";
 import { notices } from "./notices";
 
 const root = join(import.meta.dir, "..");
-const PUBLIC = "sidwebworks/nit";
 const TAP = "sidwebworks/homebrew-tap";
 const SEAL_ITEM = "nit-license-seal";
-const RUST_TARGETS = ["x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
+/** What rustup must add to cross-compile: every target's triple but this machine's own. */
+const RUST_TARGETS = TARGETS.filter((t) => t !== host).map((t) => TRIPLES[t]);
 
 const args = new Set(process.argv.slice(2));
 const tty = Boolean(process.stdout.isTTY);
@@ -119,7 +133,8 @@ async function checks() {
   }
   // The tag is a release's source, so it has to go where the release is.
   const origin = (await quiet($`git remote get-url --push origin`.cwd(root))).out;
-  if (!/[/:]sidwebworks\/nit(\.git)?$/.test(origin)) {
+  const bare = origin.replace(/\.git$/, "");
+  if (!bare.endsWith(`/${PUBLIC}`) && !bare.endsWith(`:${PUBLIC}`)) {
     unready.push(`origin is ${origin || "not set"}, not ${PUBLIC}: release from a clone of ${PUBLIC}`);
   }
   if (!section()) unready.push(`CHANGES.md has no notes for ${version}: add its section, ## ${version}`);
@@ -154,7 +169,7 @@ function section() {
 const INSTALL = [
   "Install",
   "",
-  "    curl -fsSL https://raw.githubusercontent.com/sidwebworks/nit/main/install.sh | sh",
+  `    curl -fsSL https://raw.githubusercontent.com/${PUBLIC}/main/install.sh | sh`,
   "    brew install sidwebworks/tap/nit",
   "",
   "Already on nit? Run nit update.",
@@ -173,7 +188,8 @@ async function settings() {
   if (!seal) {
     throw new Error(`the licence seal isn't in your Keychain. Add it once (it asks for the value):\n  security add-generic-password -a "$USER" -s ${SEAL_ITEM} -w`);
   }
-  const env: Record<string, string | undefined> = {
+  // Typed by compile.ts's list, so a setting the builds pass on can't be left out here.
+  const env: Record<LicenceVar, string | undefined> = {
     NIT_DODO_MODE: "live",
     NIT_DODO_PRODUCT_YEAR: vars.NIT_DODO_PRODUCT_YEAR,
     NIT_DODO_PRODUCT_LIFETIME: vars.NIT_DODO_PRODUCT_LIFETIME,
@@ -183,10 +199,12 @@ async function settings() {
     // When this version was released, the same on every platform: the tag's commit time.
     NIT_RELEASED_AT: (await quiet($`git log -1 --format=%ct`.cwd(root))).out,
   };
-  const absent = ["NIT_DODO_PRODUCT_YEAR", "NIT_BUY_URL"].filter((k) => !env[k]);
+  const absent = (["NIT_DODO_PRODUCT_YEAR", "NIT_BUY_URL"] as const).filter((k) => !env[k]);
   if (absent.length) throw new Error(`the repository's variables lack ${absent.join(", ")}`);
   for (const [k, v] of Object.entries(env)) if (v) process.env[k] = v;
-  const products = ["YEAR", "LIFETIME", "SHARED"].filter((p) => env[`NIT_DODO_PRODUCT_${p}`]).map((p) => p.toLowerCase());
+  const products = (["YEAR", "LIFETIME", "SHARED"] as const)
+    .filter((p) => env[`NIT_DODO_PRODUCT_${p}`])
+    .map((p) => p.toLowerCase());
   return `live, ${products.join(" + ")}, seal from ${fromEnv ? "NIT_LICENSE_SEAL" : "Keychain"}`;
 }
 
@@ -204,7 +222,7 @@ async function buildOne(board: Board, i: number, target: Target) {
   };
   const bin = await buildTarget(target, onLine, join(root, "crates/target/release-local", target));
   await pack(target, bin, `pkg-${target}`);
-  const size = (Bun.file(join(out, `nit-${target}.tar.gz`)).size / 1048576).toFixed(1);
+  const size = (Bun.file(join(out, assetName(target))).size / 1048576).toFixed(1);
   return `${crates ? `${crates} ${crates === 1 ? "crate" : "crates"} rebuilt, ` : ""}${size} MB`;
 }
 
@@ -215,13 +233,13 @@ async function tryBuilds() {
   for (const target of TARGETS) {
     const dir = mkdtempSync(join(tmpdir(), `nit-${target}-`));
     try {
-      await $`tar -xzf ${join(out, `nit-${target}.tar.gz`)} -C ${dir}`.quiet();
+      await $`tar -xzf ${join(out, assetName(target))} -C ${dir}`.quiet();
       const bin = join(dir, "nit");
       const format = (await quiet($`file -b ${bin}`)).out;
       const want = target.endsWith("x64") ? /x86[-_]64/ : /arm64|aarch64/;
       if (!want.test(format)) throw new Error(`${target} isn't the right kind of binary: ${format}`);
       let ran: string | undefined;
-      if (target === `${process.platform}-${process.arch}`) ran = (await quiet($`${bin} --version`)).out;
+      if (target === host) ran = (await quiet($`${bin} --version`)).out;
       else if (target === "linux-arm64" && docker) {
         ran = (await quiet($`docker run --rm -v ${bin}:/nit:ro alpine:3 /nit --version`)).out;
       }
@@ -247,7 +265,7 @@ async function publish() {
   writeFileSync(file, `${notes()}\n`);
   // CHANGES.md goes up beside the downloads: an older nit reads what this one brings from it.
   const assets = [
-    ...TARGETS.flatMap((t) => [join(out, `nit-${t}.tar.gz`), join(out, `nit-${t}.tar.gz.sha256`)]),
+    ...TARGETS.flatMap((t) => [join(out, assetName(t)), join(out, `${assetName(t)}.sha256`)]),
     join(root, "CHANGES.md"),
   ];
   // Without --verify-tag, GitHub would make a missing tag itself, on main's latest commit.

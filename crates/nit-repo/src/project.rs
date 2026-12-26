@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use nit_app::conf::Files;
+use nit_app::conf::settings::Files;
 
 /// The file, from the repository's root.
 pub const FILE: &str = ".nit/config.toml";

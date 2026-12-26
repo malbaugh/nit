@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::patch::{FileDiff, Part};
+use crate::patch::FileDiff;
 
 /// A call the change replaced with another, and in how many blocks of changed lines.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,24 +52,13 @@ fn calls(line: &str) -> BTreeSet<String> {
 pub(super) fn replacements(files: &[FileDiff]) -> Vec<Replacement> {
     let mut counted: BTreeMap<(String, String), usize> = BTreeMap::new();
     for file in files {
-        for hunk in &file.hunks {
-            for part in &hunk.parts {
-                let Part::Change(c) = *part else { continue };
-                let side = |lines: &crate::patch::Lines, at: usize, n: u32| -> BTreeSet<String> {
-                    lines
-                        .iter()
-                        .skip(at)
-                        .take(n as usize)
-                        .flat_map(calls)
-                        .collect()
-                };
-                let was = side(&file.deletion_lines, c.deletion_index, c.deletions);
-                let is = side(&file.addition_lines, c.addition_index, c.additions);
-                let gone: Vec<&String> = was.difference(&is).collect();
-                let came: Vec<&String> = is.difference(&was).collect();
-                if let ([old], [new]) = (gone.as_slice(), came.as_slice()) {
-                    *counted.entry(((*old).clone(), (*new).clone())).or_default() += 1;
-                }
+        for c in file.changes() {
+            let was: BTreeSet<String> = file.removed(&c).flat_map(calls).collect();
+            let is: BTreeSet<String> = file.added(&c).flat_map(calls).collect();
+            let gone: Vec<&String> = was.difference(&is).collect();
+            let came: Vec<&String> = is.difference(&was).collect();
+            if let ([old], [new]) = (gone.as_slice(), came.as_slice()) {
+                *counted.entry(((*old).clone(), (*new).clone())).or_default() += 1;
             }
         }
     }

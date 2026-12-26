@@ -1,5 +1,6 @@
-import type { CodeChange, Draft } from "~/shared/server/types";
-import type { State } from "~/shared/state/state";
+import type { Stale } from "~/shared/server/types";
+import type { Draft } from "~/shared/server/wire";
+import { type State, threadOf } from "~/shared/state/state";
 
 /** One answer of your coding agent's: the comment it is under, and its place among the replies. */
 export type AnswerAt = { id: string; at: number };
@@ -31,8 +32,22 @@ export const isWriting = (s: Pick<State, "editing" | "answering" | "suggesting" 
 export const answersOf = (s: Pick<State, "agentNews" | "drafts">) =>
   s.agentNews?.answers.filter((a) => s.drafts.some((d) => d.id === a.id)) ?? [];
 
+const newsFor = new WeakMap<AgentNews, { drafts: Draft[]; paths: ReadonlySet<string> }>();
+/** The files your agent changed that you haven't looked at: worked out once per news and drafts, as each file row asks. */
+function newsPathSet(s: Pick<State, "agentNews" | "drafts">): ReadonlySet<string> {
+  if (!s.agentNews) return new Set();
+  const known = newsFor.get(s.agentNews);
+  if (known?.drafts === s.drafts) return known.paths;
+  const paths = new Set(answersOf(s).flatMap((a) => a.paths));
+  newsFor.set(s.agentNews, { drafts: s.drafts, paths });
+  return paths;
+}
+
 /** The files your agent changed that you haven't looked at, each once. */
-export const newsPaths = (s: Pick<State, "agentNews" | "drafts">) => [...new Set(answersOf(s).flatMap((a) => a.paths))];
+export const newsPaths = (s: Pick<State, "agentNews" | "drafts">) => [...newsPathSet(s)];
+
+/** Your agent changed the file at `path`, and you haven't looked at that yet. */
+export const hasNewsAt = (s: Pick<State, "agentNews" | "drafts">, path: string) => newsPathSet(s).has(path);
 
 /** What is left of the news once you looked at these answers. */
 export function afterLooking(news: AgentNews | null, looked: AnswerAt[]): AgentNews | null {
@@ -40,7 +55,7 @@ export function afterLooking(news: AgentNews | null, looked: AnswerAt[]): AgentN
   return news && answers.length ? { ...news, answers } : null;
 }
 
-const byAgent = (stale: CodeChange) => !!stale.agent?.length;
+const byAgent = (stale: Stale) => stale.agent.length > 0;
 
 /**
  * What the bar over the code says, one thing at a time:
@@ -67,5 +82,4 @@ export const isReplyKey = (s: Pick<State, "focused" | "drafts" | "github" | "vie
   s.focused !== null &&
   s.view === "review" &&
   !s.browse &&
-  (s.drafts.some((d) => d.id === s.focused && d.replies?.at(-1)?.from === "agent") ||
-    (s.github?.status === "ready" && s.github.threads.some((t) => t.id === s.focused)));
+  (s.drafts.some((d) => d.id === s.focused && d.replies?.at(-1)?.from === "agent") || !!threadOf(s, s.focused));

@@ -18,16 +18,82 @@ enum Format {
     Go,
 }
 
+/// A lockfile, by its file name: tools write it, so a change to it is set aside as generated.
+pub(crate) struct Lockfile {
+    pub name: &'static str,
+    /// How nit reads its packages, when it does.
+    format: Option<Format>,
+    /// The install from it that leaves it as it is (the checkout is the branch's) and runs no
+    /// install scripts (types need none, and they are the branch's to run), for the packages a
+    /// review's types are read with.
+    pub install: Option<&'static str>,
+}
+
+const fn lockfile(
+    name: &'static str,
+    format: Option<Format>,
+    install: Option<&'static str>,
+) -> Lockfile {
+    Lockfile {
+        name,
+        format,
+        install,
+    }
+}
+
+/// Every lockfile nit knows. Those with an install are tried in this order.
+pub(crate) const LOCKFILES: [Lockfile; 12] = [
+    lockfile(
+        "pnpm-lock.yaml",
+        Some(Format::Pnpm),
+        Some("pnpm install --frozen-lockfile --ignore-scripts"),
+    ),
+    lockfile(
+        "yarn.lock",
+        Some(Format::Yarn),
+        Some("yarn install --frozen-lockfile --ignore-scripts"),
+    ),
+    lockfile(
+        "bun.lock",
+        Some(Format::Bun),
+        Some("bun install --frozen-lockfile --ignore-scripts"),
+    ),
+    lockfile(
+        "bun.lockb",
+        None,
+        Some("bun install --frozen-lockfile --ignore-scripts"),
+    ),
+    lockfile(
+        "package-lock.json",
+        Some(Format::Npm),
+        Some("npm ci --ignore-scripts"),
+    ),
+    lockfile("npm-shrinkwrap.json", Some(Format::Npm), None),
+    lockfile("Cargo.lock", Some(Format::Cargo), None),
+    lockfile("go.sum", Some(Format::Go), None),
+    lockfile("Gemfile.lock", None, None),
+    lockfile("poetry.lock", None, None),
+    lockfile("composer.lock", None, None),
+    lockfile("uv.lock", None, None),
+];
+
+/// The lockfile `path` is, by its file name.
+pub(crate) fn known(path: &str) -> Option<&'static Lockfile> {
+    let name = path.rsplit('/').next()?;
+    LOCKFILES.iter().find(|l| l.name == name)
+}
+
 fn format_of(path: &str) -> Option<Format> {
-    Some(match path.rsplit('/').next()? {
-        "package-lock.json" | "npm-shrinkwrap.json" => Format::Npm,
-        "pnpm-lock.yaml" => Format::Pnpm,
-        "yarn.lock" => Format::Yarn,
-        "bun.lock" => Format::Bun,
-        "Cargo.lock" => Format::Cargo,
-        "go.sum" => Format::Go,
-        _ => return None,
-    })
+    known(path)?.format
+}
+
+/// The names of the lockfiles nit reads the packages of. The page's `LOCKFILES` is written from
+/// these (`web/shared/server/lockfiles.ts`, by this file's tests).
+pub fn read_names() -> impl Iterator<Item = &'static str> {
+    LOCKFILES
+        .iter()
+        .filter(|l| l.format.is_some())
+        .map(|l| l.name)
 }
 
 /// Whether nit reads the packages of the file at `path`.
@@ -38,6 +104,11 @@ pub fn is_lockfile(path: &str) -> bool {
 
 /// A package on one side only, at the versions it is pinned to.
 #[derive(Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "LockedPackage")
+)]
 pub struct Package {
     pub name: String,
     pub versions: Vec<String>,
@@ -45,6 +116,11 @@ pub struct Package {
 
 /// A package on both sides at other versions: the ones it no longer has, and the ones it now has.
 #[derive(Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "LockedUpdate")
+)]
 pub struct Update {
     pub name: String,
     pub from: Vec<String>,
@@ -53,6 +129,11 @@ pub struct Update {
 
 /// What a lockfile's change does to its packages.
 #[derive(Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "LockfileChanges")
+)]
 pub struct Changes {
     pub added: Vec<Package>,
     pub removed: Vec<Package>,
@@ -88,7 +169,7 @@ fn compare(old: Pins, mut new: Pins) -> Changes {
         let Some(now) = new.remove(&name) else {
             changes.removed.push(Package {
                 name,
-                versions: sorted(was),
+                versions: sorted(&was),
             });
             continue;
         };
@@ -98,50 +179,81 @@ fn compare(old: Pins, mut new: Pins) -> Changes {
         }
         changes.updated.push(Update {
             name,
-            from: sorted(was.difference(&now).cloned().collect()),
-            to: sorted(now.difference(&was).cloned().collect()),
+            from: sorted(was.difference(&now)),
+            to: sorted(now.difference(&was)),
         });
     }
     changes.added = new
         .into_iter()
         .map(|(name, versions)| Package {
             name,
-            versions: sorted(versions),
+            versions: sorted(&versions),
         })
         .collect();
     changes
 }
 
 /// Versions oldest first: numbers compared as numbers, so 4.17.9 comes before 4.17.10.
-fn sorted(versions: BTreeSet<String>) -> Vec<String> {
-    let mut versions: Vec<String> = versions.into_iter().collect();
-    versions.sort_by(|a, b| by_number(a, b));
-    versions
+fn sorted<'a>(versions: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let mut keyed: Vec<(NumberKey<'_>, &String)> = versions
+        .into_iter()
+        .map(|v| (NumberKey::of(v), v))
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    keyed.into_iter().map(|(_, v)| v.clone()).collect()
 }
 
-fn by_number(a: &str, b: &str) -> Ordering {
-    let runs = |s: &str| -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for c in s.chars() {
-            match out.last_mut() {
-                Some(run) if run.chars().all(|r| r.is_ascii_digit()) == c.is_ascii_digit() => {
-                    run.push(c);
-                }
-                _ => out.push(c.to_string()),
+/// A version cut into its runs of digits and of other characters, each run of digits with its
+/// number: compared run by run, as numbers where both are, then shorter first, then as text.
+#[derive(PartialEq, Eq)]
+struct NumberKey<'a> {
+    runs: Vec<(&'a str, Option<u64>)>,
+    text: &'a str,
+}
+
+impl<'a> NumberKey<'a> {
+    fn of(text: &'a str) -> Self {
+        let mut runs = Vec::new();
+        let mut start = 0;
+        let mut digits = None;
+        for (i, c) in text.char_indices() {
+            let digit = c.is_ascii_digit();
+            if digits.is_some_and(|d| d != digit) {
+                runs.push(&text[start..i]);
+                start = i;
+            }
+            digits = Some(digit);
+        }
+        if start < text.len() {
+            runs.push(&text[start..]);
+        }
+        let runs = runs.into_iter().map(|r| (r, r.parse().ok())).collect();
+        Self { runs, text }
+    }
+}
+
+impl Ord for NumberKey<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        for ((x, xn), (y, yn)) in self.runs.iter().zip(&other.runs) {
+            let order = match (xn, yn) {
+                (Some(x), Some(y)) => x.cmp(y),
+                _ => x.cmp(y),
+            };
+            if order != Ordering::Equal {
+                return order;
             }
         }
-        out
-    };
-    for (x, y) in runs(a).iter().zip(runs(b).iter()) {
-        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
-            (Ok(x), Ok(y)) => x.cmp(&y),
-            _ => x.cmp(y),
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
+        self.text
+            .len()
+            .cmp(&other.text.len())
+            .then_with(|| self.text.cmp(other.text))
     }
-    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+impl PartialOrd for NumberKey<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 fn pins_of(format: Format, text: &str) -> Option<Pins> {
@@ -303,27 +415,30 @@ fn bun(text: &str) -> Option<Pins> {
 
 /// The text with each comma that closes nothing (`[1, 2,]`) taken out, outside strings.
 fn without_trailing_commas(text: &str) -> String {
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let (mut in_string, mut escaped) = (false, false);
-    let chars: Vec<char> = text.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
+    // What is copied next starts here: everything but the commas left out.
+    let mut from = 0;
+    for (i, &b) in bytes.iter().enumerate() {
         if in_string {
-            match c {
+            match b {
                 _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => in_string = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
                 _ => {}
             }
-        } else if c == '"' {
+        } else if b == b'"' {
             in_string = true;
-        } else if c == ',' {
-            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
-            if matches!(next, Some(']' | '}')) {
-                continue;
+        } else if b == b',' {
+            let next = bytes[i + 1..].iter().find(|b| !b.is_ascii_whitespace());
+            if matches!(next, Some(b']' | b'}')) {
+                out.push_str(&text[from..i]);
+                from = i + 1;
             }
         }
-        out.push(c);
     }
+    out.push_str(&text[from..]);
     out
 }
 
@@ -364,7 +479,23 @@ fn go(text: &str) -> Pins {
 
 #[cfg(test)]
 mod tests {
+
+    /// The page knows which lockfiles nit reads only from this table.
+    #[test]
+    fn lockfiles_ts_is_written_from_the_table() {
+        let names = read_names().fold(String::new(), |mut names, name| {
+            let _ = writeln!(names, "  \"{name}\",");
+            names
+        });
+        let now = format!(
+            "// Written by `cargo test -p nit-repo lockfiles_ts` from crates/nit-repo/src/lockfile.rs: change the Rust, never this file.\n\n\
+             /** The lockfiles nit reads the packages of, by file name. */\n\
+             export const LOCKFILES: readonly string[] = [\n{names}];\n"
+        );
+        nit_app::typescript::write_or_fail("web/shared/server/lockfiles.ts", &now);
+    }
     use super::*;
+    use std::fmt::Write as _;
 
     fn summary(path: &str, old: &str, new: &str) -> Changes {
         changes(path, Some(old.as_bytes()), Some(new.as_bytes())).unwrap()
@@ -472,5 +603,44 @@ mod tests {
     fn a_side_that_does_not_read_shows_the_lines_instead() {
         assert_eq!(changes("package-lock.json", Some(b"{"), Some(b"{}")), None);
         assert_eq!(changes("src/main.rs", None, Some(b"fn main() {}")), None);
+    }
+
+    #[test]
+    fn many_versions_sort_by_their_numbers() {
+        let versions: BTreeSet<String> = (0..20_000)
+            .map(|i| format!("{}.{}.{}-rc{}", i % 7, i % 113, i, i % 3))
+            .chain([
+                "1.0.0".to_owned(),
+                "1.0.0-beta".to_owned(),
+                "01.0.0".to_owned(),
+            ])
+            .collect();
+        let sorted = sorted(&versions);
+        assert_eq!(sorted.len(), versions.len());
+        let number = |v: &str| -> Vec<u64> {
+            v.split(|c: char| !c.is_ascii_digit())
+                .filter_map(|n| n.parse().ok())
+                .collect()
+        };
+        assert!(sorted.windows(2).all(|w| number(&w[0]) <= number(&w[1])));
+        let at = |v: &str| sorted.iter().position(|s| s == v).unwrap();
+        assert!(
+            at("1.0.0") < at("01.0.0"),
+            "shorter first when the numbers agree"
+        );
+        assert!(at("1.0.0") < at("1.0.0-beta"));
+    }
+
+    #[test]
+    fn a_big_bun_lock_loses_only_its_trailing_commas() {
+        let entries = (0..50_000).fold(String::new(), |mut entries, i| {
+            let _ = writeln!(entries, "\"p{i}\": [\"p{i}@1.{i}.0\", \"a, ]\", {{}},],");
+            entries
+        });
+        let text = format!("{{\"packages\": {{\n{entries}}},\n}}");
+        let clean = without_trailing_commas(&text);
+        assert!(serde_json::from_str::<serde_json::Value>(&clean).is_ok());
+        assert_eq!(clean.len(), text.len() - 50_000 - 2);
+        assert_eq!(without_trailing_commas("[\"é,\" , ]"), "[\"é,\"  ]");
     }
 }

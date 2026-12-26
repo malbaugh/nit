@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { noop } from "~/shared/lib/lifecycle";
+import { onTestClock, wait } from "~/shared/lib/test-clock";
 import type { At } from "~/shared/server/api";
 import { HoverService } from "./hover-service";
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+onTestClock();
 
 /** A word on the page: enough of an element for the service to mark it and place the card. */
 function fakeWord(name: string) {

@@ -1,15 +1,17 @@
 import { type ReactNode, useState } from "react";
-import { IDraftsService, isWaiting } from "~/modules/comments/drafts-service";
-import { ago, titleOf } from "~/modules/comments/review";
+import { isWaiting } from "~/modules/comments/drafts";
+import { IDraftsService } from "~/modules/comments/drafts-service";
+import { titleOf } from "~/modules/comments/review";
 import { type ChangedFile, changedFiles } from "~/modules/files/change-parts";
 import { Breakdown } from "~/modules/files/ui/Breakdown";
 import { INavigationService } from "~/modules/review/navigation-service";
-import type { AgentOutcome, AgentRun, CoReview, Job } from "~/shared/server/types";
+import { ago } from "~/shared/lib/date";
+import { basename, counted } from "~/shared/lib/words";
+import type { AgentOutcome, AgentRun, CoReview, Job } from "~/shared/server/wire";
 import { IClipboardService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
-import { type AgentActivity, getState, setState, useStore } from "~/shared/state/state";
+import { type AgentActivity, getState, isAiBusy, setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
-import { basename } from "~/ui/files";
 import {
   ChatBubble,
   CheckCircle,
@@ -31,7 +33,7 @@ import { Kbd, Tooltip } from "~/ui/Tooltip";
 import { IAgentService } from "../agent-service";
 import { coReviewMarkdown } from "../co-review";
 import { IJobService } from "../job-service";
-import { StopButton } from "./Ask";
+import { Note, OUTCOME, StopButton } from "./agent-parts";
 import { CoReviewButton } from "./CoReviewButton";
 import { CoReviewCard, headline, LensChip, readLine } from "./CoReviewCard";
 
@@ -41,39 +43,6 @@ const OUTCOME_ICON: Record<AgentOutcome["status"], ReactNode> = {
   skipped: <MinusCircle width={14} height={14} className="text-ink-3" />,
   question: <ChatBubble width={14} height={14} className="text-accent-ink" />,
 };
-
-const OUTCOME: Record<AgentOutcome["status"], { label: string; tone: string }> = {
-  done: { label: "Applied", tone: "text-green-ink inset-ring inset-ring-green/45" },
-  skipped: { label: "Skipped", tone: "bg-selected text-ink-2" },
-  question: { label: "Answered", tone: "text-accent-ink inset-ring inset-ring-accent/45" },
-};
-
-/** Claude's note, with its `code` spans shown as code. */
-export function Note({ text }: { text: string }) {
-  return (
-    <>
-      {text.split(/(`[^`]+`)/).map((part, i) =>
-        part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: pieces of one fixed string
-          <code key={i} className="rounded-chip bg-selected px-1 font-mono text-caption text-ink">
-            {part.slice(1, -1)}
-          </code>
-        ) : (
-          part
-        ),
-      )}
-    </>
-  );
-}
-
-export function OutcomeChip({ status }: { status: AgentOutcome["status"] }) {
-  const o = OUTCOME[status];
-  return (
-    <span className={`flex h-5 shrink-0 items-center rounded-chip px-1.5 text-micro font-medium ${o.tone}`}>
-      {o.label}
-    </span>
-  );
-}
 
 /** A step's verb and icon, whichever agent took it: Claude Code says `Read`, nit's own agent `read`. */
 function toolOf(tool: string): { verb: string; icon: ReactNode } {
@@ -105,16 +74,16 @@ function chipOf(verb: string, target: string) {
 /** The steps shown before "N earlier": enough to follow along, not a log to scroll. */
 const RECENT_STEPS = 8;
 
-/**
- * What the agent did: a step a row, its verb and what it took it
- * on, and what it said between them. The step under way shimmers. Folds to its count.
- */
 /** "9s", "1m 14s": how long a run took. */
 const took = (ms: number) => {
   const s = Math.max(1, Math.round(ms / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 };
 
+/**
+ * What the agent did: a step a row, its verb and what it took it on, and what it said between
+ * them. The step under way shimmers. Folds to its count.
+ */
 function Steps({
   activity,
   running,
@@ -137,10 +106,7 @@ function Steps({
   const earlier = all ? 0 : Math.max(0, activity.length - RECENT_STEPS);
   const tools = activity.filter((a) => a.kind === "tool").length;
   const notes = activity.length - tools;
-  const label = [
-    tools ? `${tools} ${tools === 1 ? "step" : "steps"}` : "",
-    notes ? `${notes} ${notes === 1 ? "note" : "notes"}` : "",
-  ]
+  const label = [tools ? `${counted(tools, "step")}` : "", notes ? `${counted(notes, "note")}` : ""]
     .filter(Boolean)
     .join(", ");
   return (
@@ -220,13 +186,13 @@ const seconds = (run: AgentRun) => Math.max(1, Math.round(((run.endedAt ?? Date.
 /** One line under the title: what's happening, or what happened. */
 function summary(run: AgentRun) {
   const n = run.drafts.length;
-  if (run.state === "running") return `Applying ${n} ${n === 1 ? "comment" : "comments"}…`;
+  if (run.state === "running") return `Applying ${counted(n, "comment")}…`;
   if (run.state === "failed") return run.error ? `Couldn't finish: ${run.error}` : "Couldn't finish.";
   if (run.state === "undone") return "Undone";
   const done = run.outcomes.filter((o) => o.status === "done").length;
   const parts = [
     run.state === "stopped" ? "Stopped" : `Applied ${done} of ${n}`,
-    `${run.files.length} ${run.files.length === 1 ? "file" : "files"}`,
+    `${counted(run.files.length, "file")}`,
     `${seconds(run)}s`,
     run.costUsd ? `$${run.costUsd.toFixed(2)}` : null,
   ];
@@ -246,7 +212,7 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
 }
 
 /** A running co-review in a line: its reviewers (each part of a large change, from each angle), and the files read so far. */
-export function reviewProgress(job: Job): string {
+function reviewProgress(job: Job): string {
   const p = job.progress;
   if (!p) return "Reading the diff…";
   const read = `${p.read} of ${p.files} files read`;
@@ -400,7 +366,7 @@ const ABILITIES = [
     name: "Co-review",
     what: "Reads the whole change and proposes comments. You choose which to keep.",
   },
-  { icon: <ChatBubble />, name: "Ask", keys: "Mod+i", what: "Answers questions about the lines you're on." },
+  { icon: <ChatBubble />, name: "Ask", action: "ask", what: "Answers questions about the lines you're on." },
   { icon: <EditPencil />, name: "Apply", what: "Makes the changes your comments ask for. Start it from Comments." },
 ];
 
@@ -413,7 +379,7 @@ function CanDo() {
           <span className="flex h-5 items-center text-ink-3 [&_svg]:size-4">{a.icon}</span>
           <span className="flex h-5 items-center gap-2 text-body font-medium text-ink">
             {a.name}
-            {a.keys ? <Kbd k={a.keys} quiet bound /> : null}
+            {a.action ? <Kbd action={a.action} quiet /> : null}
           </span>
           <span className="col-start-2 mt-0.5 text-caption text-pretty text-ink-2">{a.what}</span>
         </li>
@@ -559,7 +525,7 @@ function OutcomeRow({ outcome: o }: { outcome: AgentOutcome }) {
 function AgentFoot({ run, job }: { run: AgentRun | null; job: Job | null }) {
   const agentService = useService(IAgentService);
   const isReviewing = job?.kind === "review" && job.state === "running";
-  const isRunning = run?.state === "running" || job?.state === "running";
+  const isRunning = isAiBusy({ agent: run, job });
   return (
     <footer className="flex h-9 shrink-0 items-center gap-2 pr-2 pl-3 shadow-hairline-t">
       <span className="min-w-0 flex-1 truncate text-caption text-ink-3">
@@ -587,7 +553,7 @@ function AgentFoot({ run, job }: { run: AgentRun | null; job: Job | null }) {
  * What AI read of the change, part by part: each bar fills as its files are read, so what it
  * never looked at stays dark. `now` is the file it is on. A click opens the file.
  */
-export function ReadMap({
+function ReadMap({
   seen,
   now,
   notes,
@@ -619,7 +585,7 @@ export function ReadMap({
           words: (f) => [read.has(f.path) ? "read by AI" : "not read by AI"],
         }}
         onPoint={setAt}
-        onOpen={(f) => void navigation.goToFile(files.findIndex((x) => x.name === f.path))}
+        onOpen={(f) => navigation.openPath(f.path)}
       />
       <p className="mt-1 flex h-5 items-center gap-2 text-caption text-ink-3 tabular-nums">
         {at ? (

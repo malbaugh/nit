@@ -104,7 +104,12 @@ fn definitions_are_found_across_the_repo() {
 fn structural_search_matches_code_shape() {
     let (_dir, finder) = repo();
     let found = finder
-        .structural("console.log($$$ARGS)", DiffLang::TypeScript, 10)
+        .shaped(
+            "console.log($$$ARGS)",
+            Some(DiffLang::TypeScript),
+            &|_| true,
+            10,
+        )
         .unwrap();
     let got: Vec<_> = found
         .matches
@@ -113,7 +118,7 @@ fn structural_search_matches_code_shape() {
         .collect();
     assert_eq!(got, [("src/use.ts", 5, 0, 20)]);
     let python = finder
-        .structural("print($A)", DiffLang::Python, 10)
+        .shaped("print($A)", Some(DiffLang::Python), &|_| true, 10)
         .unwrap();
     assert_eq!(python.matches.len(), 1);
 }
@@ -137,9 +142,13 @@ fn structural_search_reaches_languages_without_an_outline() {
     drop(finder);
     let finder = Finder::open(dir.path().to_str().unwrap()).unwrap();
     assert!(finder.wait_until_ready(std::time::Duration::from_secs(10)));
-    let json = finder.structural("\"port\"", DiffLang::Json, 10).unwrap();
+    let json = finder
+        .shaped("\"port\"", Some(DiffLang::Json), &|_| true, 10)
+        .unwrap();
     assert_eq!(json.matches.len(), 1);
-    let bash = finder.structural("echo $A", DiffLang::Bash, 10).unwrap();
+    let bash = finder
+        .shaped("echo $A", Some(DiffLang::Bash), &|_| true, 10)
+        .unwrap();
     assert_eq!(bash.matches.len(), 1);
 }
 

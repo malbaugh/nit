@@ -8,16 +8,20 @@ use std::time::{Duration, Instant};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::spec::{resolve, specs, Spec};
-use super::{folder, Daemon, Open};
-use crate::app::VERSION;
-use crate::server::{self, fail};
+use super::{folder, spec_or_404, Daemon, Open};
+use crate::server::{self, fail, ok, ApiResult};
+use crate::this_nit::VERSION;
+use nit_app::error::NitError;
 use nit_app::progress::{unsaid, Say};
 use nit_app::sync::lock;
 use nit_app::term;
+use nit_app::types::{JobKind, RunState};
+use nit_code::rating::Rating;
+use nit_repo::github::read::WaitingPullRequest;
 use nit_repo::{checkout, git, github};
 
 pub(super) async fn launchpad_page(State(d): State<Arc<Daemon>>) -> Response {
@@ -30,46 +34,111 @@ pub(super) async fn panel_page(State(d): State<Arc<Daemon>>) -> Response {
 
 /// The reviews nit remembers, newest first: where each is, how many comments wait to be posted,
 /// and the AI work running in it now.
-pub(super) async fn launchpad(State(d): State<Arc<Daemon>>) -> Json<Value> {
+pub(super) async fn launchpad(State(d): State<Arc<Daemon>>) -> Json<Launchpad> {
     let unposted = d.settings.unposted().unwrap_or_default();
     let viewed = d.settings.viewed_by_review().unwrap_or_default();
     let open: HashMap<String, Open> = lock(&d.reviews).clone();
-    let reviews: Vec<Value> = specs()
+    let reviews = specs()
         .into_iter()
         .map(|spec| {
             let running = open.get(&spec.id).and_then(|o| {
-                let job = o.state.agent.job().filter(|j| j.state == "running");
-                let run = o.state.agent.state().filter(|r| r.state == "running");
+                let job = o.state.agent.job().filter(|j| j.state == RunState::Running);
+                let run = o
+                    .state
+                    .agent
+                    .state()
+                    .filter(|r| r.state == RunState::Running);
                 match (job, run) {
-                    (Some(job), _) => Some(json!(job.kind)),
-                    (None, Some(_)) => Some(json!("apply")),
+                    (Some(job), _) => Some(Running::from(job.kind)),
+                    (None, Some(_)) => Some(Running::Apply),
                     _ => None,
                 }
             });
             let (branch, base) = spec.shown();
             let marks = viewed.get(&spec.key).map_or(&[][..], Vec::as_slice);
-            let progress = server::kept_shape(&d.settings, &spec.key).map(|s| s.progress(marks));
-            json!({
-                "id": spec.id,
-                "repo": spec.repo,
-                "folder": folder(&spec.clone),
-                "root": term::tilde(&spec.root),
-                "branch": branch,
-                "base": base,
-                "title": spec.title,
-                "pr": spec.pr,
-                "reopen": spec.reopens_in(),
-                "drafts": unposted.get(&spec.key).copied().unwrap_or(0),
-                "open": open.contains_key(&spec.id),
-                "running": running,
-                "openedAt": spec.opened_at,
-                "archived": spec.archived_at.is_some(),
-                "rating": server::kept_rating(&d.settings, &spec.key),
-                "progress": progress,
-            })
+            RecentReview {
+                folder: folder(&spec.clone),
+                root: term::tilde(&spec.root),
+                branch,
+                base,
+                reopen: spec.reopens_in().map(|p| p.display().to_string()),
+                drafts: unposted.get(&spec.key).copied().unwrap_or(0),
+                open: open.contains_key(&spec.id),
+                running,
+                archived: spec.archived_at.is_some(),
+                rating: server::kept_rating(&d.settings, &spec.key),
+                progress: server::kept_shape(&d.settings, &spec.key).map(|s| s.progress(marks)),
+                opened_at: spec.opened_at,
+                pr: spec.pr,
+                title: spec.title,
+                repo: spec.repo,
+                id: spec.id,
+            }
         })
         .collect();
-    Json(json!({ "reviews": reviews, "version": VERSION }))
+    Json(Launchpad {
+        reviews,
+        version: VERSION.to_owned(),
+    })
+}
+
+/// `/api/launchpad`: the reviews nit remembers, and this nit's version.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Launchpad {
+    reviews: Vec<RecentReview>,
+    version: String,
+}
+
+/// A review nit remembers, as the Launchpad lists it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct RecentReview {
+    id: String,
+    repo: Option<String>,
+    folder: String,
+    root: String,
+    branch: String,
+    base: String,
+    title: Option<String>,
+    pr: Option<u64>,
+    /// The clone to check its pull request out in again, when the folder it was in is gone.
+    reopen: Option<String>,
+    drafts: usize,
+    open: bool,
+    running: Option<Running>,
+    opened_at: i64,
+    /// Off the list until it opens again, or is brought back.
+    archived: bool,
+    /// How much its change asked of a reviewer when nit last read it.
+    rating: Option<Rating>,
+    /// How far you have read it. None until it loads once.
+    progress: Option<server::Progress>,
+}
+
+/// The AI work running in a review now: a co-review, a question, a reading guide, learning from
+/// it, or applying comments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RunningWork"))]
+pub(crate) enum Running {
+    Review,
+    Ask,
+    Guide,
+    Learn,
+    Apply,
+}
+
+impl From<JobKind> for Running {
+    fn from(kind: JobKind) -> Self {
+        match kind {
+            JobKind::Review => Self::Review,
+            JobKind::Ask => Self::Ask,
+            JobKind::Guide => Self::Guide,
+            JobKind::Learn => Self::Learn,
+        }
+    }
 }
 
 /// Reads a review's change again without opening it, so its row says what its folder has now.
@@ -77,28 +146,23 @@ pub(super) async fn launchpad(State(d): State<Arc<Daemon>>) -> Json<Value> {
 pub(super) async fn read_review(
     State(d): State<Arc<Daemon>>,
     UrlPath(id): UrlPath<String>,
-) -> Response {
-    let Some(spec) = specs().into_iter().find(|s| s.id == id) else {
-        return fail(404, "There's no such review.").into_response();
-    };
-    match d.read_again(spec).await {
-        Ok(read) => Json(json!({ "read": read })).into_response(),
-        Err(e) => fail(410, e.to_string()).into_response(),
-    }
+) -> ApiResult {
+    let read = d
+        .read_again(spec_or_404(&id)?)
+        .await
+        .map_err(|e| fail(410, super::cannot_open(&e)))?;
+    ok(json!({ "read": read }))
 }
 
 /// The files of a review's change, for the Launchpad to draw it before it is opened.
 pub(super) async fn review_map(
     State(d): State<Arc<Daemon>>,
     UrlPath(id): UrlPath<String>,
-) -> Response {
-    let Some(spec) = specs().into_iter().find(|s| s.id == id) else {
-        return fail(404, "There's no such review.").into_response();
-    };
+) -> ApiResult {
+    let spec = spec_or_404(&id)?;
     let viewed = d.settings.viewed_by_review().unwrap_or_default();
     let marks = viewed.get(&spec.key).map_or(&[][..], Vec::as_slice);
-    let map = server::kept_shape(&d.settings, &spec.key).map(|s| s.map(marks));
-    Json(json!(map)).into_response()
+    ok(server::kept_shape(&d.settings, &spec.key).map(|s| s.map(marks)))
 }
 
 /// Pull requests that ask for your review (`pullRequests`) and those you reviewed that changed
@@ -109,7 +173,7 @@ pub(super) async fn review_map(
 pub(super) async fn waiting(
     State(d): State<Arc<Daemon>>,
     Query(asked): Query<WaitingQuery>,
-) -> Json<Value> {
+) -> Json<Waiting> {
     Json(find_waiting(&d, asked.fresh).await)
 }
 
@@ -120,13 +184,36 @@ pub(super) struct WaitingQuery {
     fresh: bool,
 }
 
+/// `/api/launchpad/waiting`: the pull requests that wait for you, as the Launchpad lists them.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Waiting {
+    pub(crate) pull_requests: Vec<WaitingPullRequest>,
+    /// Those you reviewed that changed since.
+    changed: Vec<WaitingPullRequest>,
+    hosts: Vec<String>,
+    /// The hosts you aren't signed in to.
+    signed_out: Vec<String>,
+    /// The hosts that couldn't be asked: their pull requests are the ones last heard of.
+    failed: Vec<Unanswered>,
+}
+
+/// A host that couldn't be asked, and why, in its words.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Unanswered {
+    host: String,
+    why: String,
+}
+
 /// How long an answer from GitHub stands for every page and the background look: its search is
 /// slow and limited to thirty a minute. Half the minute they each ask at, so none of them is
 /// handed an answer from before its last ask.
 const WAITING_KEPT: Duration = Duration::from_secs(30);
 
 /// The pull requests that wait for you, as the Launchpad lists them.
-async fn find_waiting(d: &Daemon, fresh: bool) -> Value {
+async fn find_waiting(d: &Daemon, fresh: bool) -> Waiting {
     let mut cache = d.waiting.lock().await;
     if let Some((at, found)) = cache.as_ref().filter(|_| !fresh) {
         if at.elapsed() < WAITING_KEPT {
@@ -138,62 +225,55 @@ async fn find_waiting(d: &Daemon, fresh: bool) -> Value {
     let mut hosts: Vec<String> = specs.iter().filter_map(|s| s.host.clone()).collect();
     hosts.sort();
     hosts.dedup();
-    let mut prs = Vec::new();
-    let mut changed = Vec::new();
-    let (mut signed_out, mut failed) = (Vec::new(), Vec::new());
+    let mut found = Waiting::default();
     for host in &hosts {
-        let (requested, reviewed) = match github::for_you(host).await {
-            Ok(Some(found)) => (found.requested, found.changed),
+        let (requested, reviewed) = match github::read::for_you(host).await {
+            Ok(Some(you)) => (you.requested, you.changed),
             Ok(None) => {
-                signed_out.push(host);
+                found.signed_out.push(host.clone());
                 continue;
             }
             Err(why) => {
-                failed.push(json!({ "host": host, "why": why }));
+                found.failed.push(Unanswered {
+                    host: host.clone(),
+                    why,
+                });
                 (
-                    of_host(&last["pullRequests"], host),
-                    of_host(&last["changed"], host),
+                    of_host(&last.pull_requests, host),
+                    of_host(&last.changed, host),
                 )
             }
         };
         // One you reviewed and are asked to review again is a request: said once, there.
-        let asked: Vec<Value> = requested.iter().map(|pr| pr["url"].clone()).collect();
-        prs.extend(requested.into_iter().map(|pr| placed(pr, host, &specs)));
-        changed.extend(
+        let asked: Vec<String> = requested.iter().map(|pr| pr.url.clone()).collect();
+        let place = |pr| placed(pr, host, &specs);
+        found.pull_requests.extend(requested.into_iter().map(place));
+        found.changed.extend(
             reviewed
                 .into_iter()
-                .filter(|pr| !asked.contains(&pr["url"]))
-                .map(|pr| placed(pr, host, &specs)),
+                .filter(|pr| !asked.contains(&pr.url))
+                .map(place),
         );
     }
-    let found = json!({
-        "pullRequests": prs,
-        "changed": changed,
-        "hosts": hosts,
-        "signedOut": signed_out,
-        "failed": failed,
-    });
+    found.hosts = hosts;
     *cache = Some((Instant::now(), found.clone()));
     found
 }
 
 /// The pull requests in `list` that are on `host`.
-fn of_host(list: &Value, host: &str) -> Vec<Value> {
+fn of_host(list: &[WaitingPullRequest], host: &str) -> Vec<WaitingPullRequest> {
     let start = format!("https://{host}/");
-    list.as_array().map_or_default(|prs| {
-        prs.iter()
-            .filter(|pr| pr["url"].as_str().is_some_and(|u| u.starts_with(&start)))
-            .cloned()
-            .collect()
-    })
+    list.iter()
+        .filter(|pr| pr.url.starts_with(&start))
+        .cloned()
+        .collect()
 }
 
 /// A pull request on `host` with the clone it can be opened in (`clone`) and the review already
 /// open for it (`review`), from the reviews nit remembers. A folder deleted since is neither: the
 /// pull request is checked out again instead.
-fn placed(mut pr: Value, host: &str, specs: &[Spec]) -> Value {
-    let repo = pr["repo"].as_str().unwrap_or_default();
-    let known = |s: &&Spec| reviews(s, host, repo);
+fn placed(mut pr: WaitingPullRequest, host: &str, specs: &[Spec]) -> WaitingPullRequest {
+    let known = |s: &&Spec| reviews(s, host, &pr.repo);
     let clone = specs
         .iter()
         .find(|s| known(s) && s.clone.is_dir())
@@ -201,12 +281,12 @@ fn placed(mut pr: Value, host: &str, specs: &[Spec]) -> Value {
     let review = specs
         .iter()
         .filter(known)
-        .filter(|s| s.pr == pr["number"].as_u64() && s.title.is_some() && s.root.is_dir())
+        .filter(|s| s.pr == Some(pr.number) && s.title.is_some() && s.root.is_dir())
         // The one against its own base, before one compared with another.
         .min_by_key(|s| s.pr_base.is_some())
         .map(|s| s.id.clone());
-    pr["clone"] = json!(clone);
-    pr["review"] = json!(review);
+    pr.clone = clone;
+    pr.review = review;
     pr
 }
 
@@ -225,21 +305,17 @@ pub(super) async fn notify_review_requests(d: Arc<Daemon>) {
             _ = tick.tick() => {}
             _ = stopping.wait_for(|stop| *stop) => return,
         }
-        let settings = nit_app::conf::ConfigFile::shared()
+        let settings = nit_app::conf::file::ConfigFile::shared()
             .get()
             .config
             .notifications
             .clone();
-        if !super::notify::allowed(&settings, super::notify::Kind::ReviewRequest) {
+        if !crate::notes::allowed(&settings, crate::notes::Kind::ReviewRequest) {
             continue;
         }
         let found = find_waiting(&d, false).await;
-        let prs = found["pullRequests"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        for (note, keys) in super::notify::waiting_notes(&prs, |k| d.notifier.said(k), after_start)
-        {
+        let prs = &found.pull_requests;
+        for (note, keys) in crate::notes::waiting_notes(prs, |k| d.notifier.said(k), after_start) {
             if d.notify(&note) {
                 d.notifier.mark_said(&keys);
             }
@@ -258,12 +334,11 @@ pub(super) struct ArchiveBody {
 pub(super) async fn archive_review(
     UrlPath(id): UrlPath<String>,
     Json(body): Json<ArchiveBody>,
-) -> Response {
-    if super::spec::archive(&id, body.archived) {
-        Json(json!({"ok": true})).into_response()
-    } else {
-        fail(404, "There's no such review.").into_response()
+) -> ApiResult {
+    if !super::spec::archive(&id, body.archived) {
+        return Err(super::no_such_review());
     }
+    ok(json!({"ok": true}))
 }
 
 #[derive(Deserialize)]
@@ -286,11 +361,11 @@ pub(super) async fn open_here(
     State(d): State<Arc<Daemon>>,
     Query(told): Query<Told>,
     Json(body): Json<OpenBody>,
-) -> Response {
+) -> ApiResult {
     if !specs().iter().any(|s| s.clone == body.clone) {
-        return fail(400, "nit hasn't reviewed in that folder").into_response();
+        return Err(fail(400, "nit hasn't reviewed in that folder"));
     }
-    open_in(d, body.clone, body.target, &told).await
+    Ok(open_in(d, body.clone, body.target, &told).await)
 }
 
 /// Fetches a pull request whose row is on show, so opening it has only to check it out. The page
@@ -314,24 +389,20 @@ pub(super) async fn open_other(
     State(d): State<Arc<Daemon>>,
     UrlPath(id): UrlPath<String>,
     Json(body): Json<OtherBody>,
-) -> Response {
-    let Some(Ok(open)) = d.review(&id).await else {
-        return fail(404, "There's no such review.").into_response();
-    };
+) -> ApiResult {
+    let open = d.review_or(&id).await?;
     let target = body.target.trim();
     if target.is_empty() {
-        return fail(400, "Name a branch, a commit or a pull request.").into_response();
+        return Err(fail(400, "Name a branch, a commit or a pull request."));
     }
     let target = Some(target.to_owned());
-    open_in(d, open.spec.clone, target, &Told::default()).await
+    Ok(open_in(d, open.spec.clone, target, &Told::default()).await)
 }
 
 /// What a review can be compared with: what it is now (`base`), its pull request's own base, the
 /// origin's default branch, what this folder was compared with before, and the branches.
-pub(super) async fn bases(State(d): State<Arc<Daemon>>, UrlPath(id): UrlPath<String>) -> Response {
-    let Some(Ok(open)) = d.review(&id).await else {
-        return fail(404, "There's no such review.").into_response();
-    };
+pub(super) async fn bases(State(d): State<Arc<Daemon>>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let open = d.review_or(&id).await?;
     let root = &open.spec.root;
     let (default, branches) = tokio::join!(git::resolve_base(root, None), git::branches(root));
     let mut used: Vec<String> = Vec::new();
@@ -340,14 +411,28 @@ pub(super) async fn bases(State(d): State<Arc<Daemon>>, UrlPath(id): UrlPath<Str
             used.push(spec.base);
         }
     }
-    Json(json!({
-        "base": open.spec.base,
-        "pullRequest": open.spec.own_base(),
-        "default": default.ok(),
-        "used": used,
-        "branches": branches,
-    }))
-    .into_response()
+    ok(Bases {
+        base: open.spec.base.clone(),
+        pull_request: open.spec.own_base().map(str::to_owned),
+        default: default.ok(),
+        used,
+        branches,
+    })
+}
+
+/// What a review can be compared with (`/api/bases`).
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Bases {
+    base: String,
+    /// Its own base, for a pull request opened by number.
+    pull_request: Option<String>,
+    default: Option<String>,
+    /// What this folder was compared with before, the latest first.
+    used: Vec<String>,
+    /// Its branches and its remotes', the latest first, each with its last commit.
+    branches: Vec<git::Branch>,
 }
 
 #[derive(Deserialize)]
@@ -360,23 +445,19 @@ pub(super) async fn change_base(
     State(d): State<Arc<Daemon>>,
     UrlPath(id): UrlPath<String>,
     Json(body): Json<BaseBody>,
-) -> Response {
-    let Some(Ok(open)) = d.review(&id).await else {
-        return fail(404, "There's no such review.").into_response();
-    };
+) -> ApiResult {
+    let open = d.review_or(&id).await?;
     let named = body.base.trim();
     if named.is_empty() {
-        return fail(400, "Name a branch or a commit.").into_response();
+        return Err(fail(400, "Name a branch or a commit."));
     }
     let opened = async {
         let base = git::resolve_base(&open.spec.root, Some(named)).await?;
         d.open(open.spec.against(base)).await
     }
-    .await;
-    match opened {
-        Ok(open) => Json(json!({"id": open.spec.id})).into_response(),
-        Err(e) => fail(400, super::update::reason(&e)).into_response(),
-    }
+    .await
+    .map_err(|e| fail(400, NitError::of(&e).one_line()))?;
+    ok(json!({"id": opened.spec.id}))
 }
 
 /// Whether the page follows the steps (`?progress`).
@@ -394,22 +475,31 @@ impl Told {
 /// The review of `target` in `clone`, opened: its id, or why it couldn't be, in one line. A page
 /// that follows is told each step on the way.
 async fn open_in(d: Arc<Daemon>, clone: PathBuf, target: Option<String>, told: &Told) -> Response {
-    let open = async move |say: &Say| {
-        let spec = resolve(&clone, target.as_deref(), None, None, say).await?;
-        d.open(spec).await
-    };
+    answer(told, async move |say: Arc<Say>| {
+        let spec = resolve(&clone, target.as_deref(), None, None, &*say).await?;
+        Ok(json!({"id": d.open(spec).await?.spec.id}))
+    })
+    .await
+}
+
+/// `work`'s answer, or why it failed in one line (a 400). A page that follows (`?progress`) is
+/// told each step on the way, then the same answer as a last line.
+pub(super) async fn answer<W, F>(told: &Told, work: W) -> Response
+where
+    W: FnOnce(Arc<Say>) -> F + Send + 'static,
+    F: std::future::Future<Output = anyhow::Result<Value>> + Send,
+{
     if told.wants_progress() {
         return server::told(move |say| async move {
-            match open(&*say).await {
-                Ok(open) => json!({"id": open.spec.id}),
-                Err(e) => json!({"error": super::update::reason(&e)}),
-            }
-            .to_string()
+            work(say)
+                .await
+                .unwrap_or_else(|e| json!({"error": NitError::of(&e).one_line()}))
+                .to_string()
         });
     }
-    match open(&unsaid).await {
-        Ok(open) => Json(json!({"id": open.spec.id})).into_response(),
-        Err(e) => fail(400, super::update::reason(&e)).into_response(),
+    match work(Arc::new(unsaid)).await {
+        Ok(answer) => Json(answer).into_response(),
+        Err(e) => fail(400, NitError::of(&e).one_line()).into_response(),
     }
 }
 
@@ -419,18 +509,15 @@ async fn open_in(d: Arc<Daemon>, clone: PathBuf, target: Option<String>, told: &
 pub(super) async fn refresh_review(
     State(d): State<Arc<Daemon>>,
     UrlPath(id): UrlPath<String>,
-) -> Response {
-    let Some(Ok(open)) = d.review(&id).await else {
-        return fail(404, "There's no such review.").into_response();
-    };
+) -> ApiResult {
+    let open = d.review_or(&id).await?;
     // A refresh opens the review anew and lets this one go. A pass or job still running in
     // it would go on unseen, and a second could start beside it in the same checkout.
     let busy = || {
-        fail(
+        Err(fail(
             409,
             "AI is still working on this review. Refresh once it has finished, or stop it first.",
-        )
-        .into_response()
+        ))
     };
     if open.state.agent.busy() {
         return busy();
@@ -447,11 +534,10 @@ pub(super) async fn refresh_review(
             Ok(opened) => behind = opened.behind,
             Err(e) => {
                 term::error(&e);
-                return fail(
+                return Err(fail(
                     502,
                     format!("Couldn't update the pull request's checkout: {e}"),
-                )
-                .into_response();
+                ));
             }
         }
     }
@@ -462,9 +548,110 @@ pub(super) async fn refresh_review(
     lock(&d.reviews).remove(&id);
     let _ = open.state.stopping.send(true);
     drop(open);
-    match d.review(&id).await {
-        Some(Ok(_)) => Json(json!({"ok": true, "behind": behind})).into_response(),
-        Some(Err(e)) => fail(410, e.to_string()).into_response(),
-        None => fail(404, "There's no such review.").into_response(),
+    d.review_or(&id).await?;
+    ok(json!({"ok": true, "behind": behind}))
+}
+
+#[cfg(test)]
+mod bases_tests {
+    /// The bases a review can be against: the pull request's in camelCase, null when none.
+    #[test]
+    fn bases_name_the_pull_requests_base_in_camel_case() {
+        let bases = super::Bases {
+            base: "main".into(),
+            pull_request: None,
+            default: Some("main".into()),
+            used: vec!["develop".into()],
+            branches: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::json!(bases),
+            serde_json::json!({"base": "main", "pullRequest": null, "default": "main", "used": ["develop"], "branches": []})
+        );
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    /// A review's row, as the Launchpad reads it.
+    #[test]
+    fn a_recent_review_is_its_row_in_camel_case() {
+        let row = RecentReview {
+            id: "r1".into(),
+            repo: Some("acme/shop".into()),
+            folder: "shop".into(),
+            root: "~/shop".into(),
+            branch: "fix/cart".into(),
+            base: "main".into(),
+            title: None,
+            pr: Some(7),
+            reopen: None,
+            drafts: 2,
+            open: true,
+            running: Some(Running::from(JobKind::Guide)),
+            opened_at: 5,
+            archived: false,
+            rating: None,
+            progress: None,
+        };
+        assert_eq!(
+            json!(Launchpad {
+                reviews: vec![row],
+                version: "1.0.0".into()
+            }),
+            json!({"reviews": [{
+                "id": "r1", "repo": "acme/shop", "folder": "shop", "root": "~/shop",
+                "branch": "fix/cart", "base": "main", "title": null, "pr": 7, "reopen": null,
+                "drafts": 2, "open": true, "running": "guide", "openedAt": 5, "archived": false,
+                "rating": null, "progress": null,
+            }], "version": "1.0.0"})
+        );
+        assert_eq!(json!(Running::Apply), json!("apply"));
+    }
+
+    /// The pull requests that wait, with the hosts that couldn't be asked.
+    #[test]
+    fn waiting_says_the_hosts_signed_out_and_those_that_failed() {
+        let waiting = Waiting {
+            hosts: vec!["github.com".into(), "ghe.acme.com".into()],
+            signed_out: vec!["ghe.acme.com".into()],
+            failed: vec![Unanswered {
+                host: "github.com".into(),
+                why: "API rate limit exceeded".into(),
+            }],
+            ..Waiting::default()
+        };
+        assert_eq!(
+            json!(waiting),
+            json!({
+                "pullRequests": [], "changed": [], "hosts": ["github.com", "ghe.acme.com"],
+                "signedOut": ["ghe.acme.com"],
+                "failed": [{"host": "github.com", "why": "API rate limit exceeded"}],
+            })
+        );
+    }
+
+    #[test]
+    fn a_hosts_pull_requests_are_those_at_its_address() {
+        let pr = |url: &str| WaitingPullRequest {
+            repo: "acme/shop".into(),
+            number: 1,
+            title: String::new(),
+            url: url.into(),
+            author: String::new(),
+            updated_at: String::new(),
+            draft: false,
+            body: None,
+            your_review: None,
+            clone: None,
+            review: None,
+        };
+        let list = [
+            pr("https://github.com/acme/shop/pull/1"),
+            pr("https://github.com.evil/acme/shop/pull/1"),
+        ];
+        assert_eq!(of_host(&list, "github.com"), [list[0].clone()]);
     }
 }

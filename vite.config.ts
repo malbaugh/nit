@@ -61,11 +61,13 @@ export default defineConfig({
     alias: {
       // As tsconfig.json's paths say it.
       "~": join(import.meta.dirname, "web"),
+      // The docs' pages and addresses (docs/toc.ts), which the help links name.
+      "@docs": join(import.meta.dirname, "docs"),
       // Shiki's grammars are a fallback nit never loads.
       "shiki/langs": join(import.meta.dirname, "web/modules/diff/no-shiki-langs.ts"),
     },
   },
-  // The Rust binary embeds the page from here (crates/nit/src/server.rs).
+  // The Rust binary embeds the page from here (crates/nit/src/server/page.rs).
   build: {
     outDir: join(import.meta.dirname, "dist/ui"),
     emptyOutDir: true,

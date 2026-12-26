@@ -3,7 +3,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { IGitHubService } from "~/modules/pull-request/github-service";
 import { settledWithin, whenPainted } from "~/shared/lib/async";
 import { Disposable } from "~/shared/lib/lifecycle";
+import { basename, counted } from "~/shared/lib/words";
 import { type LoadEvent, stepped } from "~/shared/lib/work";
+import { reasonOf } from "~/shared/server/answers";
 import type { api } from "~/shared/server/api";
 import {
   askForCommits,
@@ -11,31 +13,22 @@ import {
   fileQuery,
   intelStatusQuery,
   mergeQuery,
-  ratingOf,
   symbolsQuery,
   tokenDiffQuery,
 } from "~/shared/server/query";
-import type { CodeChange, Draft, Side } from "~/shared/server/types";
+import type { Revert, Stale } from "~/shared/server/types";
+import type { Draft, Side } from "~/shared/server/wire";
 import type { INotificationService } from "~/shared/services/notification-service";
 import { hiddenChangeKindsOf, type IPreferencesService } from "~/shared/services/preferences-service";
-import type { PlaceInReview } from "~/shared/state/last-seen";
+import type { PlaceInReview } from "~/shared/state/address";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
 import type { Point, State } from "~/shared/state/state";
-import {
-  changeStartsOf,
-  HIGHLIGHT_AT_ONCE,
-  inTreeOrder,
-  linesUp,
-  type Revert,
-  type Row,
-  revertAt,
-  rowIndexOf,
-  rows,
-} from "./lines";
-import { afterLoad } from "./live";
-import { countsOf, PatchParts } from "./patch-files";
-import { fileOrderOf, isFileSetAside, neighboursOf } from "./viewed-service";
+import { changeStartsOf, HIGHLIGHT_AT_ONCE, inTreeOrder, linesUp, type Row, revertAt, rowIndexOf, rows } from "./lines";
+import { afterLoad, mergedDrafts, mergedViewed } from "./live";
+import { countsOf, fileAt, fileIndexOf, PatchParts } from "./patch-files";
+import { ratingOf } from "./rated";
+import { fileOrderOf, isFileSetAside, neighboursOf, ringFrom } from "./viewed-service";
 
 /** The store's fields the review owns (what was loaded, which file, the cursor in it), and what it reads. */
 export type ReviewSlice = Pick<
@@ -63,8 +56,7 @@ export type ReviewSlice = Pick<
   | "overlay"
   | "focusMode"
   | "searchOpen"
-  | "prOpen"
-  | "commitsOpen"
+  | "page"
   | "view"
   | "suggesting"
   | "prefs"
@@ -103,8 +95,8 @@ export interface IReviewService {
   loadReview(options?: LoadOptions): Promise<void>;
   /** Both sides of a file's text at this version of the review. */
   getFileContents(file: FileDiffMetadata): Promise<FileContents>;
-  /** Swaps a parsed patch for one that also carries both files' full text, so unchanged lines can expand. */
   /**
+   * Swaps a parsed patch for one that also carries both files' full text, so unchanged lines can expand.
    * `isWhole`: every line is wanted. A file with hidden changes between its hunks then comes with
    * them; left at its hunks otherwise, as its two sides don't line up there.
    */
@@ -139,10 +131,6 @@ export interface IReviewService {
    * for is `quiet`: it says nothing, and if it fails the review is marked out of date.
    */
   refreshFromCode(options?: { quiet?: boolean }): Promise<void>;
-  /** The current conversation with Claude about exactly these lines, if there is one (outdated ones aren't). */
-  findAskAt(at: ({ path: string } & LineRange) | null): State["asks"][number] | undefined;
-  /** Forgets a conversation with Claude. */
-  deleteAsk(id: string): void;
   /** Puts the base's lines back in the working tree for the change under the cursor; the toast undoes it. */
   revertChange(): Promise<void>;
 }
@@ -150,10 +138,7 @@ export interface IReviewService {
 export const IReviewService = createServiceId<IReviewService>("reviewService");
 
 /** What the review asks of nit's server. */
-export type ReviewApi = Pick<
-  typeof api,
-  "review" | "reviewSteps" | "reviewParts" | "refresh" | "deleteAsk" | "revertChange"
->;
+export type ReviewApi = Pick<typeof api, "review" | "reviewSteps" | "reviewParts" | "refresh" | "revertChange">;
 
 /**
  * How long a draw of the review waits for what isn't in the review's own answer. All of it takes
@@ -194,15 +179,11 @@ type DrawnWith = Parameters<QueryClient["query"]>[0];
 
 /** Whether you are still where you were: the same file, with the same page over it or none. */
 const isSamePlace = (a: ReviewSlice, b: ReviewSlice) =>
-  currentFileOf(a)?.name === currentFileOf(b)?.name &&
-  a.browse === b.browse &&
-  a.view === b.view &&
-  a.prOpen === b.prOpen &&
-  a.commitsOpen === b.commitsOpen;
+  currentFileOf(a)?.name === currentFileOf(b)?.name && a.browse === b.browse && a.view === b.view && a.page === b.page;
 
 const isSamePoint = (a: Point | null, b: Point | null) => a?.side === b?.side && a?.line === b?.line;
 /** The out-of-date mark a quiet reload that failed leaves: nothing known moved, the review just wasn't read. */
-const UNREAD: CodeChange = { commits: 0, forcePushed: false, baseMoved: false, files: false, seen: 0 };
+const UNREAD: Stale = { commits: 0, forcePushed: false, baseMoved: false, files: false, agent: [], seen: 0 };
 
 export class ReviewService extends Disposable implements IReviewService {
   /** The first load while it is under way: anything else asking for the review then waits on it. */
@@ -215,6 +196,10 @@ export class ReviewService extends Disposable implements IReviewService {
   private _openCount = 0;
   /** For a file shown whole with its hidden changes: the same file at its hunks, to fold back to. */
   private readonly _atItsHunks = new WeakMap<FileDiffMetadata, FileDiffMetadata>();
+  /** A file filled in with both sides' text: the same file at its hunks, which takes far less. */
+  private readonly _partialOf = new WeakMap<FileDiffMetadata, FileDiffMetadata>();
+  /** Where files were filled in: those away from you are put back at their hunks. */
+  private readonly _filledAt = new Set<number>();
 
   constructor(
     private readonly _state: IStore<ReviewSlice>,
@@ -251,10 +236,10 @@ export class ReviewService extends Disposable implements IReviewService {
     if (!file?.isPartial || this._parts?.lacking([file]).length) return;
     try {
       const full = this._hydrated(file, await this.getFileContents(file), isWhole);
-      if (!full) return;
-      this._state.set((s) =>
-        s.files[index] === file ? { files: s.files.map((f, i) => (i === index ? full : f)) } : {},
-      );
+      if (!full || this._state.get().files[index] !== file) return;
+      // Its visit may have ended while the text was read: kept here, the next move folds it back.
+      this._filledAt.add(index);
+      this._state.set((s) => ({ files: s.files.map((f, i) => (i === index ? full : f)) }));
     } catch {
       // The patch alone still renders; only context expansion is lost.
     }
@@ -265,10 +250,14 @@ export class ReviewService extends Disposable implements IReviewService {
     const newFile = { name: file.name, contents: contents.new ?? "" };
     const oldFile = contents.old === null ? null : { name: file.prevName ?? file.name, contents: contents.old };
     const full = hydratePartialDiff("clone", file, { oldFile, newFile });
-    if (linesUp(full)) return full;
+    if (linesUp(full)) {
+      this._partialOf.set(full, file);
+      return full;
+    }
     if (!isWhole || !oldFile) return null;
     const whole = { ...parseDiffFromFile(oldFile, newFile), cacheKey: `${file.cacheKey}:whole` };
     this._atItsHunks.set(whole, file);
+    this._partialOf.set(whole, file);
     return whole;
   }
 
@@ -296,22 +285,46 @@ export class ReviewService extends Disposable implements IReviewService {
   }
 
   prepareFilesAround(index: number) {
-    for (const i of [index, ...neighboursOf(index, this._state.get())]) {
+    const around = [index, ...neighboursOf(index, this._state.get())];
+    this._foldBackAllBut(around);
+    for (const i of around) {
+      this._filledAt.add(i);
       void this.hydrateFile(i);
       const file = this._state.get().files[i];
       if (file) this.prepareFile(file.name);
     }
   }
 
+  /**
+   * Puts the files filled in for a visit back at their hunks once you are elsewhere: only the
+   * files around you, and those shown whole, keep both sides' text. A review of 13,000 files
+   * read through would otherwise hold every one.
+   */
+  private _foldBackAllBut(around: readonly number[]) {
+    const s = this._state.get();
+    let files: FileDiffMetadata[] | null = null;
+    for (const i of this._filledAt) {
+      if (around.includes(i)) continue;
+      const file = s.files[i];
+      const partial = file && this._partialOf.get(file);
+      if (partial && s.fullFiles.has(file.name)) continue; // shown whole: kept until it isn't
+      this._filledAt.delete(i);
+      if (!partial) continue;
+      files ??= [...s.files];
+      files[i] = partial;
+    }
+    if (files) this._state.set({ files });
+  }
+
   prepareFile(path: string) {
     const s = this._state.get();
-    const file = s.files.find((f) => f.name === path);
+    const file = fileAt(s.files, path);
     if (!file) return;
     void Promise.allSettled(this._drawnWith(s.rev, file).map((q) => this._queryClient.query(q)));
   }
 
   async showWholeFile(path: string, isWhole: boolean) {
-    const index = this._state.get().files.findIndex((f) => f.name === path);
+    const index = fileIndexOf(this._state.get().files, path);
     if (index === -1) return;
     if (isWhole) await this.hydrateFile(index, true);
     this._state.set((s) => {
@@ -338,7 +351,7 @@ export class ReviewService extends Disposable implements IReviewService {
     return settledWithin(coming, OPENED_WHOLE_MS).then(() => {
       const now = this._state.get();
       if (opening !== this._openCount || !isSamePlace(asked, now)) return; // you went somewhere else meanwhile
-      this._open(now.files.findIndex((f) => f.name === path));
+      this._open(fileIndexOf(now.files, path));
       return this._bringOpenFile();
     });
   }
@@ -378,7 +391,7 @@ export class ReviewService extends Disposable implements IReviewService {
     if (index < 0 || index >= s.files.length) return;
     if (s.view !== "review") this._state.set({ view: "review" }); // what an AI pass changed covered it
     if (s.overlay === "files") this._state.set({ overlay: null }); // picked: the code it covered is what you want now
-    if (s.prOpen || s.commitsOpen) this._state.set({ prOpen: false, commitsOpen: false }); // so did these
+    if (s.page !== "files") this._state.set({ page: "files" }); // so did these
     if (index === s.current) {
       if (s.browse) this._state.set({ browse: null, peek: null }); // back to the review's copy of the file
       this._unfoldForDrafts(index);
@@ -446,10 +459,7 @@ export class ReviewService extends Disposable implements IReviewService {
    */
   private _fileWithChange(direction: 1 | -1) {
     const s = this._state.get();
-    const order = fileOrderOf(s);
-    const at = order.indexOf(s.current);
-    const [before, after] = at === -1 ? [[], order] : [order.slice(0, at), order.slice(at + 1)];
-    const ring = direction > 0 ? [...after, ...before] : [...before.toReversed(), ...after.toReversed()];
+    const ring = ringFrom(fileOrderOf(s), s.current, direction);
     // By its line counts, known before its part of a big patch is in (its rows would read empty).
     const hasChange = (i: number) => {
       const counts = countsOf(s.files[i]);
@@ -503,29 +513,15 @@ export class ReviewService extends Disposable implements IReviewService {
       else if (!quiet && !change && this._state.get().rev === rev) this._notifications.notify("Already up to date");
     } catch (error) {
       if (quiet) return this._state.set((s) => ({ stale: s.stale ?? UNREAD }));
-      this._notifications.error(error instanceof Error ? error.message : "nit couldn't refresh the review.");
+      this._notifications.error("nit couldn't refresh the review", { why: reasonOf(error) });
     }
-  }
-
-  findAskAt(at: ({ path: string } & LineRange) | null) {
-    if (!at) return undefined;
-    return this._state
-      .get()
-      .asks.find(
-        (t) => !t.outdated && t.path === at.path && t.side === at.side && t.start === at.start && t.end === at.end,
-      );
-  }
-
-  deleteAsk(id: string) {
-    this._state.set((s) => ({ asks: s.asks.filter((t) => t.id !== id) }));
-    this._api.deleteAsk(id).catch(() => this._notifications.error("Couldn't delete it. Is nit still running?"));
   }
 
   async revertChange() {
     const here = revertHere(this._state.get());
     if (!here) return;
     const { path, change } = here;
-    const name = path.split("/").pop();
+    const name = basename(path);
     const write = async (r: Revert) => {
       await this._api.revertChange(path, r);
       await this.loadReview();
@@ -534,11 +530,11 @@ export class ReviewService extends Disposable implements IReviewService {
       await write(change);
       this._notifications.info(`Change reverted in ${name}`, () =>
         write({ start: change.start, expect: change.put, put: change.expect }).catch((error) =>
-          this._notifications.error(error instanceof Error ? error.message : "Couldn't put the change back."),
+          this._notifications.error("Couldn't put the change back", { why: reasonOf(error) }),
         ),
       );
     } catch (error) {
-      this._notifications.error(error instanceof Error ? error.message : "Couldn't revert the change.");
+      this._notifications.error("Couldn't revert the change", { why: reasonOf(error) });
     }
   }
 
@@ -577,14 +573,14 @@ export class ReviewService extends Disposable implements IReviewService {
       if (isFirst) {
         // Laying out the files is the page's own last step; it is said before it starts, and
         // painted, because it takes the main thread with it.
-        this._reportLoadStep({ start: `Laying out ${files.length} ${files.length === 1 ? "file" : "files"}` });
+        this._reportLoadStep({ start: `Laying out ${counted(files.length, "file")}` });
         await whenPainted();
       }
       let before = currentFileOf(this._state.get())?.name;
       // On first load, the first file the list shows: not a lockfile it sets aside.
       const loaded = { ...this._state.get(), categories: data.categories, viewed: new Set(data.viewed) };
       const isShown = (f: FileDiffMetadata) => !isFileSetAside(f.name, loaded);
-      const wanted = files.findIndex((f) => f.name === (before ?? at?.path));
+      const wanted = fileIndexOf(files, before ?? at?.path);
       let current = Math.max(0, wanted !== -1 || before ? wanted : files.findIndex(isShown));
       // The file shown first, and the next, before the rest of a big patch.
       await this._fill(parts, [files[current], files[current + 1]], false);
@@ -598,7 +594,7 @@ export class ReviewService extends Disposable implements IReviewService {
             ].map((q) => this._queryClient.query(q)),
             settledWithin([this._queryClient.query(ratingOf(data.rev, data.drafts))], RATED_MS),
             this._queryClient.query(intelStatusQuery(files[current].name)),
-            ...(this._state.get().commitsOpen ? [askForCommits(this._queryClient, data.rev)] : []),
+            ...(this._state.get().page === "commits" ? [askForCommits(this._queryClient, data.rev)] : []),
             ...(beside ? [beside] : []),
           ],
           DRAWN_WHOLE_MS,
@@ -607,38 +603,18 @@ export class ReviewService extends Disposable implements IReviewService {
       this._parts = parts;
       // Another file may have been opened while this one's part was on its way: it stays open.
       const opened = currentFileOf(this._state.get())?.name;
-      const isOpen = opened === before ? -1 : files.findIndex((f) => f.name === opened);
+      const isOpen = opened === before ? -1 : fileIndexOf(files, opened);
       if (isOpen !== -1) [current, before] = [isOpen, opened];
       const { unsaved, deleted } = this._draftsInFlight;
       this._state.set((s) => {
-        // The newer copy of each draft wins. A local draft the server doesn't list is kept if it
-        // is unsaved, open, or changed after this request started (the response may predate its save).
-        const listed = data.drafts.filter((d) => !deleted.has(d.id)); // deletions still in flight
-        const listedById = new Map(listed.map((d) => [d.id, d]));
-        const localById = new Map(s.drafts.map((d) => [d.id, d]));
-        const drafts = [
-          ...listed.map((d) => {
-            const mine = localById.get(d.id);
-            // The thread with your agent is nit's: the server's copy of it always wins.
-            return mine && (unsaved.has(d.id) || mine.updatedAt > d.updatedAt) ? { ...mine, replies: d.replies } : d;
-          }),
-          ...s.drafts.filter(
-            (d) =>
-              !listedById.has(d.id) &&
-              // A new comment isn't saved until it has text; while its suggestion is being typed
-              // into the diff it isn't the one open either, but it's still yours.
-              (unsaved.has(d.id) || d.id === s.editing || d.id === s.suggesting?.draftId || d.updatedAt >= requestedAt),
-          ),
-        ];
-        // Files marked or unmarked since the request: the response may predate them.
-        const viewed = new Set(data.viewed);
-        const changedSinceViewed = new Set(data.changedSinceViewed);
-        for (const path of s.viewed)
-          if (!viewedAtRequest.has(path)) {
-            viewed.add(path);
-            changedSinceViewed.delete(path);
-          }
-        for (const path of viewedAtRequest) if (!s.viewed.has(path)) viewed.delete(path);
+        const drafts = mergedDrafts(data.drafts, s.drafts, {
+          unsaved,
+          deleted,
+          requestedAt,
+          editing: s.editing,
+          suggesting: s.suggesting?.draftId ?? null,
+        });
+        const { viewed, changedSinceViewed } = mergedViewed(data, viewedAtRequest, s.viewed);
         // Opened whole for what is on a folded line, it is so from its first draw.
         const file = files[current];
         const opensWhole =
@@ -677,7 +653,7 @@ export class ReviewService extends Disposable implements IReviewService {
       void this._bringOpenFile();
     } catch (error) {
       if (loadNumber !== this._loadCount) return;
-      const message = error instanceof Error ? error.message : String(error);
+      const message = reasonOf(error);
       this._state.set({ error: { cause: error } });
       if (this._state.get().data === null) return; // the page shows the error in the review's place
       // Once the review shows, the page has no place for the error: it is said, or marked if no one asked.

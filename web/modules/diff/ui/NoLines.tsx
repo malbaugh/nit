@@ -9,7 +9,6 @@ import { Button, ButtonKey } from "~/ui/Button";
 import { EmptyState } from "~/ui/EmptyState";
 import { fileSize } from "~/ui/files";
 import { ArrowRight, Binary, CursorText, FileMinus, FilePlus, FolderOpen, Page, Terminal } from "~/ui/icons";
-import { keyLabel } from "~/ui/keys";
 import { fileFacts, type Happened, pathChange } from "../file-facts";
 
 const ICONS: Record<Happened, ReactNode> = {
@@ -65,12 +64,12 @@ export function NoLines({ file }: { file: FileDiffMetadata }) {
         <>
           {isViewed ? null : (
             <Button tone="secondary" onClick={() => viewedMarks.toggleCurrentFileViewed()}>
-              Mark as viewed <ButtonKey>{keyLabel("v")}</ButtonKey>
+              Mark as viewed <ButtonKey action="viewed" />
             </Button>
           )}
           {hasNext ? (
             <Button tone={isViewed ? "secondary" : "ghost"} onClick={() => viewedMarks.openAdjacentFile(1)}>
-              Next file <ButtonKey>{keyLabel("j")}</ButtonKey>
+              Next file <ButtonKey action="next-file" />
             </Button>
           ) : null}
         </>

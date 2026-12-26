@@ -2,12 +2,27 @@
 // your keychain, your GitHub sign-in or your git config: every folder is a new temporary one.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const NIT = resolve(import.meta.dirname, "../crates/target/debug/nit");
+
+/** The settings each test starts from. */
+const SETTINGS = [
+  "[appearance]",
+  "menu-bar = false",
+  "[notifications]",
+  "enabled = false",
+  "[github]",
+  "poll-seconds = 0",
+  "[ai]",
+  "start-language-servers = false",
+  "fetch-sources = false",
+  "",
+].join("\n");
 
 /** Git with no config of yours, so commits read the same on every machine. */
 const GIT_ENV = {
@@ -48,7 +63,9 @@ export interface Nit {
    * Opens a review of `repo` against `base` (main) and returns the link that signs a browser in
    * and lands on it: it works once, within two minutes.
    */
-  review(repo: Repo, base?: string): string;
+  review(repo: Pick<Repo, "dir">, base?: string): string;
+  /** Puts back the settings, the theme and the layout a test starts from: every review shares them. */
+  reset(): void;
   /** Has its server say more, as `nit --debug` does while it watches, or stop. */
   debug(on: boolean): Promise<void>;
   /** What its server has logged so far, colours taken out. */
@@ -56,31 +73,29 @@ export interface Nit {
   stop(): void;
 }
 
-/** A nit on a free port, with its own data, settings and keychain, talking to `github`. */
-export async function startNit(github: string): Promise<Nit> {
+/**
+ * A nit on a free port, with its own data, settings and keychain, talking to `github`. `binary`
+ * must have debug assertions: without them nit ignores NIT_KEYCHAIN_DIR and reads your keychain.
+ */
+export async function startNit(github: string, { binary = NIT }: { binary?: string } = {}): Promise<Nit> {
   const home = mkdtempSync(join(tmpdir(), "nit-e2e-"));
   const config = join(home, "config");
   const bin = join(home, "bin");
   mkdirSync(join(config, "nit"), { recursive: true });
   mkdirSync(bin);
-  writeFileSync(
-    join(config, "nit/config.toml"),
-    [
-      "[appearance]",
-      "menu-bar = false",
-      "[notifications]",
-      "enabled = false",
-      "[github]",
-      "poll-seconds = 0",
-      "[ai]",
-      "start-language-servers = false",
-      "fetch-sources = false",
-      "",
-    ].join("\n"),
-  );
   // nit reads the GitHub token from gh: this one hands out a token only the fake GitHub takes.
   writeFileSync(join(bin, "gh"), "#!/bin/sh\necho e2e-token\n");
   chmodSync(join(bin, "gh"), 0o755);
+
+  const reset = () => {
+    writeFileSync(join(config, "nit/config.toml"), SETTINGS);
+    const saved = join(home, "data", "nit.db");
+    if (!existsSync(saved)) return;
+    const db = new DatabaseSync(saved, { timeout: 5_000 });
+    db.exec("delete from setting where key in ('theme', 'layout')");
+    db.close();
+  };
+  reset();
 
   const port = await freePort();
   const env = {
@@ -99,13 +114,14 @@ export async function startNit(github: string): Promise<Nit> {
     NIT_NO_UPDATE_CHECK: "1",
   };
   const nit = (cwd: string, args: string[]) =>
-    execFileSync(NIT, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync(binary, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
   return {
     url: `http://nit.localhost:${port}`,
     home,
     configDir: join(config, "nit"),
     binDir: bin,
+    reset,
     publish(repo) {
       const bare = join(home, "forge", `${repo.name}.git`);
       mkdirSync(dirname(bare), { recursive: true });

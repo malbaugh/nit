@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { foldersOf } from "./ChangedTree";
+import { foldersOf } from "./tree-parts";
 
 test("every folder of the files, each once and the deepest first", () => {
   const folders = foldersOf(["a/b/c/one.ts", "a/b/two.ts", "a/three.ts", "d/four.ts", "five.ts"]);

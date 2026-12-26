@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { type PluginRun, Refused } from "~/shared/server/answers";
-import type { FinishedSpan, PluginInfo } from "~/shared/server/api";
+import type { FinishedSpan } from "~/shared/server/api";
+import type { PluginInfo } from "~/shared/server/nit";
 import { ActionRegistry } from "~/shared/services/action-registry";
 import { Store } from "~/shared/state/service";
 import { faultCopy, type PluginRuns, type PluginsServer, PluginsService } from "./plugins-service";

@@ -19,18 +19,17 @@ fn last_name(node: Node, source: &str) -> Option<String> {
     last_name(last, source)
 }
 
-fn alias(node: Node, lang: Lang, source: &str, out: &mut Vec<(String, String)>) {
-    let pair = match (lang, node.kind()) {
-        (Lang::Rust, "use_as_clause") | (Lang::Php, "namespace_use_clause") => {
-            node.child_by_field_name("alias").zip(match lang {
-                Lang::Rust => node.child_by_field_name("path"),
-                _ => node.named_child(0),
-            })
-        }
-        (Lang::Python, "aliased_import") => node
+/// The local name and the name it stands for, of a node of the language's `alias_node` kind.
+fn alias(node: Node<'_>, lang: Lang) -> Option<(Node<'_>, Node<'_>)> {
+    match lang {
+        Lang::Rust => node
+            .child_by_field_name("alias")
+            .zip(node.child_by_field_name("path")),
+        Lang::Php => node.child_by_field_name("alias").zip(node.named_child(0)),
+        Lang::Python => node
             .child_by_field_name("alias")
             .zip(node.child_by_field_name("name")),
-        (Lang::CSharp, "using_directive") => {
+        Lang::CSharp => {
             let name = node.child_by_field_name("name");
             let mut cursor = node.walk();
             let target = node.named_children(&mut cursor).find(|c| name != Some(*c));
@@ -38,7 +37,7 @@ fn alias(node: Node, lang: Lang, source: &str, out: &mut Vec<(String, String)>) 
         }
         // A file's or a type's own constant that names another's declaration; in a function it
         // is a local.
-        (Lang::Zig, "variable_declaration")
+        Lang::Zig
             if node.parent().is_some_and(|p| {
                 matches!(
                     p.kind(),
@@ -60,11 +59,6 @@ fn alias(node: Node, lang: Lang, source: &str, out: &mut Vec<(String, String)>) 
             node.named_child(0).zip(member)
         }
         _ => None,
-    };
-    if let Some((local, target)) = pair {
-        if let Some(target) = last_name(target, source) {
-            out.push((text(local, source).to_owned(), target));
-        }
     }
 }
 
@@ -72,15 +66,18 @@ fn alias(node: Node, lang: Lang, source: &str, out: &mut Vec<(String, String)>) 
 #[must_use]
 pub fn aliases(root: Node, lang: Lang, source: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    if matches!(
-        lang,
-        Lang::Rust | Lang::Python | Lang::CSharp | Lang::Php | Lang::Zig
-    ) {
-        walk(root, |node| {
-            alias(node, lang, source, &mut out);
-            true
-        });
-    }
+    let Some(kind) = lang.spec().alias_node else {
+        return out;
+    };
+    walk(root, |node| {
+        if node.kind() == kind {
+            let pair = alias(node, lang).and_then(|(local, target)| {
+                Some((text(local, source).to_owned(), last_name(target, source)?))
+            });
+            out.extend(pair);
+        }
+        true
+    });
     out
 }
 

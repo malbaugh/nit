@@ -15,6 +15,22 @@ export type Action = {
   /** Runs it, handed the services (an action is data, so it can't ask for them itself). */
   run: (services: ServiceAccessor) => void;
   when?: (services: ServiceAccessor) => boolean;
+  /**
+   * What it acts on, which a screen over the code hides: the diff in front of you (a file opened
+   * outside the review has nothing to comment on either), or the line the cursor is on.
+   */
+  needs?: "diff" | "cursor";
+  /**
+   * Where else it runs. The merge view has its own keys (its group's), a review with nothing in it
+   * no file: of the review's, only what is about the page itself. `pages`: its key works on the
+   * Overview and Commits too, which have no code on screen.
+   */
+  alsoIn?: readonly ("merge" | "empty" | "pages")[];
+  /**
+   * Its key is one the browser has a use for (⌘[ goes Back, out of nit), so it stays taken where
+   * the action can't act, and says this instead.
+   */
+  whenOff?: string;
   /** Keyboard-only helpers (moving the cursor) stay out of the palette. */
   hidden?: boolean;
   /**

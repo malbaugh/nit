@@ -1,15 +1,19 @@
-import { Data, Effect } from "effect";
+import { Effect } from "effect";
 import { createActor, createAsyncLogic, waitFor } from "xstate";
-import type { IDraftsService } from "~/modules/comments/drafts-service";
+import { isYours } from "~/modules/comments/drafts";
+import { type IDraftsService, NotSaved } from "~/modules/comments/drafts-service";
 import type { IReviewService } from "~/modules/review/review-service";
 import { noop } from "~/shared/lib/lifecycle";
+import type { Kept } from "~/shared/lib/storage";
+import { counted } from "~/shared/lib/words";
 import type { PostResult, Refused, Unsure } from "~/shared/server/answers";
 import type { api } from "~/shared/server/api";
-import type { MyReview, ReviewEvent } from "~/shared/server/types";
+import type { MyReview, ReviewEvent } from "~/shared/server/github";
 import type { INotificationService } from "~/shared/services/notification-service";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
-import type { NotPosted, State } from "~/shared/state/state";
+import { type NotPosted, type ReadyGitHub, readyGitHub, type State } from "~/shared/state/state";
+import { keyLabel } from "~/ui/keys";
 import type { IGitHubService } from "./github-service";
 import { type CommentOutcome, isPosting, type ReviewOutcome, reviewPostMachine } from "./review-post-machine";
 
@@ -47,26 +51,13 @@ export type ReviewPostApi = Pick<typeof api, "postReview">;
 /** Where the summary is kept while you write it, so a reload doesn't lose it. */
 export type SummaryStore = { read(): string; write(text: string): void };
 
-/** The summary in this browser's storage, by review; storage that's blocked keeps it for this visit. */
-export function browserSummaryStore(key: string): SummaryStore {
+/** The summary kept in this browser, by review. */
+export function browserSummaryStore(kept: Kept, key: string): SummaryStore {
   return {
-    read: () => {
-      try {
-        return localStorage.getItem(key) ?? "";
-      } catch {
-        return "";
-      }
-    },
-    write: (text) => {
-      try {
-        if (text) localStorage.setItem(key, text);
-        else localStorage.removeItem(key);
-      } catch {}
-    },
+    read: () => kept.read(key) ?? "",
+    write: (text) => kept.keep(key, text || null),
   };
 }
-
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /**
  * The review is on a pull request nit posts to: one it has read, or one on GitHub that git found
@@ -74,10 +65,25 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
  * to (GitLab, Gitea, Bitbucket) a comment is a draft, as in a local review.
  */
 export const onPullRequest = (s: Pick<State, "github" | "data">) =>
-  s.github?.status === "ready" || (!!s.data?.web?.pr && s.data.web.kind === "github");
+  readyGitHub(s) !== null || (!!s.data?.web?.pr && s.data.web.kind === "github");
 
 /** nit has read the pull request, so a comment can post on its own now. */
-export const canPostNow = (s: Pick<State, "github">) => s.github?.status === "ready";
+export const canPostNow = (s: Pick<State, "github">) => readyGitHub(s) !== null;
+
+/** The pull request's author is you: GitHub takes only a comment from its author. */
+export const ownPullRequest = (gh: ReadyGitHub) => !!gh.author && gh.author.login === gh.viewer;
+
+/**
+ * What submitting would post: the verdict (only a comment on your own pull request, whatever was
+ * picked before), how many of your comments, and whether that is nothing at all.
+ */
+export function whatPosts(s: Pick<State, "drafts" | "post" | "reviewSummary" | "reviewVerdict" | "github">) {
+  const gh = readyGitHub(s);
+  const event: ReviewEvent = gh && ownPullRequest(gh) ? "COMMENT" : s.reviewVerdict;
+  const count = s.drafts.filter(isYours).length;
+  const nothing = !count && !s.post.held && !s.reviewSummary.trim() && event === "COMMENT";
+  return { event, count, nothing };
+}
 
 /** How long a post waits for the pull request to be read again before it goes on without it. */
 const RELOAD_WAIT = "5 seconds";
@@ -85,20 +91,13 @@ const RELOAD_WAIT = "5 seconds";
 const failed = (why: string, signIn?: true) =>
   ({ type: "failed", notPosted: { said: "Not posted.", why, ...(signIn ? { signIn } : {}) } }) as const;
 
-/** The comments to post couldn't be saved first, so nothing was sent. */
-class NotSaved extends Data.TaggedError("NotSaved") {}
-
 const UNSURE: NotPosted = {
   said: "This may have posted.",
   why: "nit lost the connection before GitHub's answer came back. Check the pull request before you try again.",
 };
 
 /** Your last review on GitHub, as the page last read it. */
-const lastReview = (s: Pick<State, "github">): MyReview | null =>
-  (s.github?.status === "ready" && s.github.myReview) || null;
-
-/** Whether a draft posts: yours (not an AI proposal waiting for you), with something in it. */
-export const postable = (d: State["drafts"][number]) => !d.proposal && (d.body.trim() !== "" || d.suggestion !== null);
+const lastReview = (s: Pick<State, "github">): MyReview | null => readyGitHub(s)?.myReview ?? null;
 
 export class ReviewPostService implements IReviewPostService {
   /** One post at a time, and what became of the last (`review-post-machine.ts`). */
@@ -160,16 +159,14 @@ export class ReviewPostService implements IReviewPostService {
     if (this._state.get().editing === id) this._drafts.finishEditing(true);
     const draft = this._state.get().drafts.find((d) => d.id === id);
     // Left empty, finishing removed it: nothing to post.
-    if (!draft || !postable(draft)) return;
+    if (!draft || !isYours(draft)) return;
     this._post.send({ type: "COMMENT", id });
     await this._settled();
   }
 
   async submit() {
     const s = this._state.get();
-    const count = s.drafts.filter(postable).length;
-    const nothing = !count && !s.post.held && !s.reviewSummary.trim() && s.reviewVerdict === "COMMENT";
-    if (isPosting(s) || (nothing && canPostNow(s))) return;
+    if (isPosting(s) || (whatPosts(s).nothing && canPostNow(s))) return;
     // A composer left open posts as it stands: what is typed after would be a second comment.
     if (canPostNow(s)) this._drafts.finishEditing();
     this._post.send({ type: "SUBMIT" });
@@ -241,7 +238,7 @@ export class ReviewPostService implements IReviewPostService {
       }
       if (result.submitError) {
         self._notifications.error(
-          `GitHub has your comment in a pending review, but didn't publish it: ${result.submitError} Submit your review (⇧⌘↵) to publish it.`,
+          `GitHub has your comment in a pending review, but didn't publish it: ${result.submitError} Submit your review (${keyLabel("Mod+Shift+Enter")}) to publish it.`,
         );
         return { type: "held" };
       }
@@ -261,7 +258,9 @@ export class ReviewPostService implements IReviewPostService {
   /** Posts the review. Whatever goes wrong is an outcome: it has no other way to fail. */
   private _sendReview(): Effect.Effect<ReviewOutcome> {
     const self = this;
-    const { github: gh, reviewSummary, reviewVerdict } = this._state.get();
+    const s = this._state.get();
+    const { github: gh, reviewSummary } = s;
+    const { event } = whatPosts(s);
     // What the box says stays the box's: the summary as typed is never cleared by a failure.
     const kept = reviewSummary.trim() ? " Your text is kept." : "";
     if (gh?.status !== "ready") {
@@ -270,17 +269,17 @@ export class ReviewPostService implements IReviewPostService {
     }
     return Effect.gen(function* (): Effect.fn.Return<ReviewOutcome, NotSaved | Refused | Unsure> {
       const ids = yield* self._saved();
-      const result = yield* self._send(reviewVerdict, reviewSummary, ids);
+      const result = yield* self._send(event, reviewSummary, ids);
       if (result.submitError) {
         const why = `GitHub holds your comments in a pending review: ${result.submitError} Pick another verdict and submit again.`;
         return { type: "held", notPosted: { said: "Not published.", why } };
       }
       // What GitHub took is up, summary and verdict with it: they are not sent a second time
       // with the comments that are left.
-      self._clearPosted({ reviewSummary, reviewVerdict });
+      self._clearPosted({ reviewSummary, reviewVerdict: s.reviewVerdict });
       const left = result.failed.length;
       if (left) {
-        const said = `${left} of ${plural(left + result.posted.length, "comment")} didn't post.`;
+        const said = `${left} of ${counted(left + result.posted.length, "comment")} didn't post.`;
         return {
           type: "partly",
           notPosted: { said, why: "They're still pending, each saying why." },

@@ -1,0 +1,29 @@
+//! The answers the server puts together itself, for the page's TypeScript: `crate::typescript`
+//! writes them to `web/shared/server/nit.ts`, beside the daemon's.
+
+use nit_app::typescript::Declarations;
+
+pub(crate) fn declare(types: &mut Declarations) {
+    types
+        .add::<super::code::MergeCheck>()
+        .add::<super::code::Definitions>()
+        .add::<super::code::ServerPlaces>()
+        .add::<super::code::Hover>()
+        .add::<super::code::References>()
+        .add::<super::code::OutsideSource>()
+        .add::<super::people::FileOwners>()
+        .add::<super::people::FilePeople>()
+        .add::<super::agent::KnownAgent>()
+        .add::<super::settings::Asked<super::settings::AgentChoices>>()
+        .add::<super::settings::Models>()
+        .add::<super::shape::ReviewMap>()
+        .add::<super::intel::IntelStatus>()
+        .add::<super::plugins::PluginList>()
+        .add::<super::plugins::PluginLog>()
+        .add::<nit_app::conf::page::Listing>()
+        .add::<super::intel::Introduced>()
+        .add::<super::conflicts::Conflicts>()
+        .add::<super::conflicts::ConflictFile>()
+        .add::<super::search::Removed>()
+        .add::<super::drafts::Revert>();
+}

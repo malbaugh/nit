@@ -13,20 +13,14 @@
 //! - A file whose syntax doesn't parse is compared token by token in order, which
 //!   keeps the highlights useful.
 
-use std::cell::RefCell;
-
-use ast_grep_core::tree_sitter::LanguageExt;
 use imara_diff::{Algorithm, Diff, InternedInput};
-use tree_sitter::Parser;
 
-use crate::cols::to_u32;
+use crate::cols::{to_u32, utf16_len};
+use crate::diff_lang::{parse, DiffSyntax};
 use crate::finder::parallel;
-use crate::moves::{moves, Move};
+use crate::moves::{moves, Change, Move};
 use crate::syntax::{self, Atom, Class};
-use crate::{treediff, EngineError, Lang};
-
-/// The languages a diff can be read in: every grammar ast-grep bundles.
-pub use ast_grep_language::SupportLang as DiffLang;
+use crate::{treediff, EngineError};
 
 // Past these a change is a rewrite (highlighting most of it says nothing) or too big to compare.
 const MAX_TOKENS: usize = 4000;
@@ -35,15 +29,6 @@ const MAX_CHANGED: (usize, usize) = (7, 10);
 /// A reworded word in a comment or string shows only its changed letters when it keeps at
 /// least this many of them, at its start or end.
 const MIN_KEPT: usize = 3;
-
-/// One run of removed lines replaced by a run of added lines. Lines are 1-based.
-#[derive(Debug, Clone, Copy)]
-pub struct Change {
-    pub old_line: u32,
-    pub deletions: u32,
-    pub new_line: u32,
-    pub additions: u32,
-}
 
 /// Highlights for a file's diff. `additions` and `deletions` are ranges in line order, three
 /// numbers each: the 1-based line, the column and the length in UTF-16 units.
@@ -66,70 +51,6 @@ pub enum Noise {
     Layout,
     /// The same tokens but for a trailing comma added or dropped.
     Commas,
-}
-
-/// What the syntax diff reads a file with: one of ast-grep's grammars, or SQL or Zig, which
-/// ast-grep has none for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiffSyntax {
-    Grammar(DiffLang),
-    Sql,
-    Zig,
-}
-
-impl DiffSyntax {
-    fn language(self) -> tree_sitter::Language {
-        match self {
-            Self::Grammar(lang) => lang.get_ts_language(),
-            Self::Sql => tree_sitter_sequel::LANGUAGE.into(),
-            Self::Zig => tree_sitter_zig::LANGUAGE.into(),
-        }
-    }
-}
-
-impl From<DiffLang> for DiffSyntax {
-    fn from(lang: DiffLang) -> Self {
-        Self::Grammar(lang)
-    }
-}
-
-/// What a file's diff is read with, by its name; `None` when nit has no grammar for it.
-#[must_use]
-pub fn diff_syntax(path: &str) -> Option<DiffSyntax> {
-    match Lang::from_path(path) {
-        Some(Lang::Sql) => return Some(DiffSyntax::Sql),
-        Some(Lang::Zig) => return Some(DiffSyntax::Zig),
-        _ => {}
-    }
-    diff_language(path).map(DiffSyntax::Grammar)
-}
-
-/// The language nit reads a file in for a diff, by its name: the outline's choice where it has
-/// one (a `.h` is C++ there), else ast-grep's.
-#[must_use]
-pub fn diff_language(path: &str) -> Option<DiffLang> {
-    use ast_grep_core::Language;
-    Lang::from_path(path)
-        .and_then(|lang| {
-            Some(match lang {
-                Lang::TypeScript => DiffLang::TypeScript,
-                Lang::Tsx => DiffLang::Tsx,
-                Lang::JavaScript => DiffLang::JavaScript,
-                Lang::Python => DiffLang::Python,
-                Lang::Go => DiffLang::Go,
-                Lang::Rust => DiffLang::Rust,
-                Lang::Java => DiffLang::Java,
-                Lang::CSharp => DiffLang::CSharp,
-                Lang::Ruby => DiffLang::Ruby,
-                Lang::Php => DiffLang::Php,
-                Lang::Cpp => DiffLang::Cpp,
-                Lang::Shell => DiffLang::Bash,
-                Lang::Css => DiffLang::Css,
-                // Not one of ast-grep's: the diff reads it through [`diff_syntax`].
-                Lang::Sql | Lang::Zig => return None,
-            })
-        })
-        .or_else(|| DiffLang::from_path(path))
 }
 
 fn same_text<'t>(
@@ -318,10 +239,7 @@ fn changed(before: &[Atom], after: &[Atom]) -> Option<(Vec<usize>, Vec<usize>)> 
             .collect()
     };
     let (removed, added) = (indexes(&removed), indexes(&added));
-    let (num, den) = MAX_CHANGED;
-    let mostly = |changed: usize, all: usize| changed * den > all * num;
-    (!(mostly(removed.len(), before.len()) && mostly(added.len(), after.len())))
-        .then_some((removed, added))
+    (!rewrite(removed.len(), before.len(), added.len(), after.len())).then_some((removed, added))
 }
 
 /// Highlight ranges being gathered: the flat table, and where the last range ends in the source.
@@ -480,7 +398,6 @@ fn narrow<'s>(
                 .char_indices()
                 .nth(n - suffix)
                 .map_or(atom.text.len(), |(i, _)| i);
-            let utf16 = |t: &str| to_u32(t.encode_utf16().count());
             let (Some(head), Some(middle)) = (atom.text.get(..start), atom.text.get(start..end))
             else {
                 continue;
@@ -493,30 +410,14 @@ fn narrow<'s>(
                     class: atom.class,
                     line: atom.line,
                     bytes: (atom.bytes.0 + start, atom.bytes.0 + end),
-                    col: atom.col + utf16(head),
-                    len: utf16(middle),
+                    col: atom.col + utf16_len(head),
+                    len: utf16_len(middle),
                     trailing: false,
                 },
             ));
         }
     }
     out
-}
-
-/// Parses with this thread's parser for diffs.
-fn parse(source: &str, lang: DiffSyntax) -> Result<tree_sitter::Tree, EngineError> {
-    thread_local! {
-        static PARSER: RefCell<Parser> = RefCell::new(Parser::new());
-    }
-    PARSER.with_borrow_mut(|parser| {
-        parser
-            .set_language(&lang.language())
-            .map_err(|source| EngineError::DiffLanguage {
-                lang: format!("{lang:?}"),
-                source,
-            })?;
-        parser.parse(source, None).ok_or(EngineError::Parse)
-    })
 }
 
 /// The atoms on lines `start..start + count`.

@@ -1,20 +1,21 @@
+import { openDocs } from "@docs/toc";
 import { type ReactNode, useState } from "react";
 import { CoReviewLine } from "~/modules/ai/ui/CoReviewCard";
-import { ago } from "~/modules/comments/review";
-import { MessageLine, MessageSlot } from "~/modules/comments/ui/Message";
-import { openDocs } from "~/modules/docs/toc";
 import { ReadingList, ReadingListPlace } from "~/modules/files/ui/ReadingList";
 import { Markdown } from "~/modules/markdown/ui/Markdown";
-import { clockOf } from "~/shared/lib/date";
-import type { Check, GitHubState, HostWeb } from "~/shared/server/types";
+import { ago, clockOf } from "~/shared/lib/date";
+import { counted } from "~/shared/lib/words";
+import type { Check } from "~/shared/server/github";
+import type { HostWeb } from "~/shared/server/wire";
 import { appScheme, changeLink, hostName, nitLink } from "~/shared/services/host-links";
 import { IClipboardService } from "~/shared/services/notification-service";
-import { openSheet } from "~/shared/sheets";
+import { openSettings, showPage } from "~/shared/sheets";
 import { useService } from "~/shared/state/service";
-import { type State, setState, useStore } from "~/shared/state/state";
+import { type ReadyGitHub, readyGitHub, type State, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { OneAsk } from "~/ui/EmptyState";
 import { GitPullRequest, Help, InfoCircle, Link, OpenNewWindow, WarningTriangle, XmarkCircle } from "~/ui/icons";
+import { MessageLine, MessageSlot } from "~/ui/Message";
 import { Tooltip } from "~/ui/Tooltip";
 import { IGitHubService } from "../github-service";
 import { MergeTrack } from "./MergeTrack";
@@ -55,7 +56,7 @@ const PR_STATE = {
  * wrote and the checks.
  */
 export function PullRequestButton() {
-  const gh = useStore((s) => (s.github?.status === "ready" ? s.github : null));
+  const gh = useStore(readyGitHub);
   const assumed = useStore((s) => (s.data?.baseAssumed ? s.data : null));
   const known = useStore((s) => s.data?.web?.pr ?? null);
   if (!gh) {
@@ -65,23 +66,22 @@ export function PullRequestButton() {
   return <Standing gh={gh} />;
 }
 
-type Ready = Extract<GitHubState, { status: "ready" }>;
-
-const kindOf = (gh: Ready) => (gh.draft && gh.pr.state === "OPEN" ? "DRAFT" : (gh.pr.state as keyof typeof PR_STATE));
+const kindOf = (gh: ReadyGitHub) =>
+  gh.draft && gh.pr.state === "OPEN" ? "DRAFT" : (gh.pr.state as keyof typeof PR_STATE);
 
 /**
  * An open pull request leads with its checks; any other says what it is, so a merged one never
  * passes for open.
  */
-function Standing({ gh }: { gh: Ready }) {
+function Standing({ gh }: { gh: ReadyGitHub }) {
   return kindOf(gh) === "OPEN" ? <OpenPullRequest gh={gh} /> : <OtherPullRequest gh={gh} />;
 }
 
-function OpenPullRequest({ gh }: { gh: Ready }) {
+function OpenPullRequest({ gh }: { gh: ReadyGitHub }) {
   const { number } = gh.pr;
   const state = overall(gh.checks);
   const failed = gh.checks.filter((c) => c.state === "failure").length;
-  const failing = failed ? `, ${failed} ${failed === 1 ? "check" : "checks"} failed` : "";
+  const failing = failed ? `, ${counted(failed, "check")} failed` : "";
   return (
     <StandingButton
       tip={`Pull request #${number}${state ? ` · ${CHECKS[state]}` : ""}`}
@@ -94,7 +94,7 @@ function OpenPullRequest({ gh }: { gh: Ready }) {
   );
 }
 
-function OtherPullRequest({ gh }: { gh: Ready }) {
+function OtherPullRequest({ gh }: { gh: ReadyGitHub }) {
   const { label, tone } = PR_STATE[kindOf(gh)] ?? PR_STATE.OPEN;
   return (
     <StandingButton
@@ -119,12 +119,12 @@ function StandingButton({
   tone: string;
   children: ReactNode;
 }) {
-  const open = useStore((s) => s.prOpen);
+  const open = useStore((s) => s.page === "overview");
   return (
     <Tooltip label={tip}>
       <button
         type="button"
-        onClick={() => openSheet("pr")}
+        onClick={() => showPage("overview")}
         aria-pressed={open}
         data-pr
         aria-label={label}
@@ -164,7 +164,7 @@ const PanelButton = ({ number, label }: { number: number; label: string }) => (
  * too, from the pull request as you last saw it: only the list is then still to come.
  */
 export function Overview() {
-  const gh = useStore((s) => (s.github?.status === "ready" ? s.github : null));
+  const gh = useStore(readyGitHub);
   const hasFiles = useStore((s) => s.files.length > 0);
   const isLoading = useStore((s) => s.data === null);
   const hasList = hasFiles || isLoading;
@@ -193,7 +193,7 @@ export function Overview() {
 }
 
 /** The change's title, and what its author says of it; or why there is nothing here. */
-function Description({ gh }: { gh: Ready | null }) {
+function Description({ gh }: { gh: ReadyGitHub | null }) {
   const branch = useStore((s) => s.data?.branch);
   return (
     <div className="px-3 pt-4 pb-6">
@@ -228,7 +228,7 @@ function NoPullRequest() {
  * rest to itself, which is more than it reads well at. With the list beside it (@5xl/main), the list
  * needs that room: the pane is then as wide as the one beside the code, and where it is.
  */
-function BeforeItMerges({ gh, hasList }: { gh: Ready; hasList: boolean }) {
+function BeforeItMerges({ gh, hasList }: { gh: ReadyGitHub; hasList: boolean }) {
   const rail = useStore((s) => s.widths.outline);
   return (
     <aside
@@ -247,7 +247,7 @@ function BeforeItMerges({ gh, hasList }: { gh: Ready; hasList: boolean }) {
 }
 
 /** How the pull request stands, who opened it and when, and the ways to it. */
-function Byline({ gh }: { gh: Ready }) {
+function Byline({ gh }: { gh: ReadyGitHub }) {
   const state = PR_STATE[kindOf(gh)];
   return (
     <header className="sticky top-0 z-20 flex h-9 items-center gap-2.5 bg-page pr-1.5 pl-3 text-caption whitespace-nowrap text-ink-3 shadow-hairline-b">
@@ -260,7 +260,7 @@ function Byline({ gh }: { gh: Ready }) {
       <span className="flex min-w-0 items-center gap-1.5">
         {gh.author?.avatar ? <img src={gh.author.avatar} alt="" className="size-4 rounded-full" /> : null}
         {gh.author ? <span className="truncate font-medium text-ink-2">{gh.author.login}</span> : null}
-        {ago(gh.openedAt)}
+        {gh.openedAt === null ? null : ago(gh.openedAt)}
       </span>
       <span className="flex-1" />
       <span className="flex shrink-0 items-center">
@@ -276,7 +276,7 @@ function Byline({ gh }: { gh: Ready }) {
             <OpenNewWindow width={14} height={14} />
           </a>
         </Tooltip>
-        <IconButton size="sm" label="Docs: the pull request" keys="F1" onClick={() => openDocs("pull-request")}>
+        <IconButton size="sm" label="Docs: the pull request" action="docs" onClick={() => openDocs("pull-request")}>
           <Help />
         </IconButton>
       </span>
@@ -337,11 +337,7 @@ function Unread({ web }: { web: HostWeb }) {
         <OneAsk
           title="Sign in to GitHub to see this pull request"
           action={
-            <Button
-              tone="primary"
-              size="sm"
-              onClick={() => setState({ settingsOpen: true, settingsSection: "github" })}
-            >
+            <Button tone="primary" size="sm" onClick={() => openSettings("connections")}>
               Sign in to GitHub
             </Button>
           }
@@ -384,7 +380,7 @@ const FLAG = {
 
 /** What a CI check said about these lines, under them. */
 export function CheckAnnotationRow({ id }: { id: string }) {
-  const a = useStore((s) => (s.github?.status === "ready" ? s.github.annotations.find((x) => x.id === id) : null));
+  const a = useStore((s) => readyGitHub(s)?.annotations.find((x) => x.id === id) ?? null);
   if (!a) return null;
   const l = FLAG[a.level];
   return (

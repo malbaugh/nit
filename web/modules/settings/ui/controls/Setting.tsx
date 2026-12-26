@@ -1,15 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { notifyManager, useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { reasonOf } from "~/shared/server/answers";
-import { api, type ConfigSetting } from "~/shared/server/api";
+import { api } from "~/shared/server/api";
+import type { ConfigSetting } from "~/shared/server/nit";
 import { configQuery, queryClient } from "~/shared/server/query";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService, useServices } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
 import { Switch } from "~/ui/Field";
 import { Select } from "~/ui/Select";
+import { useWork } from "~/ui/use-work";
 import type { Def, Value } from "../../settings-defs";
-import { useSwitchNotSaved } from "../pages/ai/Learned";
 import { Segmented, Stepper, TextField } from "./fields";
 import { Row } from "./layout";
 
@@ -24,7 +25,8 @@ export function Setting({ def, example, before }: { def: Def; example?: ReactNod
   const reset = async () => {
     if (!entry || !def.configKey) return def.set(def.default, services);
     try {
-      await resetKey(def.configKey);
+      // Out of the file, so its default applies.
+      await saveKey(def.configKey, null);
       // The default applies here through the definition, whatever kind it is: the server's push
       // carries preferences and the theme only, and a default it is sent isn't written to the file.
       def.set(def.default, services);
@@ -38,12 +40,12 @@ export function Setting({ def, example, before }: { def: Def; example?: ReactNod
       doc={def.doc}
       more={def.more}
       example={example}
-      keys={def.keys}
+      action={def.action}
       configKey={def.configKey}
       error={entry?.error}
       find={def.find}
       changed={value !== def.default || !!entry?.changed}
-      onReset={() => void reset()}
+      onReset={reset}
     >
       {before}
       <Control def={def} value={value} />
@@ -74,8 +76,7 @@ function Control({ def, value }: { def: Def; value: Value }) {
 /**
  * `~/.config/nit/config.toml` as the server lists it for Settings: the file, what is wrong in it,
  * and every setting by its key with its default, whether it is changed, and its own problem
- * (crates/nit/src/app/conf.rs `listing`). A nit without the route answers nothing, and Settings
- * then compares with the page's own defaults.
+ * (crates/nit-app/src/conf/page.rs `listing`).
  */
 export function useConfig() {
   return useQuery(configQuery).data;
@@ -90,21 +91,55 @@ export function useEntry(key: string | undefined): ConfigSetting | undefined {
 /** The file changed (a setting was saved, or reset): ask again. */
 export const refreshConfig = () => void queryClient.invalidateQueries({ queryKey: configQuery.queryKey });
 
-/** Takes a setting's key out of the file, so its default applies; the server sends the page the new value. */
-export async function resetKey(key: string) {
-  const entry = await api.setConfig(key, null);
+/** Writes a setting's key in the file, or takes it out (null), and shows it as the server then has it. */
+async function saveKey(key: string, value: unknown) {
+  const entry = await api.setConfig(key, value);
   queryClient.setQueryData(configQuery.queryKey, (c) =>
     c ? { ...c, entries: c.entries.map((e) => (e.key === key ? { ...e, ...entry } : e)) } : c,
   );
 }
 
+/** Queries tell their readers of a new value a moment after it is in: this is when they have been told. */
+const readersAreTold = () => new Promise<void>((done) => notifyManager.schedule(done));
+
+/**
+ * A switch the server keeps: it moves at once, and stays moved while `save` runs; then it is where
+ * the server has it (`on`), so a failure, said in a toast, puts it back.
+ */
+export function SavedSwitch({
+  label,
+  on,
+  save,
+  disabled,
+}: {
+  label: string;
+  on: boolean;
+  save: (on: boolean) => Promise<unknown>;
+  disabled?: boolean;
+}) {
+  const saving = useWork();
+  const notifications = useService(INotificationService);
+  const set = (value: boolean) =>
+    saving.start(
+      () =>
+        save(value)
+          .catch((e) =>
+            notifications.error(`Couldn't turn ${value ? "on" : "off"} “${label}”`, {
+              why: reasonOf(e),
+              again: () => set(value),
+            }),
+          )
+          .then(readersAreTold),
+      value ? "on" : "off",
+    );
+  const shown = saving.isWorking ? saving.of === "on" : on;
+  return <Switch on={shown} onChange={set} label={label} disabled={disabled} />;
+}
+
 /** A config value that is on when it is `true`. */
 const isTrue = (v: unknown) => v === true;
 
-/**
- * A switch for a setting of config.toml alone (no preference behind it): it moves at once, and a
- * failure, or the file's answer, puts it where the file has it. `on` reads the file's value.
- */
+/** A switch for a setting of config.toml alone (no preference behind it). `on` reads the file's value. */
 export function ConfigSwitch({
   configKey,
   label,
@@ -127,23 +162,14 @@ export function ConfigSwitch({
   disabled?: boolean;
 }) {
   const entry = useEntry(configKey);
-  const [flipped, setFlipped] = useState<boolean>();
-  const notSaved = useSwitchNotSaved();
   if (!entry) return null;
-  const set = async (value: boolean) => {
-    setFlipped(value);
-    try {
-      await api.setConfig(configKey, value);
-    } catch (e) {
-      notSaved(label, value, e, () => void set(value));
-    }
-    refreshConfig();
+  const save = async (value: boolean) => {
+    await saveKey(configKey, value);
     after?.();
-    setFlipped(undefined);
   };
   return (
     <Row label={label} doc={doc} more={more} configKey={configKey} find={find}>
-      <Switch on={flipped ?? on(entry.value)} onChange={(v) => void set(v)} label={label} disabled={disabled} />
+      <SavedSwitch label={label} on={on(entry.value)} save={save} disabled={disabled} />
     </Row>
   );
 }

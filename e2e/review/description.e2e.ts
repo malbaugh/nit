@@ -19,27 +19,26 @@ const DESCRIPTION = [
 test("a description's diff block is coloured like the diff, and a wide block scrolls inside itself", async ({
   shop,
   github,
-  screen,
-  browser,
+  page,
 }) => {
   const repo = shop.repo({ "total.ts": "total\n" }, { "total.ts": "total in cents\n" });
   github.description = DESCRIPTION;
   await shop.review(repo);
-  await screen.getByRole("tab", { name: "Overview" }).click();
-  const panel = screen.getByRole("region", { name: "Overview" });
+  await page.getByRole("tab", { name: "Overview" }).click();
+  const panel = page.getByRole("region", { name: "Overview" });
   await expect(panel).toContainText("Totals round to cents once, at the end.");
 
-  const added = browser.locator('pre.diff .line[data-kind="add"]');
-  const removed = browser.locator('pre.diff .line[data-kind="del"]');
+  const added = page.locator('pre.diff .line[data-kind="add"]');
+  const removed = page.locator('pre.diff .line[data-kind="del"]');
   await expect(added).toHaveCount(2);
   await expect(removed).toHaveCount(1);
-  await expect(browser.locator('pre.diff .line[data-kind="context"]')).toHaveText("export default total;");
+  await expect(page.locator('pre.diff .line[data-kind="context"]')).toHaveText("export default total;");
 
   // A long diff line wraps: its block never scrolls sideways.
-  await expect(browser.locator(".code-frame").nth(1)).not.toHaveAttribute("data-more-after");
+  await expect(page.locator(".code-frame").nth(1)).not.toHaveAttribute("data-more-after");
   // Nothing in the panel runs past its edge: only a diagram scrolls, inside itself.
   expect(
-    await browser.evaluate(() => {
+    await page.evaluate(() => {
       let body = document.querySelector(".doc")?.parentElement;
       while (body && getComputedStyle(body).overflowY !== "auto") body = body.parentElement;
       return body ? body.scrollWidth - body.clientWidth : -1;
@@ -47,9 +46,9 @@ test("a description's diff block is coloured like the diff, and a wide block scr
   ).toBe(0);
 
   // The wide block fades on the side that hides more: first the end, then, scrolled, the start.
-  const wide = browser.locator(".code-frame").first();
+  const wide = page.locator(".code-frame").first();
   await expect(wide).toHaveAttribute("data-more-after", "true");
-  await browser.evaluate(() => {
+  await page.evaluate(() => {
     const el = document.querySelector(".code-frame");
     if (el) el.scrollLeft = el.scrollWidth;
     return null;
@@ -58,17 +57,12 @@ test("a description's diff block is coloured like the diff, and a wide block scr
   await expect(wide).not.toHaveAttribute("data-more-after");
 });
 
-test("a description is formatted the first time it's drawn, its code coloured", async ({
-  shop,
-  github,
-  screen,
-  browser,
-}) => {
+test("a description is formatted the first time it's drawn, its code coloured", async ({ shop, github, page }) => {
   const repo = shop.repo({ "total.ts": "total\n" }, { "total.ts": "const total = 1;\n" });
   github.description = "**Totals** round once.\n\n```ts\nconst total: number = 1;\n```";
   await shop.review(repo);
   // What the panel shows in each frame from here on, each state once.
-  await browser.evaluate(() => {
+  await page.evaluate(() => {
     const states: string[] = [];
     Object.assign(window, { states });
     const look = () => {
@@ -84,9 +78,9 @@ test("a description is formatted the first time it's drawn, its code coloured", 
     look();
     return null;
   });
-  await screen.getByRole("tab", { name: "Overview" }).click();
-  await expect(browser.locator('section[aria-label="Overview"] [data-code]')).toBeVisible();
-  expect(await browser.evaluate(() => (window as unknown as { states: string[] }).states)).toEqual([
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await expect(page.locator('section[aria-label="Overview"] [data-code]')).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { states: string[] }).states)).toEqual([
     "formatted, coloured",
   ]);
 });
@@ -94,17 +88,16 @@ test("a description is formatted the first time it's drawn, its code coloured", 
 test("the line between two panes runs their whole height, beside a pinned header too", async ({
   shop,
   github,
-  browser,
-  screen,
+  page,
 }) => {
   const repo = shop.repo({ "total.ts": "total\n" }, { "total.ts": "total in cents\n" });
   github.description = DESCRIPTION;
   await shop.review(repo);
-  await screen.getByRole("tab", { name: "Overview" }).click();
-  await expect(screen.getByRole("region", { name: "Overview" })).toBeVisible();
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await expect(page.getByRole("region", { name: "Overview" })).toBeVisible();
 
   // The pane's edge is what you drag: wherever a header lay over it, it couldn't be.
-  const covered = await browser.evaluate(() => {
+  const covered = await page.evaluate(() => {
     const pane = document.querySelector('aside[aria-label="Files"]')!.getBoundingClientRect();
     const at = Array.from({ length: Math.floor(pane.height / 8) }, (_, i) => pane.top + 4 + i * 8);
     return at.filter((y) => !document.elementFromPoint(pane.right + 1, y)?.closest('[role="separator"]'));

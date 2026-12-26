@@ -5,9 +5,8 @@
 //! between runs by the file's content, so a file is parsed once however many branches,
 //! worktrees and restarts read it.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::SystemTime;
 
 use tree_sitter::Node;
@@ -143,19 +142,6 @@ pub fn keep(store: Box<dyn Kept>) {
     let _ = KEPT.set(store);
 }
 
-/// A kind as the symbols carry it: one copy of each, for as long as nit runs. There are a few
-/// dozen kinds.
-fn kind(name: &str) -> &'static str {
-    static KINDS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let mut kinds = KINDS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(known) = kinds.iter().find(|k| **k == name) {
-        return known;
-    }
-    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
-    kinds.push(leaked);
-    leaked
-}
-
 impl Facts {
     /// The facts as bytes: numbers little-endian, text with its length first.
     fn encode(&self) -> Vec<u8> {
@@ -214,7 +200,7 @@ impl Facts {
         let mut definitions = Vec::with_capacity(count.min(bytes.len() / 32));
         for _ in 0..count {
             let name = text(&mut bytes)?.to_owned();
-            let kind = kind(text(&mut bytes)?);
+            let kind = crate::lang::symbol_kind(text(&mut bytes)?);
             let mut at = [0; 6];
             for n in &mut at {
                 *n = number(&mut bytes)?;
@@ -245,23 +231,31 @@ impl Facts {
     }
 }
 
-struct Entry {
-    stamp: (SystemTime, u64),
-    facts: Arc<Facts>,
-    used: u64,
-}
+/// A file's place and when it was last written, with its size: a file written since is
+/// another key, and its old facts age out.
+type Key = (PathBuf, (SystemTime, u64));
 
-#[derive(Default)]
-struct Cache {
-    entries: HashMap<PathBuf, Entry>,
-    bytes: usize,
-    clock: u64,
-}
+/// Facts by file, weighed by their size, least recently used out first. Concurrent asks for
+/// one file parse it once.
+static CACHE: LazyLock<moka::sync::Cache<Key, Arc<Facts>>> = LazyLock::new(|| {
+    moka::sync::Cache::builder()
+        .max_capacity(BUDGET as u64)
+        .weigher(|_: &Key, facts: &Arc<Facts>| u32::try_from(facts.size()).unwrap_or(u32::MAX))
+        .eviction_policy(moka::policy::EvictionPolicy::lru())
+        .build()
+});
 
-static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+/// A file's text as it is on disk; undecodable bytes are replaced, as a browser would.
+pub(crate) fn read_text(root: &Path, path: &str) -> Option<String> {
+    let bytes = std::fs::read(root.join(path)).ok()?;
+    Some(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
+}
 
 fn read(root: &Path, path: &str, lang: Lang) -> Option<Facts> {
-    let source = crate::finder::read(root, path)?;
+    let source = read_text(root, path)?;
     let kept = KEPT.get();
     let known = kept
         .and_then(|k| k.get(source.as_bytes(), lang.name()))
@@ -296,10 +290,8 @@ fn parse(source: &str, lang: Lang) -> Option<Facts> {
             (to_u32(name.len()) & LENGTH) | written << WRITTEN | if called { CALLED } else { 0 },
         ]);
     });
-    let mut definitions = symbols::collect(&grammar.definitions, tree.root_node(), source, None);
-    if lang == Lang::Sql {
-        symbols::sql_by_text(source, &mut definitions);
-    }
+    let definitions =
+        symbols::definitions(&grammar.definitions, lang, tree.root_node(), source, None);
     Some(Facts {
         identifiers: table,
         definitions,
@@ -312,51 +304,38 @@ pub(crate) fn of(root: &Path, path: &str, lang: Lang) -> Option<Arc<Facts>> {
     let full = root.join(path);
     let meta = std::fs::metadata(&full).ok()?;
     let stamp = (meta.modified().ok()?, meta.len());
-    {
-        let mut guard = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-        let cache = guard.get_or_insert_with(Cache::default);
-        cache.clock += 1;
-        let now = cache.clock;
-        if let Some(entry) = cache.entries.get_mut(&full).filter(|e| e.stamp == stamp) {
-            entry.used = now;
-            return Some(Arc::clone(&entry.facts));
-        }
-    }
-    // Parsed outside the lock: other threads keep working on other files.
-    let facts = Arc::new(read(root, path, lang)?);
-    let size = facts.size();
-    let mut guard = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    let cache = guard.get_or_insert_with(Cache::default);
-    cache.clock += 1;
-    let entry = Entry {
-        stamp,
-        facts: Arc::clone(&facts),
-        used: cache.clock,
-    };
-    if let Some(old) = cache.entries.insert(full, entry) {
-        cache.bytes -= old.facts.size();
-    }
-    cache.bytes += size;
-    while cache.bytes > BUDGET {
-        // Least recently used first. A scan is fine: evictions are rare and entries few.
-        let Some(oldest) = cache
-            .entries
-            .iter()
-            .min_by_key(|(_, e)| e.used)
-            .map(|(p, _)| p.clone())
-        else {
-            break;
-        };
-        if let Some(gone) = cache.entries.remove(&oldest) {
-            cache.bytes -= gone.facts.size();
-        }
-    }
-    Some(facts)
+    CACHE.optionally_get_with((full, stamp), || read(root, path, lang).map(Arc::new))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
+
+    #[test]
+    fn the_facts_kept_stay_within_their_budget() {
+        // 1,500 files of 2,000 identifiers each: about 36 MB of facts for a 24 MB budget.
+        let dir = tempfile::tempdir().unwrap();
+        let body = (0..2000).fold(String::new(), |mut body, i| {
+            let _ = write!(body, "v{i};");
+            body
+        });
+        for n in 0..1500 {
+            std::fs::write(
+                dir.path().join(format!("f{n}.rs")),
+                format!("fn f{n}() {{ {body} }}\n"),
+            )
+            .unwrap();
+        }
+        for n in 0..1500 {
+            assert!(of(dir.path(), &format!("f{n}.rs"), Lang::Rust).is_some());
+        }
+        CACHE.run_pending_tasks();
+        assert!(CACHE.weighted_size() <= BUDGET as u64);
+        // A file read again unchanged is the one kept.
+        let again = || of(dir.path(), "f1499.rs", Lang::Rust).unwrap();
+        assert!(Arc::ptr_eq(&again(), &again()));
+    }
 
     #[test]
     fn facts_come_back_from_their_bytes_and_nothing_else_does() {

@@ -58,57 +58,103 @@
         (() => {
           const path = location.pathname;
           const panel = new URLSearchParams(location.search).get("panel");
-          const kept = (storage, key) => {
+          const parsed = (text) => {
             try {
-              return JSON.parse(window[storage].getItem(key));
+              return JSON.parse(text);
             } catch {
-              return null; // no storage, or something else wrote there
+              return null; // something else wrote there
+            }
+          };
+          // As shared/lib/storage.ts keeps it: IndexedDB answers only later, so `then` is called with the value.
+          // A change it may not have yet waits in this tab's storage, which answers at once.
+          const readKept = (key, then) => {
+            try {
+              const waiting = sessionStorage.getItem(`nit.unsaved:${key}`);
+              if (waiting !== null) return then(parsed(waiting));
+            } catch {
+              // no storage
+            }
+            try {
+              const open = indexedDB.open("nit-kept");
+              open.onupgradeneeded = () => open.result.createObjectStore("kept");
+              open.onerror = () => then(null);
+              open.onsuccess = () => {
+                const db = open.result;
+                const done = (value) => {
+                  db.close();
+                  then(value);
+                };
+                try {
+                  const read = db.transaction("kept").objectStore("kept").get(key);
+                  read.onsuccess = () => done(read.result ?? null);
+                  read.onerror = () => done(null);
+                } catch {
+                  done(null);
+                }
+              };
+            } catch {
+              then(null); // IndexedDB is turned off
             }
           };
           const isReview = path.startsWith("/r/");
-          // As shared/state/last-seen.ts reads it.
-          const isSeen = isReview && Date.now() - (kept("localStorage", `nit.seen:${path}`)?.at ?? 0) < 86_400_000;
-          // Settings covers the review it is opened over.
-          const isFramed = isSeen && panel !== "settings";
-          document.querySelector(isFramed ? ".loader" : ".first-frame").remove();
-          if (!isFramed) {
-            const loader = document.querySelector(".loader");
-            // As shared/state/last-seen.ts reads it.
-            const opened = kept("sessionStorage", "nit.opened");
-            if (opened?.path === path && opened.steps.length) {
-              loader.dataset.shown = "";
-              const loading = loader.querySelector("li");
-              for (const { label, detail, ms } of opened.steps) {
-                const step = document.createElement("li");
-                step.dataset.still = "";
-                step.innerHTML =
-                  '<svg class="loader-mark" viewBox="0 0 256 256" fill="currentColor"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg><span class="loader-label"></span><span class="loader-detail"></span><span class="loader-time"></span>';
-                const [, name, about, time] = step.children;
-                name.textContent = label;
-                about.textContent = detail ?? "";
-                time.textContent = `${((ms ?? 0) / 1000).toFixed(1)}s`;
-                loading.before(step);
+          const frame = document.querySelector(".first-frame");
+          if (!isReview) return start(false);
+          // Until it is known whether the review was seen, the loader (shown only if this is slow) waits alone.
+          frame.style.display = "none";
+          // As shared/state/last-seen.ts reads it. The page may have drawn itself first.
+          readKept(`nit.seen:${path}`, (seen) => {
+            if (frame.isConnected) start(Date.now() - (parsed(seen)?.at ?? 0) < 86_400_000);
+          });
+
+          function start(isSeen) {
+            // Settings covers the review it is opened over.
+            const isFramed = isSeen && panel !== "settings";
+            document.querySelector(isFramed ? ".loader" : ".first-frame").remove();
+            if (!isFramed) {
+              const loader = document.querySelector(".loader");
+              let opened = null;
+              try {
+                // As shared/state/last-seen.ts reads it.
+                opened = JSON.parse(sessionStorage.getItem("nit.opened"));
+              } catch {
+                // no storage, or something else wrote there
               }
-            } else if (isReview || path.includes("/pull/")) loader.style.animationDelay = "150ms";
-            return;
+              if (opened?.path === path && opened.steps.length) {
+                loader.dataset.shown = "";
+                const loading = loader.querySelector("li");
+                for (const { label, detail, ms } of opened.steps) {
+                  const step = document.createElement("li");
+                  step.dataset.still = "";
+                  step.innerHTML =
+                    '<svg class="loader-mark" viewBox="0 0 256 256" fill="currentColor"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg><span class="loader-label"></span><span class="loader-detail"></span><span class="loader-time"></span>';
+                  const [, name, about, time] = step.children;
+                  name.textContent = label;
+                  about.textContent = detail ?? "";
+                  time.textContent = `${((ms ?? 0) / 1000).toFixed(1)}s`;
+                  loading.before(step);
+                }
+              } else if (isReview || path.includes("/pull/")) loader.style.animationDelay = "150ms";
+              return;
+            }
+            frame.style.display = "";
+            // As initialLayout (shared/services/layout-service.ts) reads it.
+            const layout = window.nitLayout ?? {};
+            const isWide = !matchMedia("(max-width: 1099px)").matches;
+            const beside = panel === "review" || panel === "ai";
+            const page = panel === "pr" || panel === "commits";
+            const draw = (pane, isShown, width) => {
+              const el = document.querySelector(`[data-pane="${pane}"]`);
+              if (isWide && isShown) el.style.width = `${width}px`;
+              else el.remove();
+            };
+            // As isCodeInAddress (shared/state/address.ts) reads it.
+            if (window.nitPrefs?.focus && !panel && !new URLSearchParams(location.search).has("search")) {
+              frame.dataset.focus = "";
+              return;
+            }
+            draw("files", layout.sidebar ?? true, layout.files ?? 272);
+            draw("outline", beside || ((layout.outlineOpen ?? true) && !page), layout.outline ?? 320);
           }
-          // As initialLayout (shared/services/layout-service.ts) reads it.
-          const layout = window.nitLayout ?? {};
-          const isWide = !matchMedia("(max-width: 1099px)").matches;
-          const beside = panel === "review" || panel === "ai";
-          const page = panel === "pr" || panel === "commits";
-          const draw = (pane, isShown, width) => {
-            const el = document.querySelector(`[data-pane="${pane}"]`);
-            if (isWide && isShown) el.style.width = `${width}px`;
-            else el.remove();
-          };
-          // As isCodeInAddress (shared/state/last-seen.ts) reads it.
-          if (window.nitPrefs?.focus && !panel && !new URLSearchParams(location.search).has("search")) {
-            document.querySelector(".first-frame").dataset.focus = "";
-            return;
-          }
-          draw("files", layout.sidebar ?? true, layout.files ?? 272);
-          draw("outline", beside || ((layout.outlineOpen ?? true) && !page), layout.outline ?? 320);
         })();
       </script>
     </div>

@@ -145,10 +145,7 @@ impl Products {
             released_at: RELEASED_AT
                 .and_then(|seconds| seconds.trim().parse::<i64>().ok())
                 .map(|seconds| seconds * 1000),
-            local: !LIVE
-                && !STAND_IN
-                && !KEYED
-                && std::env::var_os("NIT_REQUIRE_KEY").is_none_or(|v| v.is_empty() || v == "0"),
+            local: !LIVE && !STAND_IN && !KEYED && !crate::env::require_key(),
         }
     }
 
@@ -172,6 +169,7 @@ impl Products {
 
 /// Why nit is Pro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(tag = "reason", rename_all = "kebab-case")]
 pub enum ProReason {
     #[serde(rename_all = "camelCase")]
@@ -196,6 +194,7 @@ pub enum ProReason {
 
 /// Why the AI features are locked: what the page and the command line say.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(tag = "locked", rename_all = "kebab-case")]
 pub enum Locked {
     /// No key on this device: a key, from the subscription or its free trial, turns AI on.
@@ -243,6 +242,7 @@ impl std::fmt::Display for Locked {
 
 /// Community or Pro, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(tag = "edition", rename_all = "lowercase")]
 pub enum Edition {
     Pro(ProReason),
@@ -768,6 +768,18 @@ impl License {
             self.checked(),
             self.dodo.products.released_at,
         )
+    }
+
+    /// A licence whose AI is never locked, as in a build of your own: for tests elsewhere in nit
+    /// that aren't about the licence.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn unlocked_for_tests(store: Arc<Store>) -> Self {
+        let products = Products {
+            local: true,
+            ..Products::built()
+        };
+        Self::with(store, secrets(), products, Box::new(now_ms))
     }
 
     /// A key activated just now and vouched for, without Dodo: for tests elsewhere in nit that

@@ -81,7 +81,7 @@ export function Toasts() {
                 {buttons(look, t.actionProps)}
                 {look.kind === "undo" ? (
                   <span className="flex h-6 shrink-0 items-center">
-                    <Kbd k="Mod+z" quiet />
+                    <Kbd action="undo" quiet />
                   </span>
                 ) : null}
                 {/* One that stays has its × in the row; one that goes shows it at the corner, only

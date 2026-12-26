@@ -1,9 +1,12 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
+import { counted } from "~/shared/lib/words";
 import type { INotificationService } from "~/shared/services/notification-service";
 import { hiddenChangeKindsOf } from "~/shared/services/preferences-service";
+import { atSettings } from "~/shared/sheets";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
 import type { State } from "~/shared/state/state";
+import { fileIndexOf } from "./patch-files";
 import type { IReviewService } from "./review-service";
 
 /** The store's fields this service owns (viewed marks), and what it reads to order and set files aside. */
@@ -19,7 +22,7 @@ export type ViewedSlice = Pick<
   | "data"
   | "rev"
   | "settingsOpen"
-  | "settingsSection"
+  | "settingsPage"
 >;
 
 /** Whether the file list sets this file aside (Hide generated / tests / docs / viewed). */
@@ -135,12 +138,32 @@ export function fileOrderOf(s: Pick<State, "files" | "prefs" | "data">): readonl
   const guide = s.prefs.guided ? s.data?.guide : null;
   const kept = orderFor.get(s.files);
   if (kept && kept.guide === guide) return kept.out;
-  const indexByName = new Map(s.files.map((f, i) => [f.name, i]));
   const out = guide
-    ? guide.flatMap((chapter) => chapter.files.flatMap((name) => indexByName.get(name) ?? []))
+    ? guide.flatMap((chapter) =>
+        chapter.files.flatMap((name) => {
+          const index = fileIndexOf(s.files, name);
+          return index === -1 ? [] : [index];
+        }),
+      )
     : s.files.map((_, i) => i);
   orderFor.set(s.files, { guide, out });
   return out;
+}
+
+/** The file order without the files the list sets aside: what the rail draws, and j goes through. */
+export function shownOrderOf(s: Pick<State, "files" | "prefs" | "data" | "categories" | "viewed">): number[] {
+  return fileOrderOf(s).filter((i) => !isFileSetAside(s.files[i].name, s));
+}
+
+/**
+ * Every other file of `order`, nearest first going `direction` from `index`, round the list's ends:
+ * what j, k, the next unviewed and the next changed go through, and what is prepared for them.
+ * From a file not in the order, forward starts at the first and back at the last.
+ */
+export function ringFrom(order: readonly number[], index: number, direction: 1 | -1): number[] {
+  const at = order.indexOf(index);
+  const ring = [...order.slice(at + 1), ...order.slice(0, Math.max(at, 0))];
+  return direction === 1 ? ring : ring.reverse();
 }
 
 /** The files j, k and v open from the one at `index`: the next, the previous and the next unviewed. */
@@ -149,14 +172,13 @@ export function neighboursOf(
   s: Pick<State, "files" | "prefs" | "data" | "categories" | "viewed">,
 ): number[] {
   const order = fileOrderOf(s);
-  const at = order.indexOf(index);
-  if (at === -1) return [];
-  const isShown = (i: number) => !isFileSetAside(s.files[i].name, s);
-  const [before, after] = [order.slice(0, at), order.slice(at + 1)];
-  // Each goes round the list's ends.
-  const ahead = [...after, ...before];
+  if (!order.includes(index)) return [];
+  const shown = new Set(shownOrderOf(s));
+  const isShown = (i: number) => shown.has(i);
+  // The files j, k and the next unviewed would open: the same rings the keys go round.
+  const ahead = ringFrom(order, index, 1);
   const unviewed = ahead.find((i) => isShown(i) && !s.viewed.has(s.files[i].name));
-  const back = [...before, ...after].findLast((i) => stopsAt(s.files[i].name, -1, s));
+  const back = ringFrom(order, index, -1).find((i) => stopsAt(s.files[i].name, -1, s));
   const found = [ahead.find(isShown), back, unviewed].filter((i) => i !== undefined);
   return [...new Set(found)];
 }
@@ -192,7 +214,6 @@ export interface IViewedService {
 export const IViewedService = createServiceId<IViewedService>("viewedService");
 
 const SAVE_FAILED = "Couldn't save viewed state. Is nit still running?";
-const plural = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
 
 export class ViewedService implements IViewedService {
   constructor(
@@ -217,7 +238,7 @@ export class ViewedService implements IViewedService {
   sayRefused(reason: string) {
     this._notifications.notify(`GitHub didn't take your viewed files: ${reason}`, {
       label: "Settings",
-      run: () => this._state.set({ settingsOpen: true, settingsSection: "github" }),
+      run: () => this._state.set(atSettings("connections")),
     });
   }
 
@@ -246,7 +267,7 @@ export class ViewedService implements IViewedService {
     const paths = listedOf(s).shown.filter((n) => !s.viewed.has(n));
     if (!paths.length) return this._notifications.notify("Every file the list shows is viewed already.");
     this.markViewed(paths, true);
-    this._notifications.info(`Marked ${plural(paths.length)} viewed`, () => this.markViewed(paths, false));
+    this._notifications.info(`Marked ${counted(paths.length, "file")} viewed`, () => this.markViewed(paths, false));
   }
 
   clearViewed() {
@@ -254,15 +275,14 @@ export class ViewedService implements IViewedService {
     const paths = s.files.map((f) => f.name).filter((n) => s.viewed.has(n));
     if (!paths.length) return this._notifications.notify("No file is marked viewed.");
     this.markViewed(paths, false);
-    this._notifications.info(`Took the viewed mark off ${plural(paths.length)}`, () => this.markViewed(paths, true));
+    this._notifications.info(`Took the viewed mark off ${counted(paths.length, "file")}`, () =>
+      this.markViewed(paths, true),
+    );
   }
 
   openAdjacentFile(direction: 1 | -1) {
     const s = this._state.get();
-    const order = fileOrderOf(s);
-    const at = order.indexOf(s.current);
-    const ring = [...order.slice(at + 1), ...order.slice(0, Math.max(at, 0))];
-    const pick = (direction === 1 ? ring : ring.reverse()).find((i) => stopsAt(s.files[i].name, direction, s));
+    const pick = ringFrom(fileOrderOf(s), s.current, direction).find((i) => stopsAt(s.files[i].name, direction, s));
     if (pick !== undefined) this._review.openFile(pick);
   }
 
@@ -289,8 +309,6 @@ export class ViewedService implements IViewedService {
 
   private _nextAfterOpen(is: (name: string) => boolean) {
     const s = this._state.get();
-    const order = fileOrderOf(s);
-    const at = order.indexOf(s.current);
-    return [...order.slice(at + 1), ...order.slice(0, at + 1)].find((i) => i !== s.current && is(s.files[i].name));
+    return ringFrom(fileOrderOf(s), s.current, 1).find((i) => is(s.files[i].name));
   }
 }

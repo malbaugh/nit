@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { NotificationService, type ToastManager } from "./notification-service";
-import { type EditorTheme, type SavedTheme, ThemeService } from "./theme-service";
+import { fakeToasts } from "./fake-toasts";
+import { NotificationService } from "./notification-service";
+import { type SavedTheme, ThemeService } from "./theme-service";
 
 // The service waits a frame before turning colour transitions back on.
 const wait = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -24,8 +25,7 @@ function fakeRoot() {
 }
 
 function setUp(saved: SavedTheme | null, answer: () => Promise<unknown>) {
-  const toasts: string[] = [];
-  const manager = { add: (t: { title: string }) => void toasts.push(t.title) } as unknown as ToastManager;
+  const { manager, titles: toasts } = fakeToasts();
   const root = fakeRoot();
   const sent: SavedTheme[] = [];
   const themes = new ThemeService(
@@ -74,7 +74,7 @@ test("a theme chosen elsewhere is shown without being saved again", async () => 
 });
 
 test("your editor's themes are listed by their own names, and one that is gone is nit's own instead", () => {
-  const page = globalThis as { nitThemes?: EditorTheme[] };
+  const page = globalThis;
   page.nitThemes = [
     { name: "dusk-soft", label: "Dusk (Soft)", scheme: "dark" },
     { name: "vesper", label: "Vesper", scheme: "dark" },

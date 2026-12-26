@@ -10,19 +10,22 @@ import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { FocusBar } from "~/modules/review/ui/Focus";
 import { StaleBar } from "~/modules/review/ui/StaleBar";
 import { IViewedService } from "~/modules/review/viewed-service";
+import { useOutline } from "~/modules/symbols/outline-model";
+import { basename } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
-import { lockfileQuery, tokenDiffQuery, useOutline } from "~/shared/server/query";
+import { lockfileQuery, tokenDiffQuery } from "~/shared/server/query";
 import { ILayoutService } from "~/shared/services/layout-service";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
-import { basename, LineCounts } from "~/ui/files";
+import { LineCounts } from "~/ui/files";
 import { AlignJustify, Check, PixelDiff, ViewColumns2 } from "~/ui/icons";
 import { Chip } from "~/ui/marks";
 import { Segmented, TextSegmented } from "~/ui/Segmented";
 import { Tooltip } from "~/ui/Tooltip";
 import { hashText } from "../code-view";
-import { hasPixelDiff, isImage } from "../file-facts";
+import { hasPixelDiff, isImage, renameOf } from "../file-facts";
 import { DiffCode, useCodeScroller, useCopyPastScreen, useDragSelection, useQuietingClicks } from "./DiffCode";
 import { ChangeStepper, FileActions, FilePath } from "./FileHeaderParts";
 import { ImageDiff } from "./ImageDiff";
@@ -41,14 +44,14 @@ function Wide({ short, children }: { short: string; children: string }) {
 }
 
 const STYLE_OPTIONS = [
-  { value: "split" as const, label: "Split", icon: <ViewColumns2 width={14} height={14} />, keys: "s" },
-  { value: "unified" as const, label: "Unified", icon: <AlignJustify width={14} height={14} />, keys: "s" },
+  { value: "split" as const, label: "Split", icon: <ViewColumns2 width={14} height={14} />, action: "style" },
+  { value: "unified" as const, label: "Unified", icon: <AlignJustify width={14} height={14} />, action: "style" },
 ];
 /** A changed picture's own layouts: side by side, stacked, or its pixel diff. */
 const IMAGE_OPTIONS = [
-  { value: "split" as const, label: "Side by side", icon: <ViewColumns2 width={14} height={14} />, keys: "s" },
-  { value: "unified" as const, label: "Stacked", icon: <AlignJustify width={14} height={14} />, keys: "s" },
-  { value: "diff" as const, label: "Pixel diff", icon: <PixelDiff width={14} height={14} />, keys: "d" },
+  { value: "split" as const, label: "Side by side", icon: <ViewColumns2 width={14} height={14} />, action: "style" },
+  { value: "unified" as const, label: "Stacked", icon: <AlignJustify width={14} height={14} />, action: "style" },
+  { value: "diff" as const, label: "Pixel diff", icon: <PixelDiff width={14} height={14} />, action: "imageDiff" },
 ];
 
 /**
@@ -81,7 +84,7 @@ function useSinceViewed(file: FileDiffMetadata | null, on: boolean) {
       (e) => {
         if (!alive) return;
         setState({ sinceViewed: null });
-        notifications.error(`Couldn't show what changed since you viewed it: ${e instanceof Error ? e.message : e}`);
+        notifications.error("Couldn't show what changed since you viewed it", { why: reasonOf(e) });
       },
     );
     return () => {
@@ -241,8 +244,7 @@ function FileName({ file, isLineless }: { file: FileDiffMetadata; isLineless: bo
   const symbols = cursor?.side === "deletions" ? outline?.old : outline?.new;
   const scope = cursor ? enclosingSymbolsOf(symbols, cursor.line).slice(-2) : [];
   // A rename says so: "Moved" when only the folder changed.
-  const from = file.prevName && file.prevName !== file.name ? file.prevName : null;
-  const isMoved = !!from && basename(from) === basename(file.name);
+  const { from = null, isMoved = false } = renameOf(file) ?? {};
   return (
     <>
       <FilePath
@@ -315,7 +317,7 @@ function ViewedToggle({ file }: { file: FileDiffMetadata }) {
   const viewedMarks = useService(IViewedService);
   const viewed = useStore((s) => s.viewed.has(file.name));
   return (
-    <Tooltip label={viewed ? "Mark as not viewed" : "Mark as viewed"} keys="v">
+    <Tooltip label={viewed ? "Mark as not viewed" : "Mark as viewed"} action="viewed">
       <Toggle
         // One box per file: the last file's mark would fade out on the next.
         key={file.name}

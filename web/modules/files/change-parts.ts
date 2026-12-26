@@ -1,6 +1,8 @@
 import { stats } from "~/modules/review/lines";
-import type { FileCategory, Rating } from "~/shared/server/types";
+import type { Rating } from "~/shared/server/code";
+import type { FileCategory } from "~/shared/server/wire";
 import type { State } from "~/shared/state/state";
+import { readyGitHub } from "~/shared/state/state";
 
 /** What a file asks of a reader: its code, or one of the kinds that ask less. */
 export type Kind = "read" | "tests" | "docs" | "reformatted" | "generated";
@@ -65,7 +67,7 @@ export function changedFiles(
     for (const p of paths) by.set(p, (by.get(p) ?? 0) + 1);
     return by;
   };
-  const gh = s.github?.status === "ready" ? s.github : null;
+  const gh = readyGitHub(s);
   const comments = count([
     ...(gh?.threads.filter((t) => !t.resolved).map((t) => t.path) ?? []),
     ...s.drafts.filter((d) => !d.replyTo).map((d) => d.path),
@@ -149,7 +151,10 @@ export function partsOf(files: readonly ChangedFile[], fill: FillOf): Part[] {
 
 /** What to read first is first: by how it is drawn, then the largest. */
 export const inOrder = (files: readonly ChangedFile[], fill: FillOf) =>
-  files.toSorted((a, b) => ORDER.indexOf(fill(a)) - ORDER.indexOf(fill(b)) || linesOf(b) - linesOf(a));
+  files
+    .map((f) => ({ f, rank: ORDER.indexOf(fill(f)), lines: linesOf(f) }))
+    .sort((a, b) => a.rank - b.rank || b.lines - a.lines)
+    .map(({ f }) => f);
 
 /** A stretch of a bar: one file, or the small ones drawn alike together. */
 export type Stretch = { fill: Fill; files: ChangedFile[]; lines: number };
@@ -163,7 +168,12 @@ export function stretchesOf(files: readonly ChangedFile[], longest: number, fill
   const small = new Map<Fill, ChangedFile[]>();
   for (const f of files) {
     if (linesOf(f) >= longest * LEAST) large.push({ fill: fill(f), files: [f], lines: linesOf(f) });
-    else small.set(fill(f), [...(small.get(fill(f)) ?? []), f]);
+    else {
+      const kind = fill(f);
+      const alike = small.get(kind);
+      if (alike) alike.push(f);
+      else small.set(kind, [f]);
+    }
   }
   return ORDER.flatMap((kind) => {
     const rest = small.get(kind);

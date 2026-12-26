@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ago } from "~/modules/comments/review";
-import { baseName, UNCOMMITTED } from "~/modules/review/base-service";
+import { baseName, UNCOMMITTED } from "~/modules/review/base";
 import { IReviewService } from "~/modules/review/review-service";
-import { reasonOf } from "~/shared/server/answers";
-import { api } from "~/shared/server/api";
+import { ago } from "~/shared/lib/date";
+import { roundFrom } from "~/shared/lib/words";
 import { basesQuery, commitSizesQuery, commitsQuery, waitingQuery } from "~/shared/server/query";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
@@ -15,7 +14,7 @@ import { paintMatches } from "~/ui/fuzzy-match";
 import { ArrowRight, GitBranch, GitCommit, GitPullRequest, Search } from "~/ui/icons";
 import { Spinner } from "~/ui/marks";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
-import { useWork } from "~/ui/use-work";
+import { useOpenOther } from "../open-other";
 import { type Choice, findChoices, startChoices } from "../start-choices";
 
 const ICON: Record<Choice["group"], ReactNode> = {
@@ -71,7 +70,7 @@ export function StartList() {
     const by = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (by && list.length) {
       e.preventDefault();
-      const next = (active + by + list.length) % list.length;
+      const next = roundFrom(list.length, active, by);
       setAt(next);
       listRef.current?.querySelector(`#start-${next}`)?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter" && active !== -1) {
@@ -214,25 +213,4 @@ function Row({
       )}
     </div>
   );
-}
-
-/**
- * Opens another review of this repository in this window: a branch, a commit or a pull request.
- * `opening` is the one on its way, until the page leaves. `onFail` is told why, which one, and how to
- * try it again.
- */
-export function useOpenOther(onFail: (why: string, target: string, again: () => void) => void) {
-  const { isWorking, isDone, of, start } = useWork();
-  const open = (target: string) =>
-    start(async () => {
-      try {
-        const { id } = await api.openOther(target);
-        location.assign(`/r/${id}/`);
-      } catch (e) {
-        onFail(reasonOf(e), target, () => open(target));
-        throw e;
-      }
-    }, target);
-  // Opened, its page is loading: still on its way until this one leaves.
-  return { opening: isWorking || isDone ? of : null, open };
 }

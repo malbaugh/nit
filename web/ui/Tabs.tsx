@@ -1,5 +1,6 @@
 import { Tabs as Base } from "@base-ui/react/tabs";
 import type { ReactNode } from "react";
+import { count } from "~/shared/lib/words";
 import { IconContext } from "./icons";
 import { Tooltip } from "./Tooltip";
 
@@ -36,7 +37,7 @@ export function Tabs<T extends string>({
               <IconContext.Provider value={{ size: 14 }}>{o.icon}</IconContext.Provider>
               <span className="@max-3xl/title:sr-only">{o.label}</span>
               {o.total ? (
-                <span className="text-caption font-normal text-ink-3 tabular-nums">{o.total.toLocaleString("en")}</span>
+                <span className="text-caption font-normal text-ink-3 tabular-nums">{count(o.total)}</span>
               ) : null}
             </span>
           </Base.Tab>
@@ -58,7 +59,7 @@ export function PaneHeader<T extends string>({
 }: {
   value: T;
   /** `count`: how many there are, beside the name when it is open and the icon when it isn't. */
-  options: { value: T; label: string; icon: ReactNode; count?: number; keys?: string }[];
+  options: { value: T; label: string; icon: ReactNode; count?: number; action?: string }[];
   onChange: (v: T) => void;
   label: string;
 }) {
@@ -66,13 +67,11 @@ export function PaneHeader<T extends string>({
   return (
     <div className="relative z-10 flex h-9 shrink-0 items-center gap-1.5 pr-1.5 pl-3 shadow-hairline-b">
       <h2 className="truncate text-body font-medium text-ink">{open.label}</h2>
-      {open.count ? (
-        <span className="text-caption text-ink-3 tabular-nums">{open.count.toLocaleString("en")}</span>
-      ) : null}
+      {open.count ? <span className="text-caption text-ink-3 tabular-nums">{count(open.count)}</span> : null}
       <Base.Root value={value} onValueChange={(v) => onChange(v as T)} className="ml-auto shrink-0">
         <Base.List aria-label={label} className="flex items-center gap-0.5">
           {options.map((o) => (
-            <Tooltip key={o.value} label={o.label} keys={o.keys}>
+            <Tooltip key={o.value} label={o.label} action={o.action}>
               <Base.Tab
                 value={o.value}
                 aria-label={o.count ? `${o.label} ${o.count}` : o.label}
@@ -80,7 +79,7 @@ export function PaneHeader<T extends string>({
               >
                 <IconContext.Provider value={{ size: 16 }}>{o.icon}</IconContext.Provider>
                 {o.count && o.value !== value ? (
-                  <span className="text-micro font-medium tabular-nums">{o.count.toLocaleString("en")}</span>
+                  <span className="text-micro font-medium tabular-nums">{count(o.count)}</span>
                 ) : null}
               </Base.Tab>
             </Tooltip>

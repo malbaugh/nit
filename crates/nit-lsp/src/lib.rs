@@ -1,4 +1,4 @@
-//! A language server as a [`CodeIntel`] provider, on `async-lsp`. Its rules come from how other
+//! A project's language server, asked through [`Lsp`] on `async-lsp`. Its rules come from how other
 //! review tools' language-server support went wrong:
 //!
 //! - It starts on the first question, never at start-up, in the background: a question waits
@@ -17,38 +17,44 @@
 mod adapters;
 pub mod code_intel;
 mod declared;
+mod encoding;
 mod install;
 pub mod outside;
+mod problems;
+mod process;
+mod questions;
+mod trust;
 
-pub use adapters::{
-    adapters, cpp, csharp, go, java, php, python, ruby, rust, typescript, Adapter, Command,
-};
+pub use adapters::{adapters, rust, typescript, Adapter, Command};
 pub use declared::{Declared, Server};
 pub use install::installing;
+pub use trust::on_path;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use async_lsp::router::Router;
 use async_lsp::{MainLoop, ServerSocket};
-use async_trait::async_trait;
 use lsp_types as lsp;
 use lsp_types::notification as note;
 use lsp_types::request as req;
-use rustix::process::{kill_process_group, Pid, Signal};
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::code_intel::{Answer, CodeIntel, IntelProbe, OutlineSymbol, Place, Source};
+use crate::code_intel::{Answer, Unanswered};
+
+use encoding::Encoding;
+use problems::{progress, published, Heard};
+pub use problems::{Problem, Problems};
+use process::version_of;
+pub use process::{spawn, stop_all, Connect, Connection};
 
 /// How long a question may take before nit answers it another way.
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -61,188 +67,8 @@ const OPEN_FILES: usize = 64;
 /// Restarts after a crash before the server is left off for the review.
 const RESTARTS: u32 = 3;
 
-/// A started server's pipes and what keeps it alive: dropping `guard` stops it.
-pub struct Connection {
-    pub reader: Box<dyn AsyncRead + Unpin + Send>,
-    pub writer: Box<dyn AsyncWrite + Unpin + Send>,
-    pub guard: Box<dyn Send + Sync>,
-}
-
-/// Starts a server for a checkout: the real one spawns a process, tests replay a transcript.
-pub type Connect = Arc<dyn Fn(&Command, &Path) -> std::io::Result<Connection> + Send + Sync>;
-
-/// The real thing: the server in a process group of its own (so its children go with it), its
-/// stderr drained so it never blocks writing to it.
-#[must_use]
-pub fn spawn() -> Connect {
-    Arc::new(|command, root| {
-        use process_wrap::tokio::{KillOnDrop, ProcessGroup, TokioCommandWrap};
-        let mut wrapped = TokioCommandWrap::with_new(&command.program, |c| {
-            c.args(&command.args)
-                .envs(command.env.iter().map(|(k, v)| (k, v)))
-                .current_dir(root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-        });
-        wrapped.wrap(ProcessGroup::leader()).wrap(KillOnDrop);
-        let mut child = wrapped.spawn()?;
-        let (Some(stdin), Some(stdout), Some(stderr)) = (
-            child.stdin().take(),
-            child.stdout().take(),
-            child.stderr().take(),
-        ) else {
-            return Err(std::io::Error::other("the server's pipes did not open"));
-        };
-        tokio::spawn(async move {
-            let mut stderr = stderr;
-            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        });
-        let pid = child.id();
-        if let Some(pid) = pid {
-            lock(&RUNNING).push(pid);
-        }
-        Ok(Connection {
-            reader: Box::new(stdout),
-            writer: Box::new(stdin),
-            guard: Box::new(Killed {
-                child: Mutex::new(child),
-                pid,
-            }),
-        })
-    })
-}
-
-/// Kills the server's whole process group when dropped, waiting for nothing.
-struct Killed {
-    child: Mutex<Box<dyn process_wrap::tokio::TokioChildWrapper>>,
-    pid: Option<u32>,
-}
-
-impl Drop for Killed {
-    fn drop(&mut self) {
-        // Already gone is fine: there is nothing left to stop.
-        let _ = lock(&self.child).start_kill();
-        if let Some(pid) = self.pid {
-            forget(pid);
-        }
-    }
-}
-
-/// Servers and installs running anywhere in this process, so a nit that exits without unwinding
-/// (a key press, a restart) still stops them.
-static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-
-fn forget(pid: u32) {
-    lock(&RUNNING).retain(|p| *p != pid);
-}
-
-/// Kills every language server and install this nit started, and their children: called on the
-/// way out.
-pub fn stop_all() {
-    for pid in std::mem::take(&mut *lock(&RUNNING)) {
-        kill_group(pid);
-    }
-}
-
-/// Kills the process group `pid` leads: its children (tsserver's, say) go with it. Never through
-/// the `kill` program: Ubuntu 24.04's reads only the first digit of `kill -KILL -167`, and `-1` is
-/// everything you are running.
-fn kill_group(pid: u32) {
-    if let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
-        let _ = kill_process_group(group, Signal::KILL);
-    }
-}
-
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// How the server counts columns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Encoding {
-    Utf8,
-    Utf16,
-    Utf32,
-}
-
-impl Encoding {
-    fn of(kind: Option<&lsp::PositionEncodingKind>) -> Self {
-        match kind.map(lsp::PositionEncodingKind::as_str) {
-            Some("utf-8") => Self::Utf8,
-            Some("utf-32") => Self::Utf32,
-            // The protocol's default.
-            _ => Self::Utf16,
-        }
-    }
-
-    /// A UTF-16 column of `line` in this encoding.
-    fn utf16_to_here(self, line: &str, col: u32) -> u32 {
-        let mut units = 0;
-        let mut out = 0;
-        for ch in line.chars() {
-            if units >= col {
-                break;
-            }
-            units += u32::try_from(ch.len_utf16()).unwrap_or(1);
-            out += self.width(ch);
-        }
-        out
-    }
-
-    /// This encoding's column of `line` in UTF-16.
-    fn here_to_utf16(self, line: &str, col: u32) -> u32 {
-        let mut here = 0;
-        let mut units = 0;
-        for ch in line.chars() {
-            if here >= col {
-                break;
-            }
-            here += self.width(ch);
-            units += u32::try_from(ch.len_utf16()).unwrap_or(1);
-        }
-        units
-    }
-
-    fn width(self, ch: char) -> u32 {
-        u32::try_from(match self {
-            Self::Utf8 => ch.len_utf8(),
-            Self::Utf16 => ch.len_utf16(),
-            Self::Utf32 => 1,
-        })
-        .unwrap_or(1)
-    }
-}
-
-/// What the server's own requests and notifications change.
-#[derive(Default)]
-struct Heard {
-    /// Progress tokens begun and not yet ended: the server is busy loading.
-    working: HashSet<String>,
-    /// How many progresses have begun: one that began and ended during a question still counts.
-    begun: u64,
-    /// The errors it last published for each file: the document version they are for, when
-    /// they came, and the errors.
-    diagnostics: HashMap<lsp::Url, (Option<i32>, std::time::Instant, Vec<lsp::Diagnostic>)>,
-}
-
-/// An error a language server reports in a file of the checkout. Lines are 1-based.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Problem {
-    pub path: String,
-    pub line: u32,
-    pub message: String,
-    /// The server's code for it (TypeScript's `2307` for a module it can't find).
-    pub code: Option<String>,
-}
-
-/// The errors in the files asked about, and the files the server said nothing on in time.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Problems {
-    pub errors: Vec<Problem>,
-    pub unanswered: Vec<String>,
-    /// What the server said when it couldn't answer, the first time.
-    pub failed: Option<String>,
 }
 
 /// Each open file's version and text hash, and the order they were opened in, by its URI: one
@@ -313,21 +139,6 @@ impl Phase {
     pub fn has_program(&self) -> bool {
         !matches!(self, Self::NotInstalled | Self::Installing)
     }
-
-    /// The state in one word, for the page.
-    #[must_use]
-    pub fn word(&self) -> &'static str {
-        match self {
-            Self::NotInstalled => "not-installed",
-            Self::Installing => "installing",
-            Self::Idle => "idle",
-            Self::Starting => "starting",
-            Self::Loading => "loading",
-            Self::Ready => "ready",
-            Self::Restarting => "restarting",
-            Self::Off(_) => "off",
-        }
-    }
 }
 
 /// A language server's state, its program and version, and the extensions it serves.
@@ -372,15 +183,15 @@ struct Starting {
 impl State {
     /// A server that stopped, or took too long to start: tried again after `wait`, or, after
     /// [`RESTARTS`] tries, left off for the review with `why`.
-    fn stopped(&mut self, why: String, wait: Duration) -> Answer<()> {
+    fn stopped(&mut self, why: String, wait: Duration) -> Unanswered {
         self.restarts += 1;
         self.running = None;
         if self.restarts > RESTARTS {
             self.off = Some(why.clone());
-            return Answer::Unavailable(why);
+            return Unanswered::Unavailable(why);
         }
         self.retry_at = Some(Instant::now() + wait);
-        Answer::NotReady
+        Unanswered::NotReady
     }
 }
 
@@ -414,7 +225,7 @@ impl Lsp {
     /// line. Its version is asked of the program once (`--version`), never of a server.
     pub async fn status(&self) -> Status {
         use std::sync::atomic::Ordering;
-        let program = self.adapter.find(&self.root).into_iter().next();
+        let program = find(&self.adapter, &self.root).await;
         let phase = if program.is_none() && install::running(self.adapter.id()) {
             Phase::Installing
         } else if program.is_none() {
@@ -509,9 +320,11 @@ impl Lsp {
     /// Whether it would answer if asked: there is a program to run, and it isn't off for this
     /// review.
     pub async fn usable(&self) -> bool {
-        let state = self.state.lock().await;
-        state.running.is_some()
-            || (state.off.is_none() && !self.adapter.find(&self.root).is_empty())
+        let (running, off) = {
+            let state = self.state.lock().await;
+            (state.running.is_some(), state.off.is_some())
+        };
+        running || (!off && find(&self.adapter, &self.root).await.is_some())
     }
 
     /// Stops the server, if it runs or starts, and forgets why it was off: turned off for the repository.
@@ -524,44 +337,31 @@ impl Lsp {
     /// `within`: what a question does first, for a caller that wants it up before asking.
     /// `Found` once it runs; `NotReady` while it still starts.
     pub async fn start(&self, within: Duration) -> Answer<()> {
-        match self.server(within).await {
-            Ok(_) => Answer::Found(()),
-            Err(answer) => answer,
-        }
+        self.server(within).await.map(|_| ()).into()
     }
 
     /// The running server, starting it (or again, after a crash or a new checkout) as needed.
     /// The start runs in the background; this waits for it only up to `within`.
-    async fn server(&self, within: Duration) -> Result<Arc<Running>, Answer<()>> {
-        let mut done = {
-            let mut state = self.state.lock().await;
-            if let Some(why) = &state.off {
-                return Err(Answer::Unavailable(why.clone()));
-            }
-            let head = (self.head)(self.root.clone()).await;
-            if let Some(running) = &state.running {
-                let gone = running.gone.load(std::sync::atomic::Ordering::SeqCst);
-                if !gone && running.head == head {
-                    return Ok(Arc::clone(running));
+    async fn server(&self, within: Duration) -> Result<Arc<Running>, Unanswered> {
+        // Outside the lock: git takes a while to start, and a status waits for no question.
+        let head = (self.head)(self.root.clone()).await;
+        let next = self.next(&mut *self.state.lock().await, &head)?;
+        let mut done = match next {
+            Next::Running(running) => return Ok(running),
+            Next::Wait(done) => done,
+            Next::Start => {
+                if find(&self.adapter, &self.root).await.is_none() {
+                    // Not kept as a reason to be off: one installed later starts on the next
+                    // question.
+                    return Err(Unanswered::Unavailable(none_installed(&self.adapter)));
                 }
-                if gone {
-                    // 1 s, 2 s, 4 s between tries.
-                    let wait = Duration::from_secs(1 << state.restarts.min(2));
-                    let why = format!("the {} language server kept stopping", self.adapter.id());
-                    return Err(state.stopped(why, wait));
+                let mut state = self.state.lock().await;
+                // Another question may have started it while the program was looked for.
+                match self.next(&mut state, &head)? {
+                    Next::Running(running) => return Ok(running),
+                    Next::Wait(done) => done,
+                    Next::Start => self.begin(&mut state, head),
                 }
-                // A checkout or branch switch: answers for the old tree must not be given.
-                state.running = None;
-            }
-            if let Some(starting) = &state.starting {
-                starting.done.clone()
-            } else if state.retry_at.is_some_and(|at| Instant::now() < at) {
-                return Err(Answer::NotReady);
-            } else if self.adapter.find(&self.root).is_empty() {
-                // Not kept as a reason to be off: one installed later starts on the next question.
-                return Err(Answer::Unavailable(none_installed(&self.adapter)));
-            } else {
-                self.begin(&mut state, head)
             }
         };
         // Closed when the start ends; past `within`, the question is answered without it.
@@ -569,9 +369,38 @@ impl Lsp {
         let state = self.state.lock().await;
         match (&state.running, &state.off) {
             (Some(running), _) => Ok(Arc::clone(running)),
-            (None, Some(why)) => Err(Answer::Unavailable(why.clone())),
-            (None, None) => Err(Answer::NotReady),
+            (None, Some(why)) => Err(Unanswered::Unavailable(why.clone())),
+            (None, None) => Err(Unanswered::NotReady),
         }
+    }
+
+    /// What a question on `head` does next, by the state: ask the running server, wait for a
+    /// start, or start one.
+    fn next(&self, state: &mut State, head: &str) -> Result<Next, Unanswered> {
+        if let Some(why) = &state.off {
+            return Err(Unanswered::Unavailable(why.clone()));
+        }
+        if let Some(running) = &state.running {
+            let gone = running.gone.load(std::sync::atomic::Ordering::SeqCst);
+            if !gone && running.head == head {
+                return Ok(Next::Running(Arc::clone(running)));
+            }
+            if gone {
+                // 1 s, 2 s, 4 s between tries.
+                let wait = Duration::from_secs(1 << state.restarts.min(2));
+                let why = format!("the {} language server kept stopping", self.adapter.id());
+                return Err(state.stopped(why, wait));
+            }
+            // A checkout or branch switch: answers for the old tree must not be given.
+            state.running = None;
+        }
+        if let Some(starting) = &state.starting {
+            return Ok(Next::Wait(starting.done.clone()));
+        }
+        if state.retry_at.is_some_and(|at| Instant::now() < at) {
+            return Err(Unanswered::NotReady);
+        }
+        Ok(Next::Start)
     }
 
     /// Starts the server on `commit` in the background, leaving it (or why it did not start) in
@@ -615,89 +444,6 @@ impl Lsp {
             _task: AbortOnDrop(task.abort_handle()),
         });
         done
-    }
-
-    /// The errors the server finds in `rels`, files of the checkout it serves: each is opened
-    /// (or told its text changed) and its errors waited for, for at most `within` in all. A file
-    /// it says nothing on in time is `unanswered`, never taken as clean.
-    ///
-    /// # Errors
-    /// `NotReady` while it loads the project; `Unavailable` when there is no server.
-    pub async fn diagnostics(&self, rels: &[String], within: Duration) -> Answer<Problems> {
-        let server = match self.server(DEADLINE).await {
-            Ok(server) => server,
-            Err(Answer::Unavailable(why)) => return Answer::Unavailable(why),
-            Err(_) => return Answer::NotReady,
-        };
-        if server.loading().0 {
-            return Answer::NotReady;
-        }
-        let asked = std::time::Instant::now();
-        // A server that answers for a file when asked: asked, one file at a time.
-        if server.capabilities.diagnostic_provider.is_some() {
-            return Answer::Found(self.pulled(&server, rels, asked + within).await);
-        }
-        let mut waiting = Vec::new();
-        for rel in rels.iter().filter(|r| self.serves(r)) {
-            let before = self.version_of(&server, rel);
-            let Some((uri, _)) = self.sync(&server, rel) else {
-                continue;
-            };
-            // Unchanged and open already: its last errors are its own.
-            let fresh = before.is_some() && before == self.version_of(&server, rel);
-            waiting.push((rel.clone(), uri, fresh));
-        }
-        let deadline = asked + within;
-        loop {
-            let done = {
-                let heard = lock(&server.heard);
-                let has = |(_, uri, fresh): &(String, lsp::Url, bool)| {
-                    heard
-                        .diagnostics
-                        .get(uri)
-                        .is_some_and(|(_, at, _)| *fresh || *at >= asked)
-                };
-                (waiting.iter().all(has) || std::time::Instant::now() >= deadline)
-                    .then(|| problems(&heard, &waiting, asked))
-            };
-            if let Some(found) = done {
-                return Answer::Found(found);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-
-    /// The errors in `rels` asked of a server one file at a time (`textDocument/diagnostic`),
-    /// until `deadline`; the files not reached by then are unanswered.
-    async fn pulled(
-        &self,
-        server: &Running,
-        rels: &[String],
-        deadline: std::time::Instant,
-    ) -> Problems {
-        let mut out = Problems::default();
-        for rel in rels.iter().filter(|r| self.serves(r)) {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let Some((uri, _)) = self.sync(server, rel).filter(|_| !left.is_zero()) else {
-                out.unanswered.push(rel.clone());
-                continue;
-            };
-            let params = serde_json::json!({"textDocument": {"uri": uri}});
-            match server.ask::<PullDiagnostics>(params, left).await {
-                Ok(lsp::DocumentDiagnosticReportResult::Report(
-                    lsp::DocumentDiagnosticReport::Full(full),
-                )) => {
-                    out.errors
-                        .extend(errors_of(rel, &full.full_document_diagnostic_report.items));
-                }
-                Ok(_) => out.unanswered.push(rel.clone()),
-                Err(why) => {
-                    out.failed.get_or_insert(why);
-                    out.unanswered.push(rel.clone());
-                }
-            }
-        }
-        out
     }
 
     /// The version of `rel` the server has open, if it has it.
@@ -767,100 +513,24 @@ impl Lsp {
         }
         Some((uri, text))
     }
+}
 
-    /// The server and the position of `rel`:`line`:`col` in its terms, for a question it can take.
-    async fn at(
-        &self,
-        rel: &str,
-        line: u32,
-        col: u32,
-        can: fn(&lsp::ServerCapabilities) -> bool,
-    ) -> Result<(Arc<Running>, lsp::TextDocumentPositionParams), Answer<()>> {
-        if !self.serves(rel) {
-            return Err(Answer::Unavailable(format!(
-                "{} serves no {rel}",
-                self.adapter.id()
-            )));
-        }
-        let server = self.server(DEADLINE).await?;
-        if !can(&server.capabilities) {
-            return Err(Answer::Unavailable(format!(
-                "the {} language server cannot answer that",
-                self.adapter.id()
-            )));
-        }
-        let Some((uri, text)) = self.sync(&server, rel) else {
-            return Err(Answer::Unavailable(format!("{rel} could not be read")));
-        };
-        let row = line.saturating_sub(1);
-        let source_line = text.lines().nth(row as usize).unwrap_or_default();
-        let position = lsp::Position {
-            line: row,
-            character: server.encoding.utf16_to_here(source_line, col),
-        };
-        Ok((
-            server,
-            lsp::TextDocumentPositionParams {
-                text_document: lsp::TextDocumentIdentifier { uri },
-                position,
-            },
-        ))
-    }
+/// What a question does next ([`Lsp::next`]).
+enum Next {
+    Running(Arc<Running>),
+    /// A start is running: what closes when it ends.
+    Wait(tokio::sync::watch::Receiver<()>),
+    Start,
+}
 
-    /// Places in nit's terms. Outside the checkout, a place is kept only when `outside` asks
-    /// (definitions: a dependency is still the answer), with its absolute path and package.
-    fn places(
-        &self,
-        server: &Running,
-        found: Vec<(lsp::Url, lsp::Position)>,
-        outside: bool,
-    ) -> Vec<Place> {
-        let mut lines: HashMap<PathBuf, Vec<String>> = HashMap::new();
-        let mut out = Vec::new();
-        for (uri, pos) in found {
-            let Some(path) = path_of(&uri) else { continue };
-            let (rel, there) = match relative(&self.root, &path) {
-                Some(rel) => (rel, None),
-                None if outside => match path.to_str() {
-                    Some(abs) => (abs.to_owned(), Some(crate::outside::package_of(&path))),
-                    None => continue,
-                },
-                None => continue,
-            };
-            let text = lines.entry(path.clone()).or_insert_with(|| {
-                std::fs::read_to_string(&path)
-                    .map_or_default(|t| t.lines().map(str::to_owned).collect())
-            });
-            let line = text.get(pos.line as usize).map_or("", String::as_str);
-            let place = Place {
-                path: rel,
-                line: pos.line + 1,
-                col: server.encoding.here_to_utf16(line, pos.character),
-                outside: there,
-            };
-            if !out.contains(&place) {
-                out.push(place);
-            }
-        }
-        out
-    }
-
-    /// An empty answer from a server that was loading its project when asked, or still is,
-    /// means "not yet", not "none".
-    fn answer(server: &Running, asked: (bool, u64), found: Vec<Place>) -> Answer<Vec<Place>> {
-        let none = found.is_empty();
-        Self::unless_loading(server, asked, found, none)
-    }
-
-    /// Nothing found while the server was loading (when asked, when it answered, or in between)
-    /// is not an answer: the project may not be read yet.
-    fn unless_loading<T>(server: &Running, asked: (bool, u64), found: T, none: bool) -> Answer<T> {
-        let now = server.loading();
-        if none && (asked.0 || now.0 || now.1 != asked.1) {
-            return Answer::NotReady;
-        }
-        Answer::Found(found)
-    }
+/// The program that serves `root`. Finding one can start git (`git ls-files`, to tell whether
+/// the branch committed it), so it runs off the async threads.
+async fn find(adapter: &Server, root: &Path) -> Option<Command> {
+    let (adapter, root) = (adapter.clone(), root.to_owned());
+    tokio::task::spawn_blocking(move || adapter.find(&root))
+        .await
+        .ok()
+        .flatten()
 }
 
 fn none_installed(server: &Server) -> String {
@@ -875,17 +545,12 @@ async fn launch(
     commit: String,
 ) -> Result<Running, String> {
     let (asked, at) = (adapter.clone(), root.to_owned());
-    if let Some(why) = tokio::task::spawn_blocking(move || asked.declines(&at))
-        .await
-        .map_err(|e| e.to_string())?
-    {
-        return Err(why.to_owned());
-    }
-    let commands = adapter.find(root);
-    let Some(command) = commands.first() else {
-        return Err(none_installed(adapter));
-    };
-    let connection = (connect)(command, root)
+    let found = tokio::task::spawn_blocking(move || match asked.declines(&at) {
+        Some(why) => Err(why.to_owned()),
+        None => asked.find(&at).ok_or_else(|| none_installed(&asked)),
+    });
+    let command = found.await.map_err(|e| e.to_string())??;
+    let connection = (connect)(&command, root)
         .map_err(|e| format!("{} did not start: {e}", command.program.display()))?;
     let heard = Arc::new(Mutex::new(Heard::default()));
     let folder = lsp::WorkspaceFolder {
@@ -916,9 +581,7 @@ async fn launch(
                 } else if n.method == <note::PublishDiagnostics as note::Notification>::METHOD {
                     if let Ok(p) = serde_json::from_value::<lsp::PublishDiagnosticsParams>(n.params)
                     {
-                        lock(heard)
-                            .diagnostics
-                            .insert(p.uri, (p.version, std::time::Instant::now(), p.diagnostics));
+                        published(heard, p);
                     }
                 }
                 ControlFlow::Continue(())
@@ -979,7 +642,7 @@ impl Running {
         &self,
         params: R::Params,
         deadline: Duration,
-    ) -> Result<R::Result, String>
+    ) -> Result<R::Result, Unanswered>
     where
         R::Result: Send + 'static,
     {
@@ -992,7 +655,7 @@ impl Running {
             let mut pending = Box::pin(self.socket.request::<R>(params));
             let mut cx = Context::from_waker(Waker::noop());
             if let Poll::Ready(result) = pending.as_mut().poll(&mut cx) {
-                return result.map_err(|e| e.to_string());
+                return result.map_err(Unanswered::from);
             }
             (id, pending)
         };
@@ -1004,79 +667,10 @@ impl Running {
         match result {
             Ok(answer) => {
                 cancel.id = None;
-                answer.map_err(|e| e.to_string())
+                answer.map_err(Unanswered::from)
             }
-            Err(_) => Err(format!("{NO_ANSWER} {} ms", deadline.as_millis())),
+            Err(_) => Err(Unanswered::NotReady),
         }
-    }
-}
-
-/// A progress the server reports: a begun one is loading until it ends.
-/// The errors heard for the files waited on; a file with none heard since it was asked about
-/// (or, unchanged and open already, ever) is unanswered.
-fn problems(
-    heard: &Heard,
-    waiting: &[(String, lsp::Url, bool)],
-    asked: std::time::Instant,
-) -> Problems {
-    let mut out = Problems::default();
-    for (rel, uri, fresh) in waiting {
-        let Some((_, _, found)) = heard
-            .diagnostics
-            .get(uri)
-            .filter(|(_, at, _)| *fresh || *at >= asked)
-        else {
-            out.unanswered.push(rel.clone());
-            continue;
-        };
-        out.errors.extend(errors_of(rel, found));
-    }
-    out
-}
-
-/// `textDocument/diagnostic` with only the document: lsp-types sends its unset fields as null,
-/// which TypeScript 7's server refuses.
-enum PullDiagnostics {}
-
-impl req::Request for PullDiagnostics {
-    type Params = Value;
-    type Result = lsp::DocumentDiagnosticReportResult;
-    const METHOD: &'static str = "textDocument/diagnostic";
-}
-
-/// The errors among a file's diagnostics, as nit keeps them.
-fn errors_of(rel: &str, found: &[lsp::Diagnostic]) -> Vec<Problem> {
-    found
-        .iter()
-        .filter(|d| d.severity == Some(lsp::DiagnosticSeverity::ERROR))
-        .map(|d| Problem {
-            path: rel.to_owned(),
-            line: d.range.start.line + 1,
-            message: d.message.clone(),
-            code: d.code.as_ref().map(|c| match c {
-                lsp::NumberOrString::Number(n) => n.to_string(),
-                lsp::NumberOrString::String(s) => s.clone(),
-            }),
-        })
-        .collect()
-}
-
-fn progress(heard: &Mutex<Heard>, p: lsp::ProgressParams) {
-    let token = match p.token {
-        lsp::NumberOrString::Number(n) => n.to_string(),
-        lsp::NumberOrString::String(s) => s,
-    };
-    let lsp::ProgressParamsValue::WorkDone(work) = p.value;
-    let mut now = lock(heard);
-    match work {
-        lsp::WorkDoneProgress::Begin(_) => {
-            now.working.insert(token);
-            now.begun += 1;
-        }
-        lsp::WorkDoneProgress::End(_) => {
-            now.working.remove(&token);
-        }
-        lsp::WorkDoneProgress::Report(_) => {}
     }
 }
 
@@ -1142,10 +736,6 @@ fn initialize_params(
                 references: Some(lsp::DynamicRegistrationClientCapabilities {
                     dynamic_registration: None,
                 }),
-                document_symbol: Some(lsp::DocumentSymbolClientCapabilities {
-                    hierarchical_document_symbol_support: Some(true),
-                    ..Default::default()
-                }),
                 hover: Some(lsp::HoverClientCapabilities {
                     dynamic_registration: None,
                     content_format: Some(vec![lsp::MarkupKind::Markdown]),
@@ -1186,11 +776,8 @@ pub type ReadHead =
 
 /// The commit checked out, as git itself says: about 10 ms to start it.
 async fn head(root: PathBuf) -> String {
-    tokio::process::Command::new("git")
+    tokio::process::Command::from(trust::git(&root))
         .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
         .await
         .map_or_default(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
@@ -1227,343 +814,6 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
         .or(Some(rest))
 }
 
-/// A hover's contents as one Markdown text: code in fences, in the order the server gave them.
-fn hover_markdown(contents: lsp::HoverContents) -> String {
-    let marked = |m: lsp::MarkedString| match m {
-        lsp::MarkedString::String(text) => text,
-        lsp::MarkedString::LanguageString(code) => {
-            format!("```{}\n{}\n```", code.language, code.value)
-        }
-    };
-    match contents {
-        lsp::HoverContents::Markup(m) => m.value,
-        lsp::HoverContents::Scalar(m) => marked(m),
-        lsp::HoverContents::Array(all) => {
-            all.into_iter().map(marked).collect::<Vec<_>>().join("\n\n")
-        }
-    }
-}
-
-/// How [`Running::ask`] says a question ran past its deadline.
-const NO_ANSWER: &str = "no answer within";
-
-/// A question that failed. A server busy with a change in the project (LSP's `ContentModified`,
-/// -32801, which rust-analyzer sends while it indexes; `ServerCancelled`, -32802), or one that
-/// didn't answer in time, means "ask again soon", not "can't": the same as still loading.
-fn failed<T>(why: String) -> Answer<T> {
-    if why.contains("jsonrpc error -32801")
-        || why.contains("jsonrpc error -32802")
-        || why.starts_with(NO_ANSWER)
-    {
-        Answer::NotReady
-    } else {
-        Answer::Unavailable(why)
-    }
-}
-
-fn definition_targets(
-    answer: Option<lsp::GotoDefinitionResponse>,
-) -> Vec<(lsp::Url, lsp::Position)> {
-    match answer {
-        None => Vec::new(),
-        Some(lsp::GotoDefinitionResponse::Scalar(l)) => vec![(l.uri, l.range.start)],
-        Some(lsp::GotoDefinitionResponse::Array(ls)) => {
-            ls.into_iter().map(|l| (l.uri, l.range.start)).collect()
-        }
-        // A link's selection range is the name itself; its target range is the whole declaration.
-        Some(lsp::GotoDefinitionResponse::Link(ls)) => ls
-            .into_iter()
-            .map(|l| (l.target_uri, l.target_selection_range.start))
-            .collect(),
-    }
-}
-
-fn symbol_kind(kind: lsp::SymbolKind) -> &'static str {
-    match kind {
-        lsp::SymbolKind::CLASS => "class",
-        lsp::SymbolKind::METHOD | lsp::SymbolKind::CONSTRUCTOR => "method",
-        lsp::SymbolKind::FUNCTION => "function",
-        lsp::SymbolKind::INTERFACE => "interface",
-        lsp::SymbolKind::ENUM => "enum",
-        lsp::SymbolKind::MODULE | lsp::SymbolKind::NAMESPACE => "module",
-        lsp::SymbolKind::CONSTANT => "constant",
-        lsp::SymbolKind::PROPERTY | lsp::SymbolKind::FIELD => "property",
-        lsp::SymbolKind::TYPE_PARAMETER | lsp::SymbolKind::STRUCT => "type",
-        _ => "variable",
-    }
-}
-
-#[async_trait]
-impl CodeIntel for Lsp {
-    fn source(&self) -> Source {
-        Source::Lsp
-    }
-
-    async fn probe(&self) -> IntelProbe {
-        let commands = self.adapter.find(&self.root);
-        let Some(command) = commands.first() else {
-            return IntelProbe {
-                installed: false,
-                version: None,
-                note: Some(none_installed(&self.adapter)),
-            };
-        };
-        let version = if self.adapter.says_version() {
-            version_of(command, &self.root).await
-        } else {
-            None
-        };
-        IntelProbe {
-            installed: true,
-            version,
-            note: Some(command.program.display().to_string()),
-        }
-    }
-
-    async fn definition(&self, path: &str, line: u32, col: u32) -> Answer<Vec<Place>> {
-        let (server, at) = match self
-            .at(path, line, col, |c| c.definition_provider.is_some())
-            .await
-        {
-            Ok(found) => found,
-            Err(answer) => return retype(answer),
-        };
-        let params = lsp::GotoDefinitionParams {
-            text_document_position_params: at,
-            work_done_progress_params: lsp::WorkDoneProgressParams::default(),
-            partial_result_params: lsp::PartialResultParams::default(),
-        };
-        let loading = server.loading();
-        match server.ask::<req::GotoDefinition>(params, DEADLINE).await {
-            Ok(found) => Self::answer(
-                &server,
-                loading,
-                self.places(&server, definition_targets(found), true),
-            ),
-            Err(why) => failed(why),
-        }
-    }
-
-    async fn type_definition(&self, path: &str, line: u32, col: u32) -> Answer<Vec<Place>> {
-        let (server, at) = match self
-            .at(path, line, col, |c| c.type_definition_provider.is_some())
-            .await
-        {
-            Ok(found) => found,
-            Err(answer) => return retype(answer),
-        };
-        let params = lsp::request::GotoTypeDefinitionParams {
-            text_document_position_params: at,
-            work_done_progress_params: lsp::WorkDoneProgressParams::default(),
-            partial_result_params: lsp::PartialResultParams::default(),
-        };
-        let loading = server.loading();
-        match server
-            .ask::<req::GotoTypeDefinition>(params, DEADLINE)
-            .await
-        {
-            Ok(found) => Self::answer(
-                &server,
-                loading,
-                self.places(&server, definition_targets(found), true),
-            ),
-            Err(why) => failed(why),
-        }
-    }
-
-    async fn implementations(&self, path: &str, line: u32, col: u32) -> Answer<Vec<Place>> {
-        let (server, at) = match self
-            .at(path, line, col, |c| c.implementation_provider.is_some())
-            .await
-        {
-            Ok(found) => found,
-            Err(answer) => return retype(answer),
-        };
-        let params = lsp::request::GotoImplementationParams {
-            text_document_position_params: at,
-            work_done_progress_params: lsp::WorkDoneProgressParams::default(),
-            partial_result_params: lsp::PartialResultParams::default(),
-        };
-        let loading = server.loading();
-        match server
-            .ask::<req::GotoImplementation>(params, DEADLINE)
-            .await
-        {
-            Ok(found) => Self::answer(
-                &server,
-                loading,
-                self.places(&server, definition_targets(found), false),
-            ),
-            Err(why) => failed(why),
-        }
-    }
-
-    async fn incoming_calls(&self, path: &str, line: u32, col: u32) -> Answer<Vec<Place>> {
-        let (server, at) = match self
-            .at(path, line, col, |c| c.call_hierarchy_provider.is_some())
-            .await
-        {
-            Ok(found) => found,
-            Err(answer) => return retype(answer),
-        };
-        let loading = server.loading();
-        let prepare = lsp::CallHierarchyPrepareParams {
-            text_document_position_params: at,
-            work_done_progress_params: lsp::WorkDoneProgressParams::default(),
-        };
-        let items = match server
-            .ask::<req::CallHierarchyPrepare>(prepare, DEADLINE)
-            .await
-        {
-            Ok(items) => items.unwrap_or_default(),
-            Err(why) => return failed(why),
-        };
-        let mut found = Vec::new();
-        for item in items {
-            let params = lsp::CallHierarchyIncomingCallsParams {
-                item,
-                work_done_progress_params: lsp::WorkDoneProgressParams::default(),
-                partial_result_params: lsp::PartialResultParams::default(),
-            };
-            match server
-                .ask::<req::CallHierarchyIncomingCalls>(params, DEADLINE)
-                .await
-            {
-                Ok(calls) => {
-                    for call in calls.unwrap_or_default() {
-                        for range in call.from_ranges {
-                            found.push((call.from.uri.clone(), range.start));
-                        }
-                    }
-                }
-                Err(why) => return failed(why),
-            }
-        }
-        Self::answer(&server, loading, self.places(&server, found, false))
-    }
-
-    async fn references(&self, path: &str, line: u32, col: u32) -> Answer<Vec<Place>> {
-        let (server, at) = match self
-            .at(path, line, col, |c| c.references_provider.is_some())
-            .await
-        {
-            Ok(found) => found,
-            Err(answer) => return retype(answer),
-        };
-        let params = lsp::ReferenceParams {
-            text_document_position: at,
-            context: lsp::ReferenceContext {
-                include_declaration: true,
-            },
-            work_done_progress_params: lsp::WorkDoneProgressParams::default(),
-            partial_result_params: lsp::PartialResultParams::default(),
-        };
-        let loading = server.loading();
-        match server.ask::<req::References>(params, DEADLINE).await {
-            Ok(found) => {
-                let found = found
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|l| (l.uri, l.range.start))
-                    .collect();
-                Self::answer(&server, loading, self.places(&server, found, false))
-            }
-            Err(why) => failed(why),
-        }
-    }
-
-    async fn hover(&self, path: &str, line: u32, col: u32) -> Answer<Option<String>> {
-        let (server, at) = match self
-            .at(path, line, col, |c| c.hover_provider.is_some())
-            .await
-        {
-            Ok(found) => found,
-            Err(answer) => return retype(answer),
-        };
-        let params = lsp::HoverParams {
-            text_document_position_params: at,
-            work_done_progress_params: lsp::WorkDoneProgressParams::default(),
-        };
-        let loading = server.loading();
-        match server.ask::<req::HoverRequest>(params, DEADLINE).await {
-            Ok(found) => {
-                let text = found
-                    .map(|h| hover_markdown(h.contents))
-                    .filter(|t| !t.trim().is_empty());
-                let none = text.is_none();
-                Self::unless_loading(&server, loading, text, none)
-            }
-            Err(why) => failed(why),
-        }
-    }
-
-    async fn document_symbols(&self, path: &str) -> Answer<Vec<OutlineSymbol>> {
-        let (server, at) = match self
-            .at(path, 1, 0, |c| c.document_symbol_provider.is_some())
-            .await
-        {
-            Ok(found) => found,
-            Err(answer) => return retype(answer),
-        };
-        let params = lsp::DocumentSymbolParams {
-            text_document: at.text_document,
-            work_done_progress_params: lsp::WorkDoneProgressParams::default(),
-            partial_result_params: lsp::PartialResultParams::default(),
-        };
-        let text: Vec<String> = std::fs::read_to_string(self.root.join(path))
-            .map_or_default(|t| t.lines().map(str::to_owned).collect());
-        let col = |p: lsp::Position| {
-            server.encoding.here_to_utf16(
-                text.get(p.line as usize).map_or("", String::as_str),
-                p.character,
-            )
-        };
-        match server
-            .ask::<req::DocumentSymbolRequest>(params, DEADLINE)
-            .await
-        {
-            Ok(Some(lsp::DocumentSymbolResponse::Nested(symbols))) => {
-                let mut out = Vec::new();
-                let mut stack: Vec<lsp::DocumentSymbol> = symbols.into_iter().rev().collect();
-                while let Some(s) = stack.pop() {
-                    out.push(OutlineSymbol {
-                        name: s.name.clone(),
-                        kind: symbol_kind(s.kind).into(),
-                        line: s.range.start.line + 1,
-                        end_line: s.range.end.line + 1,
-                        name_line: s.selection_range.start.line + 1,
-                        name_col: col(s.selection_range.start),
-                    });
-                    stack.extend(s.children.unwrap_or_default().into_iter().rev());
-                }
-                Answer::Found(out)
-            }
-            Ok(Some(lsp::DocumentSymbolResponse::Flat(symbols))) => Answer::Found(
-                symbols
-                    .into_iter()
-                    .map(|s| OutlineSymbol {
-                        name: s.name,
-                        kind: symbol_kind(s.kind).into(),
-                        line: s.location.range.start.line + 1,
-                        end_line: s.location.range.end.line + 1,
-                        name_line: s.location.range.start.line + 1,
-                        name_col: col(s.location.range.start),
-                    })
-                    .collect(),
-            ),
-            Ok(None) => Answer::Found(Vec::new()),
-            Err(why) => failed(why),
-        }
-    }
-}
-
-fn retype<T>(answer: Answer<()>) -> Answer<T> {
-    match answer {
-        Answer::Found(()) | Answer::NotReady => Answer::NotReady,
-        Answer::Unavailable(why) => Answer::Unavailable(why),
-    }
-}
-
 impl Drop for Lsp {
     fn drop(&mut self) {
         // Best effort: say goodbye, then the connection's guard kills the process group.
@@ -1575,64 +825,9 @@ impl Drop for Lsp {
     }
 }
 
-/// What a server program says its version is (`--version`), or `None`.
-/// A program that hangs is killed after [`VERSION_DEADLINE`].
-async fn version_of(command: &Command, root: &Path) -> Option<String> {
-    let asked = tokio::process::Command::new(&command.program)
-        .arg(command.version_arg)
-        .envs(command.env.iter().map(|(k, v)| (k, v)))
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    tokio::time::timeout(VERSION_DEADLINE, asked)
-        .await
-        .ok()?
-        .ok()
-        .map(|o| {
-            // The first line, without the program's own name: "rust-analyzer 1.91.0 (…)" is
-            // 1.91.0, "golang.org/x/tools/gopls v0.23.0" is v0.23.0.
-            version_in(
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or_default(),
-            )
-        })
-        .filter(|v| !v.is_empty())
-}
-
-/// The version in a program's `--version` line: its first word that starts with a digit, or a
-/// `v` and a digit.
-fn version_in(line: &str) -> String {
-    line.split_whitespace()
-        .find(|w| {
-            let w = w.strip_prefix('v').unwrap_or(w);
-            w.starts_with(|c: char| c.is_ascii_digit())
-        })
-        .unwrap_or(line.trim())
-        .to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn versions_read_from_each_servers_own_wording() {
-        assert_eq!(version_in("Version 7.0.2"), "7.0.2");
-        assert_eq!(version_in("golang.org/x/tools/gopls v0.23.0"), "v0.23.0");
-        assert_eq!(
-            version_in("Apple clangd version 21.0.0 (clang-2100.1.1.101)"),
-            "21.0.0"
-        );
-        assert_eq!(
-            version_in("rust-analyzer 1.91.0 (f8297e3 2025-10-28)"),
-            "1.91.0"
-        );
-        assert_eq!(version_in("pyright 1.1.400"), "1.1.400");
-    }
 
     #[test]
     fn a_start_that_keeps_timing_out_counts_toward_leaving_the_server_off() {
@@ -1640,110 +835,15 @@ mod tests {
         for _ in 0..RESTARTS {
             assert_eq!(
                 state.stopped("slow".into(), Duration::from_secs(5)),
-                Answer::NotReady
+                Unanswered::NotReady
             );
             assert!(state.retry_at.is_some() && state.off.is_none());
         }
         assert_eq!(
             state.stopped("slow".into(), Duration::from_secs(5)),
-            Answer::Unavailable("slow".into())
+            Unanswered::Unavailable("slow".into())
         );
         assert_eq!(state.off.as_deref(), Some("slow"));
-    }
-
-    #[tokio::test]
-    async fn a_server_that_logs_bytes_that_are_not_text_keeps_running() {
-        let dir = tempfile::tempdir().unwrap();
-        let alive = dir.path().join("alive");
-        let script = format!(
-            "printf '\\377\\n' >&2; sleep 1; echo still here >&2; touch {}; cat > /dev/null",
-            alive.display()
-        );
-        let logging = Command {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), script],
-            version_arg: "--version",
-            env: Vec::new(),
-        };
-        let server = spawn()(&logging, dir.path()).unwrap();
-        for _ in 0..100 {
-            if alive.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        drop(server);
-        assert!(alive.exists(), "the server lived past its log");
-    }
-
-    #[tokio::test]
-    async fn a_program_that_hangs_on_its_version_is_given_up_on() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("server");
-        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let hang = Command {
-            program,
-            args: vec![],
-            version_arg: "--version",
-            env: Vec::new(),
-        };
-        let version =
-            tokio::time::timeout(VERSION_DEADLINE * 2, version_of(&hang, dir.path())).await;
-        assert_eq!(version, Ok(None));
-    }
-
-    #[test]
-    fn columns_convert_between_utf16_and_the_servers_encoding() {
-        let line = "const café = \"é—€\"; export const total = toCents(12.5);";
-        // `toCents` starts at UTF-16 column 41.
-        assert_eq!(Encoding::Utf8.utf16_to_here(line, 41), 47);
-        assert_eq!(Encoding::Utf8.here_to_utf16(line, 47), 41);
-        assert_eq!(Encoding::Utf16.utf16_to_here(line, 41), 41);
-        assert_eq!(Encoding::Utf32.utf16_to_here(line, 41), 41);
-        // An emoji is two UTF-16 units, one UTF-32 character and four UTF-8 bytes.
-        let emoji = "let 🦀 = x;";
-        assert_eq!(Encoding::Utf32.utf16_to_here(emoji, 7), 6);
-        assert_eq!(Encoding::Utf8.utf16_to_here(emoji, 7), 9);
-        assert_eq!(Encoding::Utf32.here_to_utf16(emoji, 6), 7);
-    }
-
-    #[test]
-    fn definitions_come_as_locations_or_links() {
-        let uri = lsp::Url::parse("file:///r/a.ts").unwrap();
-        let at = |line, character| lsp::Position { line, character };
-        let range = |l| lsp::Range {
-            start: at(l, 2),
-            end: at(l, 5),
-        };
-        let location = lsp::Location {
-            uri: uri.clone(),
-            range: range(1),
-        };
-        assert_eq!(
-            definition_targets(Some(lsp::GotoDefinitionResponse::Scalar(location.clone()))),
-            [(uri.clone(), at(1, 2))]
-        );
-        assert_eq!(
-            definition_targets(Some(lsp::GotoDefinitionResponse::Array(vec![location]))),
-            [(uri.clone(), at(1, 2))]
-        );
-        let link = lsp::LocationLink {
-            origin_selection_range: None,
-            target_uri: uri.clone(),
-            target_range: lsp::Range {
-                start: at(0, 0),
-                end: at(9, 1),
-            },
-            target_selection_range: range(3),
-        };
-        assert_eq!(
-            definition_targets(Some(lsp::GotoDefinitionResponse::Link(vec![link]))),
-            [(uri, at(3, 2))],
-            "the name, not the whole declaration"
-        );
-        assert_eq!(definition_targets(None), []);
     }
 
     #[test]
@@ -1762,22 +862,5 @@ mod tests {
             assert_eq!(relative(&root, &lowered).as_deref(), Some("Src/Money.ts"));
         }
         assert_eq!(relative(&root, Path::new("/elsewhere/x.ts")), None);
-    }
-}
-
-#[cfg(test)]
-mod failed_tests {
-    use super::*;
-
-    #[test]
-    fn a_busy_or_slow_server_is_not_ready_and_anything_else_is_unavailable() {
-        let busy: Answer<()> = failed("content modified (jsonrpc error -32801)".into());
-        assert_eq!(busy, Answer::NotReady);
-        let cancelled: Answer<()> = failed("server cancelled (jsonrpc error -32802)".into());
-        assert_eq!(cancelled, Answer::NotReady);
-        let slow: Answer<()> = failed(format!("{NO_ANSWER} 2000 ms"));
-        assert_eq!(slow, Answer::NotReady);
-        let broken: Answer<()> = failed("method not found (jsonrpc error -32601)".into());
-        assert!(matches!(broken, Answer::Unavailable(_)));
     }
 }

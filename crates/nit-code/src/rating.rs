@@ -38,6 +38,11 @@ pub struct FileLines {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "RatingLevel")
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Quick,
@@ -48,6 +53,11 @@ pub enum Level {
 
 /// Something the change can break or leaves unchecked, with the place to look.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "RatingRisk")
+)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Risk {
     /// A declaration whose shape changed, or that was removed, still used outside the change:
@@ -86,6 +96,7 @@ pub enum Risk {
 
 /// What one changed file holds of the risks, so the file list can mark it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FileRisk {
     pub path: String,
@@ -98,6 +109,7 @@ pub struct FileRisk {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Rating {
     pub level: Level,

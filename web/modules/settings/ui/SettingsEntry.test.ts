@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { RecentReview } from "~/shared/server/api";
+import type { RecentReview } from "~/shared/server/nit";
 import { picked, repositories } from "./SettingsEntry";
 
 const review = (id: string, repo: string | null, archived = false): RecentReview => ({
@@ -11,6 +11,7 @@ const review = (id: string, repo: string | null, archived = false): RecentReview
   base: "origin/main",
   title: null,
   pr: null,
+  reopen: null,
   drafts: 0,
   open: false,
   running: null,

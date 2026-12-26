@@ -1,18 +1,16 @@
 import { chmodSync } from "node:fs";
-import { expect, test } from "../test.ts";
+import { expect, onRequest, test } from "../test.ts";
 
 test("a setting nit can't save goes back and says why, and Try again saves it once it can", async ({
   shop,
   nit,
-  app,
-  screen,
-  browser,
+  page,
 }) => {
   await shop.open({ "a.ts": "a\n" }, { "a.ts": "b\n" });
-  await app.open(`${nit.url}/settings?page=diff`);
-  const wrap = screen.getByRole("switch", { name: "Wrap long lines" });
+  await page.goto(`${nit.url}/settings?page=diff`);
+  const wrap = page.getByRole("switch", { name: "Wrap long lines" });
   const before = await wrap.getAttribute("aria-checked");
-  const said = browser.locator(".toast").filter({ hasText: "Couldn't save that setting" });
+  const said = page.locator(".toast").filter({ hasText: "Couldn't save that setting" });
   chmodSync(nit.configDir, 0o555);
   try {
     await wrap.click();
@@ -24,7 +22,49 @@ test("a setting nit can't save goes back and says why, and Try again saves it on
   await said.getByText("Try again").click();
   await expect(said).toBeHidden();
   await expect(wrap).toHaveAttribute("aria-checked", String(before !== "true"));
-  // Put back as it was: the nit is shared by the worker's tests.
-  await wrap.click();
-  await expect(wrap).toHaveAttribute("aria-checked", String(before));
+});
+
+test("a switch moves at once and stays while nit saves it, and one nit can't save goes back", async ({
+  shop,
+  nit,
+  page,
+}) => {
+  await shop.open({ "a.ts": "a\n" }, { "a.ts": "b\n" });
+  let saves = 0;
+  let isRefused = false;
+  await onRequest(page, "PUT", "**/api/config", async (route) => {
+    saves++;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (isRefused) await route.fulfill({ status: 500, json: { error: "The disk is full" } });
+    else await route.continue();
+  });
+  await page.goto(`${nit.url}/settings?page=mcp`);
+  const fetches = page.getByRole("switch", { name: "Fetch a dependency's source" });
+  const before = await fetches.getAttribute("aria-checked");
+  const after = String(before !== "true");
+  /** Where the switch has been since it was clicked. */
+  const watch = () =>
+    page.evaluate(() => {
+      const el = document.querySelector(`[role="switch"][aria-label="Fetch a dependency's source"]`) as Element;
+      const been: (string | null)[] = [];
+      new MutationObserver(() => been.push(el.getAttribute("aria-checked"))).observe(el, {
+        attributeFilter: ["aria-checked"],
+      });
+      Object.assign(window, { been });
+      return been;
+    });
+  const been = () => page.evaluate(() => (window as unknown as { been: string[] }).been);
+
+  await watch();
+  await fetches.click();
+  await expect(fetches).toHaveAttribute("aria-checked", after);
+  await fetches.click();
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  expect(saves).toBe(1);
+  expect(await been()).toEqual([after]);
+
+  isRefused = true;
+  await fetches.click();
+  await expect(page.locator(".toast").filter({ hasText: "The disk is full" })).toBeVisible();
+  await expect(fetches).toHaveAttribute("aria-checked", after);
 });

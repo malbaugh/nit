@@ -1,5 +1,5 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { basename, dirname } from "~/ui/files";
+import { basename, dirname } from "~/shared/lib/words";
 
 /** git's id for a file with nothing in it, however short it is written. */
 const isEmptyBlob = (id: string | undefined) =>
@@ -37,9 +37,16 @@ const MARKERS: Record<string, string> = {
 };
 const NOT_TEXT = "It isn't text, so there are no lines to compare.";
 
+/** Where a renamed file was, and whether only its folder changed ("Moved"); null when it kept its path. */
+export function renameOf(file: { name: string; prevName?: string }): { from: string; isMoved: boolean } | null {
+  const from = file.prevName && file.prevName !== file.name ? file.prevName : null;
+  return from ? { from, isMoved: basename(from) === basename(file.name) } : null;
+}
+
 /** What a change with no lines to show did to its file. */
 export function fileFacts(file: Changed): FileFacts {
-  const from = file.prevName && file.prevName !== file.name ? file.prevName : null;
+  const rename = renameOf(file);
+  const from = rename?.from ?? null;
   const [before, after] = [runs(file.prevMode), runs(file.mode)];
   const mode = file.prevMode && file.mode && before !== after ? { before, after } : null;
   const base = { from, runs: mode, isBinary: false };
@@ -72,13 +79,12 @@ export function fileFacts(file: Changed): FileFacts {
   }
   if (file.newObjectId && file.newObjectId !== file.prevObjectId)
     return { ...base, isBinary: true, title: "Binary file changed", about: NOT_TEXT, happened: "bytes" };
-  if (from) {
-    const isMove = basename(from) === basename(file.name);
+  if (rename) {
     return {
       ...base,
-      title: `${isMove ? "Moved" : "Renamed"}, with nothing changed inside`,
+      title: `${rename.isMoved ? "Moved" : "Renamed"}, with nothing changed inside`,
       about: "Every line is as it was.",
-      happened: isMove ? "moved" : "renamed",
+      happened: rename.isMoved ? "moved" : "renamed",
     };
   }
   if (mode)
@@ -109,7 +115,7 @@ export function pathChange(from: string, to: string) {
   return { from: cut(from), to: cut(to) };
 }
 
-/** The images shown as pictures, not as a "binary files differ" diff (cli.ts serves the same list). */
+/** The images shown as pictures, not as a "binary files differ" diff (`image_type` in crates/nit/src/server/review.rs serves the same list). */
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
 export const isImage = (name: string) => IMAGE.test(name);
 /** A changed picture with a before and an after, which a pixel diff can compare. */

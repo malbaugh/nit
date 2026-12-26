@@ -2,7 +2,7 @@ import { Menu } from "@base-ui/react/menu";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { IDraftsService } from "~/modules/comments/drafts-service";
 import { revealOpenFile } from "~/modules/files/reveal";
-import { fileMenu } from "~/modules/files/ui/ChangedTree";
+import { type MenuAction, pathActions } from "~/modules/files/ui/file-menu";
 import { changeAt, rows } from "~/modules/review/lines";
 import { IReviewService } from "~/modules/review/review-service";
 import { useService, useServices } from "~/shared/state/service";
@@ -19,7 +19,7 @@ import {
   NavArrowRight,
   NavArrowUp,
 } from "~/ui/icons";
-import { MENU_ITEM, type MenuItem, POPUP } from "~/ui/Menu";
+import { MENU_ITEM, POPUP } from "~/ui/Menu";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
 
 /**
@@ -42,12 +42,12 @@ export function ChangeStepper({ file, full }: { file: FileDiffMetadata; full: bo
         </span>{" "}
         of {of}
       </span>
-      <IconButton label="Previous change" keys="p" size="sm" onClick={() => review.jumpToChange(-1)}>
+      <IconButton label="Previous change" action="prev-change" size="sm" onClick={() => review.jumpToChange(-1)}>
         <NavArrowUp />
       </IconButton>
       <IconButton
         label={last ? "Next file's first change" : "Next change"}
-        keys="n"
+        action="next-change"
         size="sm"
         onClick={() => review.jumpToChange(1)}
       >
@@ -57,7 +57,7 @@ export function ChangeStepper({ file, full }: { file: FileDiffMetadata; full: bo
   );
 }
 
-type Action = Extract<MenuItem, { run: () => void }>;
+type Action = MenuAction;
 
 /**
  * What you do to the open file now and then, behind one button: show it whole, comment on it,
@@ -68,10 +68,7 @@ export function FileActions({ file, full, image }: { file: FileDiffMetadata; ful
   const review = useService(IReviewService);
   const drafts = useService(IDraftsService);
   // Opening it and marking it viewed are already a click away: the header has both.
-  const more = (fileMenu(file.name, services) ?? []).filter(
-    (it): it is Action =>
-      !!it && "run" in it && it.keys !== "C" && it.label !== "Open" && !String(it.label).includes("viewed"),
-  );
+  const more = pathActions(file.name, services);
   const first: (Action & { checked?: boolean })[] = [
     ...(image
       ? []
@@ -79,13 +76,13 @@ export function FileActions({ file, full, image }: { file: FileDiffMetadata; ful
           {
             label: "Show the whole file",
             icon: full ? <CompressLines /> : <ExpandLines />,
-            keys: "f",
+            action: "full-file",
             checked: full,
             run: () => void review.showWholeFile(file.name, !full),
           },
         ]),
-    { label: "Comment on file", icon: <ChatPlusIn />, keys: "C", run: () => drafts.startFileComment() },
-    { label: "Reveal in the file list", icon: <Crosshair />, keys: "g f", run: () => revealOpenFile(services) },
+    { label: "Comment on file", icon: <ChatPlusIn />, action: "comment-file", run: () => drafts.startFileComment() },
+    { label: "Reveal in the file list", icon: <Crosshair />, action: "reveal", run: () => revealOpenFile(services) },
   ];
   return (
     <Menu.Root>
@@ -107,7 +104,7 @@ export function FileActions({ file, full, image }: { file: FileDiffMetadata; ful
                 </span>
                 <span className="min-w-0 flex-1 truncate">{it.label}</span>
                 {it.checked ? <Check width={14} height={14} className="text-accent-ink" /> : null}
-                {it.keys ? <Kbd k={it.keys} quiet bound /> : null}
+                <Kbd k={it.keys} action={it.action} quiet />
               </Menu.Item>
             ))}
             {more.length ? <div className="mx-1 my-1 h-px bg-line" /> : null}

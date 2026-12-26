@@ -12,7 +12,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::patch::{FileDiff, Part};
+use serde::Serialize;
+
+use crate::patch::FileDiff;
 use nit_core::Symbol;
 
 /// A file's changed lines: added ones by their new line number, removed ones by their old.
@@ -24,30 +26,16 @@ pub(super) struct Lines {
 
 pub(super) fn lines(file: &FileDiff) -> Lines {
     let mut out = Lines::default();
-    for hunk in &file.hunks {
-        let (mut old, mut new) = (hunk.deletion_start, hunk.addition_start);
-        for part in &hunk.parts {
-            match *part {
-                Part::Context(n) => {
-                    old += n;
-                    new += n;
-                }
-                Part::Change(c) => {
-                    for i in 0..c.deletions {
-                        let text = file.deletion_lines.get(c.deletion_index + i as usize);
-                        out.removed
-                            .push((old + i, text.unwrap_or_default().to_owned()));
-                    }
-                    for i in 0..c.additions {
-                        let text = file.addition_lines.get(c.addition_index + i as usize);
-                        out.added
-                            .push((new + i, text.unwrap_or_default().to_owned()));
-                    }
-                    old += c.deletions;
-                    new += c.additions;
-                }
-            }
-        }
+    let numbered = |first: u32, lines: &mut dyn Iterator<Item = &str>| -> Vec<(u32, String)> {
+        (first..)
+            .zip(lines)
+            .map(|(l, t)| (l, t.to_owned()))
+            .collect()
+    };
+    for c in file.changes() {
+        out.removed
+            .extend(numbered(c.old_line, &mut file.removed(&c)));
+        out.added.extend(numbered(c.new_line, &mut file.added(&c)));
     }
     out
 }
@@ -127,11 +115,36 @@ impl Observable {
 /// The most values of one declaration whose readers are looked for.
 pub(super) const MOST_OBSERVABLES: usize = 8;
 
-/// What a changed declaration had changed: its kinds (`signature`, `throws`, `returns`,
-/// `literal`, `body`), and what the changed thrown or returned values and strings carry.
+/// What part of a declaration a change reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ChangeKind {
+    Signature,
+    Throws,
+    Returns,
+    Literal,
+    /// None of the others: the change stays inside the body.
+    Body,
+}
+
+impl ChangeKind {
+    /// Whether its callers' code can break by it alone.
+    pub(super) const fn reaches_callers(self) -> bool {
+        matches!(self, Self::Signature | Self::Returns)
+    }
+
+    /// Whether it changes a value other code reads: a thrown or returned one, or a string.
+    pub(super) const fn is_read(self) -> bool {
+        matches!(self, Self::Throws | Self::Returns | Self::Literal)
+    }
+}
+
+/// What a changed declaration had changed, and what the changed thrown or returned values and
+/// strings carry.
 #[derive(Default)]
 pub(super) struct Reading {
-    pub kinds: Vec<&'static str>,
+    pub kinds: Vec<ChangeKind>,
     pub observables: Vec<Observable>,
 }
 
@@ -335,17 +348,17 @@ pub(super) fn read(
     let literal = was != is;
     let mut kinds = Vec::new();
     for (on, kind) in [
-        (signature, "signature"),
-        (throws, "throws"),
-        (returns, "returns"),
-        (literal, "literal"),
+        (signature, ChangeKind::Signature),
+        (throws, ChangeKind::Throws),
+        (returns, ChangeKind::Returns),
+        (literal, ChangeKind::Literal),
     ] {
         if on {
             kinds.push(kind);
         }
     }
     if kinds.is_empty() {
-        kinds.push("body");
+        kinds.push(ChangeKind::Body);
     }
     let mut observables: BTreeSet<Observable> = BTreeSet::new();
     let valued = changed

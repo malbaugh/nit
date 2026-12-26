@@ -1,4 +1,4 @@
-import type { Commit, CommitFile } from "~/shared/server/types";
+import type { Commit, CommitFile } from "~/shared/server/repo";
 
 /**
  * One row of the graph. Lanes are counted from the left. `past` go straight by, `into` come down
@@ -16,30 +16,89 @@ export function commitGraph(commits: readonly Pick<Commit, "sha" | "parents">[])
   const listed = new Set(commits.map((c) => c.sha));
   /** For each lane, the commit it is on its way to. */
   const lanes: (string | null)[] = [];
+  /** The lanes on their way to each commit, lowest first: found without going over every lane. */
+  const waiting = new Map<string, number[]>();
+  /** Lanes that came free, lowest on top; one taken again since is passed over when it comes up. */
+  const freed = new LowestFirst();
   const free = () => {
-    const at = lanes.indexOf(null);
-    return at === -1 ? lanes.push(null) - 1 : at;
+    for (let at = freed.take(); at !== undefined; at = freed.take()) if (lanes[at] === null) return at;
+    return lanes.push(null) - 1;
   };
-  const places = (wanted: (sha: string | null) => boolean) => lanes.flatMap((to, i) => (wanted(to) ? [i] : []));
+  const sendOn = (at: number, to: string) => {
+    lanes[at] = to;
+    const on = waiting.get(to);
+    if (!on) waiting.set(to, [at]);
+    else on.splice(insertionPoint(on, at), 0, at);
+  };
   let most = 1;
   const rows = commits.map(({ sha, parents }): GraphRow => {
-    const into = places((to) => to === sha);
+    const into = waiting.get(sha) ?? [];
+    waiting.delete(sha);
     const lane = into[0] ?? free();
-    const past = places((to) => to !== null && to !== sha);
-    for (const i of into) lanes[i] = null;
+    const past: number[] = [];
+    for (let i = 0; i < lanes.length; i++) if (lanes[i] !== null && lanes[i] !== sha) past.push(i);
+    for (const i of into) {
+      lanes[i] = null;
+      freed.add(i);
+    }
     const out = parents.map((parent, i) => {
       const to = listed.has(parent) ? parent : "base";
       // The first parent always goes on in its own lane, though another may be on its way there too.
-      const going = i === 0 ? -1 : lanes.indexOf(to);
-      if (going !== -1) return going;
+      const going = i === 0 ? undefined : waiting.get(to)?.[0];
+      if (going !== undefined) return going;
       const at = i === 0 ? lane : free();
-      lanes[at] = to;
+      sendOn(at, to);
       return at;
     });
     most = Math.max(most, lane + 1, lanes.length);
     return { lane, past, into, out: [...new Set(out)] };
   });
-  return { rows, lanes: most, open: places((to) => to !== null) };
+  return { rows, lanes: most, open: lanes.flatMap((to, i) => (to !== null ? [i] : [])) };
+}
+
+/** Where `n` goes in the ascending `sorted`. */
+function insertionPoint(sorted: readonly number[], n: number) {
+  let [lo, hi] = [0, sorted.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < n) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Numbers taken lowest first (a binary heap). */
+class LowestFirst {
+  private readonly _heap: number[] = [];
+
+  add(n: number) {
+    const heap = this._heap;
+    let at = heap.push(n) - 1;
+    while (at > 0) {
+      const up = (at - 1) >> 1;
+      if (heap[up] <= heap[at]) break;
+      [heap[up], heap[at]] = [heap[at], heap[up]];
+      at = up;
+    }
+  }
+
+  take(): number | undefined {
+    const heap = this._heap;
+    const top = heap[0];
+    const last = heap.pop();
+    if (!heap.length || last === undefined) return top;
+    heap[0] = last;
+    for (let at = 0; ; ) {
+      const [l, r] = [2 * at + 1, 2 * at + 2];
+      let low = at;
+      if (l < heap.length && heap[l] < heap[low]) low = l;
+      if (r < heap.length && heap[r] < heap[low]) low = r;
+      if (low === at) break;
+      [heap[low], heap[at]] = [heap[at], heap[low]];
+      at = low;
+    }
+    return top;
+  }
 }
 
 /** Changed lines after which a file isn't drawn inside its commit. */

@@ -1,6 +1,7 @@
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react";
 import { PlainDiff } from "~/modules/diff/ui/pool";
+import { roundFrom } from "~/shared/lib/words";
 import { Check, Sparks } from "~/ui/icons";
 import { Kbd } from "~/ui/Tooltip";
 import { Find } from "./controls/layout";
@@ -43,7 +44,8 @@ const ORDER = [
   ["sum.test.ts", "What it promises now"],
 ];
 
-type Feature = { name: string; keys?: string; text: string; scene: ReactNode };
+/** `action`: the action that starts it, by id; its key shows by the name. */
+type Feature = { name: string; action?: string; text: string; scene: ReactNode };
 
 const FEATURES: Feature[] = [
   {
@@ -59,10 +61,10 @@ const FEATURES: Feature[] = [
           </p>
           <p className="flex items-center gap-4 text-caption text-ink-2">
             <span className="flex items-center gap-1.5">
-              Accept <Kbd k="y" quiet />
+              Accept <Kbd action="accept-proposal" quiet />
             </span>
             <span className="flex items-center gap-1.5">
-              Dismiss <Kbd k="n" quiet />
+              Dismiss <Kbd action="delete-comment" quiet />
             </span>
           </p>
         </Said>
@@ -71,7 +73,7 @@ const FEATURES: Feature[] = [
   },
   {
     name: "Ask about any lines",
-    keys: "Mod+i",
+    action: "ask",
     text: "The answer comes in under the lines you chose, read from the code around them.",
     scene: (
       <>
@@ -104,7 +106,7 @@ const FEATURES: Feature[] = [
   },
   {
     name: "Apply with AI",
-    keys: "Mod+Shift+a",
+    action: "agent-apply",
     text: "Hand your comments to AI, then review what it changed.",
     scene: (
       <>
@@ -130,7 +132,7 @@ export function ProTour() {
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (!step) return;
     e.preventDefault();
-    const next = (at + step + FEATURES.length) % FEATURES.length;
+    const next = roundFrom(FEATURES.length, at, step);
     setAt(next);
     list.current?.querySelectorAll<HTMLElement>("[role=tab]")[next]?.focus();
   };
@@ -158,7 +160,7 @@ export function ProTour() {
           >
             <span className="flex h-5 w-full items-center gap-2 text-body font-medium text-ink-2 group-aria-selected:text-ink">
               <span className="min-w-0 flex-1 truncate">{f.name}</span>
-              {f.keys ? <Kbd k={f.keys} bound quiet /> : null}
+              <Kbd action={f.action} quiet />
             </span>
             {i === at ? <span className="pt-0.5 pb-1 text-caption text-pretty text-ink-2">{f.text}</span> : null}
           </button>

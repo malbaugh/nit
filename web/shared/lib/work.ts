@@ -17,14 +17,14 @@ const begun = ({ work, of }: { work: Work; of?: string }) => ({ input: { work },
 export const workMachine = setup({
   schemas: {
     input: types<{ isDoneBrief?: boolean } | undefined>(),
-    context: types<{ error: unknown; of: string | null; isDoneBrief: boolean }>(),
+    context: types<{ error: unknown; of: string | null; failures: number; isDoneBrief: boolean }>(),
     events: { START: types<{ work: Work; of?: string }>(), CLEAR: types<object>() },
   },
   states: { idle: {}, working: { schemas: { input: types<{ work: Work }>() } }, done: {}, failed: {} },
   actors: { work: createAsyncLogic<unknown, Work>({ run: ({ input }) => input() }) },
   delays: { slow: SLOW_AFTER_MS, saidDone: SAYS_DONE_MS },
 }).createMachine({
-  context: ({ input }) => ({ error: null, of: null, isDoneBrief: input?.isDoneBrief ?? false }),
+  context: ({ input }) => ({ error: null, of: null, failures: 0, isDoneBrief: input?.isDoneBrief ?? false }),
   initial: "idle",
   states: {
     idle: { on: { START: ({ event }) => ({ target: "working", ...begun(event) }) } },
@@ -33,7 +33,10 @@ export const workMachine = setup({
         src: "work",
         input: ({ input }) => input.work,
         onDone: { target: "done" },
-        onError: ({ event }) => ({ target: "failed", context: { error: event.error } }),
+        onError: ({ context, event }) => ({
+          target: "failed",
+          context: { error: event.error, failures: context.failures + 1 },
+        }),
       },
       initial: "quick",
       states: { quick: { after: { slow: { target: "slow" } } }, slow: {} },

@@ -4,7 +4,7 @@ import { expect, test } from "../test.ts";
 
 test("a change with no lines says what it did: a rename, a permission, a binary, an empty file", async ({
   shop,
-  screen,
+  page,
 }) => {
   const repo = await shop.open({ "src/tax.ts": "export const rate = 1;\n", "run.sh": "echo hi\n" }, { "a.ts": "a\n" });
   repo.git("mv", "src/tax.ts", "src/vat.ts");
@@ -13,17 +13,17 @@ test("a change with no lines says what it did: a rename, a permission, a binary,
   repo.commit({ "empty.ts": "" }, "Odd changes");
   await shop.refresh();
 
-  const open = (name: string) => screen.getByRole("treeitem", { name: new RegExp(name) }).click();
+  const open = (name: string) => page.getByRole("treeitem", { name: new RegExp(name) }).click();
   await open("vat.ts");
-  await expect(screen.getByRole("heading", { name: "Renamed, with nothing changed inside" })).toBeVisible();
-  await expect(screen.getByRole("main")).toContainText("src/tax.ts");
+  await expect(page.getByRole("heading", { name: "Renamed, with nothing changed inside" })).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("src/tax.ts");
   await open("run.sh");
-  await expect(screen.getByRole("heading", { name: "Made executable" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Made executable" })).toBeVisible();
   await open("data.bin");
-  await expect(screen.getByRole("heading", { name: "Binary file added" })).toBeVisible();
-  await expect(screen.getByRole("main")).toContainText("4 B");
+  await expect(page.getByRole("heading", { name: "Binary file added" })).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("4 B");
   await open("empty.ts");
-  await expect(screen.getByRole("heading", { name: "Added, with nothing in it" })).toBeVisible();
-  await screen.getByRole("button", { name: /^Mark as viewed/ }).click();
-  await expect(screen.getByRole("heading", { name: "Added, with nothing in it" })).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Added, with nothing in it" })).toBeVisible();
+  await page.getByRole("button", { name: /^Mark as viewed/ }).click();
+  await expect(page.getByRole("heading", { name: "Added, with nothing in it" })).toBeHidden();
 });

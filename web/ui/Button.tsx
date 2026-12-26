@@ -1,7 +1,8 @@
 import { type ButtonHTMLAttributes, Children, isValidElement, type MouseEvent, type ReactNode } from "react";
 import { IconContext } from "./icons";
+import { keyLabel } from "./keys";
 import { Spinner } from "./marks";
-import { Tooltip } from "./Tooltip";
+import { Tooltip, useHintKey } from "./Tooltip";
 import { usePending } from "./use-work";
 
 /** Each tone at rest, and what it does under the pointer. `primary` is the thing to do here: one at a time, green in every theme. */
@@ -95,10 +96,22 @@ function BusyLabel({ spin, children }: { spin: string; children: ReactNode }) {
   );
 }
 
-/** A key beside a button's label: quieter than the label, in the button's own colour. */
-export const ButtonKey = ({ tone = "ghost", children }: { tone?: keyof typeof KEY_TONES; children: ReactNode }) => (
-  <span className={`font-normal ${KEY_TONES[tone]}`}>{children}</span>
-);
+/**
+ * A key beside a button's label, quieter than the label, in the button's own colour: `k` as nit
+ * writes one ("Mod+Enter"), or the key an `action` has now, drawn as this platform reads it.
+ */
+export function ButtonKey({
+  tone = "ghost",
+  k,
+  action,
+}: {
+  tone?: keyof typeof KEY_TONES;
+  k?: string;
+  action?: string;
+}) {
+  const shown = useHintKey({ keys: k, action });
+  return shown ? <span className={`font-normal ${KEY_TONES[tone]}`}>{keyLabel(shown)}</span> : null;
+}
 const KEY_TONES = {
   primary: "text-on-go/80",
   ghost: "text-ink-3",
@@ -110,7 +123,9 @@ type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> 
   onClick?: (event: MouseEvent<HTMLButtonElement>) => unknown;
   /** Work the button didn't start is under way. */
   loading?: boolean;
+  /** The key its tooltip shows: one no action owns, or an action's by id (see `Hint`). */
   keys?: string;
+  action?: string;
   /** `danger` turns red under the pointer; `good` and `bad` are green and red at rest, for a yes and a no. */
   tone?: "default" | "danger" | "good" | "bad";
   size?: "md" | "sm";
@@ -137,6 +152,7 @@ const ICON = {
 export function IconButton({
   label,
   keys,
+  action,
   tone = "default",
   size = "md",
   side,
@@ -152,7 +168,7 @@ export function IconButton({
   const busy = loading || pending;
   const off = !!disabled && explained;
   return (
-    <Tooltip label={label} keys={keys} side={side}>
+    <Tooltip label={label} keys={keys} action={action} side={side}>
       <button
         type="button"
         aria-label={label}

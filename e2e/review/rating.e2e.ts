@@ -11,30 +11,30 @@ const feat = {
   "pnpm-lock.yaml": lines(300, (n) => `lock ${n}`),
 };
 
-test("the review's level says why it's rated so, and a risk in it opens where it is", async ({ shop, screen }) => {
+test("the review's level says why it's rated so, and a risk in it opens where it is", async ({ shop, page }) => {
   await shop.open(base, feat);
-  await screen.getByRole("button", { name: "Quick review, 2 risks" }).click();
+  await page.getByRole("button", { name: "Quick review, 2 risks" }).click();
 
-  await expect(screen.getByText("2 lines to read in 1 file of 302 changed")).toBeVisible();
+  await expect(page.getByText("2 lines to read in 1 file of 302 changed")).toBeVisible();
   // checkout.ts imports it and calls it.
-  await screen.getByRole("menuitem", { name: /chargeCard changed shape; 2 places use it/ }).click();
+  await page.getByRole("menuitem", { name: /chargeCard changed shape; 2 places use it/ }).click();
 
-  await expect(screen.getByRole("menu")).toBeHidden();
-  await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("chargeCard");
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(page.getByRole("navigation", { name: "File path" })).toContainText("chargeCard");
 });
 
-test("the file list marks the file whose change reaches other places", async ({ shop, screen }) => {
+test("the file list marks the file whose change reaches other places", async ({ shop, page }) => {
   await shop.open(base, feat);
-  await expect(screen.getByRole("button", { name: "Quick review, 2 risks" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Quick review, 2 risks" })).toBeVisible();
 
-  await expect(fileRow(screen, "pay.ts")).toContainText("↗2");
+  await expect(fileRow(page, "pay.ts")).toContainText("↗2");
 });
 
-test("the pull request panel shows what there is to read, and what was set aside", async ({ shop, screen }) => {
+test("the pull request panel shows what there is to read, and what was set aside", async ({ shop, page }) => {
   await shop.open(base, feat);
-  await screen.getByRole("button", { name: /^Pull request #7/ }).click();
+  await page.getByRole("button", { name: /^Pull request #7/ }).click();
 
-  const card = screen.getByRole("region", { name: "Review effort" });
+  const card = page.getByRole("region", { name: "Review effort" });
   await expect(card).toContainText("Quick");
   await expect(card).toContainText("Look closely");
   await expect(card).toContainText("Skim");
@@ -45,40 +45,38 @@ test("the pull request panel shows what there is to read, and what was set aside
 test("the Launchpad shows the review you are on: its level, its risks and how far you got", async ({
   shop,
   nit,
-  app,
-  screen,
-  browser,
+  page,
 }) => {
   const repo = shop.repo(base, feat);
   await shop.review(repo);
-  await expect(screen.getByRole("button", { name: /^Quick review/ })).toBeVisible();
-  const review = new URL(await browser.url()).pathname;
+  await expect(page.getByRole("button", { name: /^Quick review/ })).toBeVisible();
+  const review = new URL(page.url()).pathname;
 
-  await app.open(nit.url);
-  await browser.locator(`a[href$="${review}"]`).hover();
-  await browser.keyboard.press("Space");
-  const peek = screen.getByRole("region", { name: "The review you are on" });
+  await page.goto(nit.url);
+  await page.locator(`a[href$="${review}"]`).hover();
+  await page.keyboard.press("Space");
+  const peek = page.getByRole("region", { name: "The review you are on" });
   await expect(peek).toContainText("Quick review");
   await expect(peek).toContainText("chargeCard changed shape; 2 places use it");
   await expect(peek).toContainText("0 of 2 files viewed");
 });
 
-test("a change nit finds no risk in says so, beside its green ring", async ({ shop, screen }) => {
+test("a change nit finds no risk in says so, beside its green ring", async ({ shop, page }) => {
   await shop.open({ "docs/pay.md": "Cards\n" }, { "docs/pay.md": "Cards and cash\n" });
-  await screen.getByRole("button", { name: "Quick review, no risks found" }).click();
+  await page.getByRole("button", { name: "Quick review, no risks found" }).click();
 
-  await expect(screen.getByText("No risks found")).toBeVisible();
+  await expect(page.getByText("No risks found")).toBeVisible();
 });
 
 test("looking for hidden risks opens the AI pane on its co-review, which without AI says how to add it", async ({
   shop,
-  screen,
+  page,
 }) => {
   await shop.open(base, feat);
-  await screen.getByRole("button", { name: "Quick review, 2 risks" }).click();
-  await screen.getByRole("menuitem", { name: "Look for hidden risks" }).click();
+  await page.getByRole("button", { name: "Quick review, 2 risks" }).click();
+  await page.getByRole("menuitem", { name: "Look for hidden risks" }).click();
 
-  await expect(screen.getByRole("complementary", { name: "Beside the code" })).toContainText(
+  await expect(page.getByRole("complementary", { name: "Beside the code" })).toContainText(
     "To run AI, add an Anthropic or OpenAI API key",
   );
 });

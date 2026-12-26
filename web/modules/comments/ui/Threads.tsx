@@ -1,20 +1,21 @@
 import { useEffect, useState } from "react";
 import { Markdown } from "~/modules/markdown/ui/Markdown";
 import { IGitHubService } from "~/modules/pull-request/github-service";
+import { fileAt } from "~/modules/review/patch-files";
 import { IReviewService } from "~/modules/review/review-service";
-import { msOf } from "~/shared/lib/date";
+import { ago, msOf } from "~/shared/lib/date";
 import { noop } from "~/shared/lib/lifecycle";
-import type { Thread, ThreadComment } from "~/shared/server/types";
+import type { Thread, ThreadComment } from "~/shared/server/github";
 import { useService } from "~/shared/state/service";
-import { getState, setState, useStore } from "~/shared/state/state";
+import { getState, setState, threadOf, useStore } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { ChatBubble, CheckCircle, OpenNewWindow, Undo } from "~/ui/icons";
+import { Message, MessageCard, MessageFoot, MessageLine, MessageSlot } from "~/ui/Message";
 import { Chip } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 import { IDraftsService } from "../drafts-service";
-import { ago, gist } from "../review";
+import { gist } from "../review";
 import { DraftView } from "./Composer";
-import { Message, MessageCard, MessageFoot, MessageLine, MessageSlot } from "./Message";
 
 function Avatar({ c, size = 20 }: { c: ThreadComment; size?: number }) {
   const [broken, setBroken] = useState(false);
@@ -58,7 +59,7 @@ function useSuggestionBase(thread: Thread) {
   // Kept with the place it was read from, so another thread's lines are never drawn for this one.
   const of = `${path}:${from}-${to}`;
   useEffect(() => {
-    const file = wants ? getState().files.find((f) => f.name === path) : undefined;
+    const file = wants ? fileAt(getState().files, path) : undefined;
     if (!file) return;
     let alive = true;
     review
@@ -97,9 +98,7 @@ function Comment({ c, suggestionBase, fresh }: { c: ThreadComment; suggestionBas
 
 /** A review thread already on the pull request, shown under its line. */
 export function ThreadAnnotation({ id }: { id: string }) {
-  const thread = useStore((s) =>
-    s.github?.status === "ready" ? s.github.threads.find((t) => t.id === id) : undefined,
-  );
+  const thread = useStore((s) => threadOf(s, id));
   return thread ? <ReviewThread thread={thread} /> : null;
 }
 
@@ -176,12 +175,12 @@ function ThreadActions({ thread, onCollapse }: { thread: Thread; onCollapse?: ()
   const url = thread.comments[0]?.url;
   return (
     <MessageFoot>
-      <Tooltip label="Reply: comment now, or add it to your review" keys="r">
+      <Tooltip label="Reply: comment now, or add it to your review" action="reply">
         <Button tone="ghost" size="sm" onClick={() => draftsService.startReply(thread.id)}>
           <ChatBubble width={14} height={14} /> Reply
         </Button>
       </Tooltip>
-      <Tooltip label={thread.resolved ? "Reopen" : "Resolve"} keys="x">
+      <Tooltip label={thread.resolved ? "Reopen" : "Resolve"} action="resolve">
         <Button tone="ghost" size="sm" onClick={() => gitHub.setThreadResolved(thread.id, !thread.resolved)}>
           {thread.resolved ? <Undo width={14} height={14} /> : <CheckCircle width={14} height={14} />}
           {thread.resolved ? "Reopen" : "Resolve"}

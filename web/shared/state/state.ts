@@ -3,35 +3,39 @@ import type { AgentNews, AnswerAt } from "~/modules/ai/agent-news";
 import type { Problem } from "~/modules/report/report";
 import type { LoadStep } from "../lib/work";
 import type { PluginRun, TrivyScan } from "../server/answers";
-import type {
-  AgentEvent,
-  AgentRun,
-  AskThread,
-  CodeChange,
-  Desk,
-  Draft,
-  FileCategory,
-  GitHubState,
-  Job,
-  Location,
-  Prefs,
-  ReviewData,
-  ReviewEvent,
-  Side,
-} from "../server/types";
+import type { GitHubState, ReviewEvent } from "../server/github";
+import type { Place } from "../server/nit";
+import type { Desk, Stale } from "../server/types";
+import type { AgentRun, AskThread, Draft, FileCategory, Job, LiveEvent, Prefs, ReviewData, Side } from "../server/wire";
 import { initialLayout } from "../services/layout-service";
 import { initialPreferences } from "../services/preferences-service";
-import {
-  isCodeInAddress,
-  lastSeen,
-  openedWith,
-  panelInAddress,
-  searchInAddress,
-  settingsPageInAddress,
-} from "./last-seen";
+import { addressNow, isCodeInAddress, placeOfPanel } from "./address";
+import { openedWith } from "./last-seen";
 import { type StatePatch, Store, useStoreSelector } from "./service";
 
 export type Point = { side: Side; line: number };
+/** A tab of the right pane that stands beside the code in place of the outline. */
+export type Beside = "comments" | "ai" | "people";
+/** What the middle of the window shows. */
+export type Page = "overview" | "files" | "commits";
+
+const SETTINGS_PAGES = [
+  "appearance",
+  "diff",
+  "notifications",
+  "ai",
+  "mcp",
+  "languages",
+  "connections",
+  "commands",
+  "about",
+  "pro",
+] as const;
+/** A page of Settings, by the id the address has for it. */
+export type SettingsPage = (typeof SETTINGS_PAGES)[number];
+/** The Settings page an address names; Appearance for none, or one nit doesn't have. */
+export const settingsPageOf = (word: string | null | undefined): SettingsPage =>
+  SETTINGS_PAGES.find((p) => p === word) ?? "appearance";
 /** Side panel widths in px; saved in nit's database so every repo and reload keeps them. */
 export type Widths = { files: number; outline: number };
 
@@ -42,10 +46,10 @@ export type AgentActivity = { kind: "tool"; tool: string; target: string } | { k
 export type Browse = { path: string; line: number; lines: number };
 export type Style = "split" | "unified";
 
-/** The inline panel under a line for definitions, references, or picking which word to look up. */
 /** The questions a peek of places answers. */
 export type Ask = "definition" | "type" | "implementations" | "callers";
 
+/** The inline panel under a line for definitions, references, or picking which word to look up. */
 export type Peek = {
   at: Point;
   path: string;
@@ -58,7 +62,7 @@ export type Peek = {
       /** Which question: the definition, the type's, implementations, or callers. */
       what: Ask;
       name: string | null;
-      results: Location[];
+      results: Place[];
       /** Who answered: a language server, nit's own reading, or nobody yet. */
       source: "lsp" | "tree-sitter" | null;
       /** The server's signature for the name, its hover's first code line. */
@@ -69,14 +73,12 @@ export type Peek = {
   | {
       kind: "references";
       name: string;
-      changed: Location[];
-      untouched: Location[];
-      text: Location[];
+      changed: Place[];
+      untouched: Place[];
+      text: Place[];
       truncated: boolean;
     }
 );
-
-/** One step of the first load, for the loader: what is being done, and once done, what came of it. */
 
 /** What a conflict was resolved to, and how: a side, both in an order, or typed. */
 export type ConflictPick = {
@@ -132,7 +134,6 @@ export type State = {
   saving: Record<string, "saving" | "error">;
   palette: "all" | "files" | "symbols" | "line" | "bases" | null;
   peek: Peek | null;
-  /** Symbols per file path, from the server's tree-sitter parse. */
   /** The review's version (a hash of its diff): what cached server data is keyed by. */
   rev: string;
   outlineOpen: boolean;
@@ -142,26 +143,26 @@ export type State = {
   overlay: "files" | "outline" | null;
   /** Focus mode (z): the diff alone in a column, the panels and the header's tools put away. Not saved. */
   focusMode: boolean;
-  /** The review sheet: every draft by file, before posting. */
-  reviewOpen: boolean;
+  /** The tab beside the code in place of the outline: your comments, AI, or who knows the code. */
+  beside: Beside | null;
+  /** What the middle of the window shows. Part of the address, but for the files. */
+  page: Page;
   /** The review being written, shared by the review sheet and the pull request panel. */
   reviewSummary: string;
   reviewVerdict: ReviewEvent;
   /** What is on its way to the pull request and what didn't go: `review-post-machine.ts` sets it. */
   post: Post;
   settingsOpen: boolean;
-  /** A newer nit, when one is out (the palette offers it until it's installed), the one it would
-   * replace, and whether nit is set to install it itself. */
-  /** The release notes shown (`WhatsNew.tsx`): those after `from` up to `to` (this nit when null);
-   * `upcoming` when `to` is a newer nit, not installed yet. */
   /** A bug report being written, and the error it is about when one led to it. */
   report: { problem: Problem | null } | null;
+  /** The release notes shown (`WhatsNew.tsx`): those after `from` up to `to` (this nit when null);
+   * `upcoming` when `to` is a newer nit, not installed yet. */
   whatsNew: { from: string | null; to: string | null; upcoming: boolean } | null;
   /** nit's server has gone unanswered for a few seconds (`connection-service.ts`): the bar says so. */
   unreachable: boolean;
   /** nit is updating itself: the step it is on and when it began, as the server says. */
   updating: {
-    stage: Extract<AgentEvent, { type: "update-progress" }>["stage"];
+    stage: Extract<LiveEvent, { type: "update-progress" }>["stage"];
     done: number;
     total: number;
     since: number;
@@ -170,10 +171,8 @@ export type State = {
   updateFailed: string | null;
   /** The update badge's popover is open. */
   updateOpen: boolean;
-  /** The settings section shown, kept between openings. */
-  settingsSection: "appearance" | "diff" | "license" | "reviewer" | "github" | "commands";
   /** The Settings page shown, by its id: part of the address, so Back and a reload keep it. */
-  settingsPage: string;
+  settingsPage: SettingsPage;
   /** The search screen replaces the diff; its query lives in the URL (?search=…). */
   searchOpen: boolean;
   search: { query: string; regex: boolean; caseSensitive: boolean };
@@ -186,25 +185,15 @@ export type State = {
   /** Conversations with Claude in this review, newest first. */
   asks: AskThread[];
   browse: Browse | null;
-  /** The agent's current or last pass (agent.ts on the server), its live activity, the panel. */
+  /** The agent's current or last pass (crates/nit-agents/src/agent.rs), its live activity, the panel. */
   agent: AgentRun | null;
   agentActivity: AgentActivity[];
-  agentOpen: boolean;
-  /** The People tab beside the code: who knows the code the review changes. */
-  peopleOpen: boolean;
-  /** The last co-review's card, open from the file list's foot or the toast that ends one. */
-  /** The pull request drawer: description and checks. */
-  prOpen: boolean;
-  /** The commits of the review are shown in place of the code. */
-  commitsOpen: boolean;
   /** The commit the Commits page shows; none for the newest. */
   pickedCommit: string | null;
   /** The box that submits your review, open from the title bar. */
   submitOpen: boolean;
   /** Which files the left pane lists; null until picked: the changed ones, or every file when nothing changed. */
   fileScope: "changed" | "all" | null;
-  /** Where the Review sheet opens: at your questions, from the sidebar's button. */
-  reviewAt: "questions" | null;
   /** Claude's co-review or question in progress, or the last one. */
   job: Job | null;
   /** Each plugin's command running now, or the one that failed and why, by plugin. */
@@ -213,8 +202,8 @@ export type State = {
   trivy: TrivyScan | null;
   /** Trivy's findings are open in the status bar. */
   trivyOpen: boolean;
-  /** The lines an "Ask Claude" box is open on, before (or between) questions. */
-  /** The ask box's lines; `thread` shows that conversation (one reopened from the list). */
+  /** The lines an "Ask Claude" box is open on, before or between questions; `thread` shows that
+   * conversation (one reopened from the list). */
   asking: { path: string; side: Side; start: number; end: number; thread?: string } | null;
   /** "agent" shows only the last pass's changes instead of the review's diff. */
   view: "review" | "agent" | "conflicts";
@@ -228,13 +217,13 @@ export type State = {
   answering: string | null;
   /** The conflict view: the file and conflict in focus, and what was picked for each conflict. */
   conflict: ConflictSession;
-  /** A draft's lines being edited in the diff to make its suggestion (suggest.ts). */
+  /** A draft's lines being edited in the diff to make its suggestion (modules/comments/suggestion-service.ts). */
   suggesting: { draftId: string; path: string; start: number; end: number; ending: boolean } | null;
   widths: Widths;
   /** The pull request and its existing threads; null until the first answer from the server. */
   github: GitHubState | null;
   /** The code changed underneath the review since it loaded: a marker until you refresh. */
-  stale: CodeChange | null;
+  stale: Stale | null;
   /** Comments that arrived while the review was open, until you look at their thread. */
   freshComments: Set<string>;
   /** Files shown whole (every unchanged line expanded), by path. */
@@ -243,10 +232,13 @@ export type State = {
 
 export const NOTHING_POSTED: Post = { sending: null, notPosted: null, held: false, refused: {} };
 
+/** Where the page's address leads, so the first frame already has it open. */
+const address = addressNow();
+
 const initialState: State = {
   ...initialLayout(),
   // From the first frame, so no bar or pane is drawn only to go.
-  focusMode: initialPreferences().focus && isCodeInAddress(),
+  focusMode: initialPreferences().focus && isCodeInAddress(address),
   data: null,
   // After what it took to open it, the page itself: it has loaded by now, and took as long as it took.
   loading: [...openedWith, { label: "Loading nit", startedAt: 0, done: true, ms: Math.round(performance.now()) }],
@@ -269,21 +261,21 @@ const initialState: State = {
   palette: null,
   peek: null,
   rev: "",
-  reviewOpen: panelInAddress() === "review",
+  beside: null,
+  ...placeOfPanel(address.panel),
   reviewSummary: "",
   reviewVerdict: "COMMENT",
   post: NOTHING_POSTED,
-  settingsOpen: panelInAddress() === "settings",
+  settingsOpen: address.panel === "settings",
   report: null,
   whatsNew: null,
   unreachable: false,
   updating: null,
   updateFailed: null,
   updateOpen: false,
-  settingsSection: "appearance",
-  settingsPage: (panelInAddress() === "settings" && settingsPageInAddress()) || "appearance",
-  searchOpen: searchInAddress() !== null,
-  search: searchInAddress() ?? { query: "", regex: false, caseSensitive: false },
+  settingsPage: settingsPageOf(address.panel === "settings" ? address.page : null),
+  searchOpen: address.search !== null,
+  search: address.search ?? { query: "", regex: false, caseSensitive: false },
   marking: false,
   signIn: null,
   asks: [],
@@ -291,14 +283,9 @@ const initialState: State = {
   browse: null,
   agent: null,
   agentActivity: [],
-  agentOpen: panelInAddress() === "ai",
-  peopleOpen: false,
-  prOpen: panelInAddress() === "pr",
-  commitsOpen: panelInAddress() === "commits",
   pickedCommit: null,
   submitOpen: false,
   fileScope: null,
-  reviewAt: null,
   job: null,
   pluginRuns: {},
   trivy: null,
@@ -311,7 +298,7 @@ const initialState: State = {
   answering: null,
   conflict: { path: null, at: 0, picks: {}, undo: [] },
   suggesting: null,
-  github: lastSeen?.github ?? null,
+  github: null, // a review's page starts from the one you last saw (main.tsx)
   stale: null,
   freshComments: new Set(),
   fullFiles: new Set(),
@@ -334,6 +321,22 @@ export const subscribeToStore = (listener: () => void) => {
   const subscription = store.onDidChange(listener);
   return () => subscription.dispose();
 };
+
+/** GitHub has answered with the pull request and its threads. */
+export type ReadyGitHub = Extract<GitHubState, { status: "ready" }>;
+export const readyGitHub = (s: Pick<State, "github">): ReadyGitHub | null =>
+  s.github?.status === "ready" ? s.github : null;
+
+/** The pull request's review thread with this id, once GitHub has answered. */
+export const threadOf = (s: Pick<State, "github">, id: string | null) =>
+  id === null ? undefined : readyGitHub(s)?.threads.find((t) => t.id === id);
+
+/** What AI is doing now, a pass or a job, by its id. */
+export const runningIdOf = (s: Pick<State, "agent" | "job">) =>
+  s.agent?.state === "running" ? s.agent.id : s.job?.state === "running" ? s.job.id : null;
+
+/** AI is applying comments or doing a job. */
+export const isAiBusy = (s: Pick<State, "agent" | "job">) => runningIdOf(s) !== null;
 
 /** Why something didn't post: `said` leads ("Not posted."), `why` follows; `signIn` offers GitHub's sign-in. */
 export type NotPosted = { said: string; why: string; signIn?: boolean };

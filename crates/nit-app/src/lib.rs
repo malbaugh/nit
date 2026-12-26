@@ -7,19 +7,23 @@
 //! as they always do in this crate's own tests.
 
 pub mod conf;
+pub mod env;
+pub mod error;
 pub mod id;
 pub mod keychain;
 pub mod license;
-pub mod prefs;
 pub mod progress;
 pub mod store;
 pub mod sync;
 pub mod term;
+pub mod text;
 pub mod themes;
 pub mod types;
+#[cfg(any(test, feature = "testing"))]
+pub mod typescript;
 pub mod upgrade;
 
-// What a release looks like on GitHub is spelled by hand in install.sh and
-// scripts/ (compile.ts, formula.ts, release.ts) too: keep them in step.
+// What a release looks like on GitHub is spelled by hand in install.sh and scripts/compile.ts
+// too: a test in crates/nit/src/app/release.rs checks they agree.
 /// Where nit's releases live.
 pub const REPO: &str = "sidwebworks/nit";

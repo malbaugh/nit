@@ -16,6 +16,63 @@ use crate::transport::TransportError;
 /// How long a call waits for its answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// JSON-RPC's code for a method the other side doesn't have.
+pub(crate) const NO_METHOD: i64 = -32601;
+/// JSON-RPC's code for parameters that don't fit the method.
+pub(crate) const INVALID: i64 = -32602;
+/// JSON-RPC's code for a failure inside the side that answers.
+pub(crate) const INTERNAL: i64 = -32603;
+/// What ACP answers when the agent wants a sign-in first.
+pub(crate) const AUTH_REQUIRED: i64 = -32000;
+
+/// How one side writes its frames: JSON-RPC 2.0, or Codex's app server, which leaves out the
+/// `"jsonrpc"` field.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Frames {
+    versioned: bool,
+}
+
+impl Frames {
+    pub const ACP: Self = Self { versioned: true };
+    pub const CODEX: Self = Self { versioned: false };
+
+    fn frame(self, fields: Value) -> Value {
+        let mut frame = serde_json::Map::new();
+        if self.versioned {
+            frame.insert("jsonrpc".into(), json!("2.0"));
+        }
+        if let Value::Object(fields) = fields {
+            frame.extend(fields);
+        }
+        Value::Object(frame)
+    }
+
+    pub fn request(self, id: &Value, method: &str, params: Value) -> Value {
+        self.frame(fields([
+            ("id", id.clone()),
+            ("method", method.into()),
+            ("params", params),
+        ]))
+    }
+
+    pub fn answer(self, id: &Value, result: Value) -> Value {
+        self.frame(fields([("id", id.clone()), ("result", result)]))
+    }
+
+    pub fn refuse(self, id: &Value, code: i64, message: &str) -> Value {
+        self.frame(json!({"id": id, "error": {"code": code, "message": message}}))
+    }
+
+    pub fn notify(self, method: &str, params: Value) -> Value {
+        self.frame(fields([("method", method.into()), ("params", params)]))
+    }
+}
+
+/// A JSON object of these fields, taking the values rather than copying them.
+fn fields<const N: usize>(pairs: [(&str, Value); N]) -> Value {
+    Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
 /// Where a call's answer goes: the result, or the error the agent gave.
 pub(crate) type Answer = oneshot::Sender<Result<Value, Value>>;
 type Calls = Arc<Mutex<HashMap<u64, Answer>>>;
@@ -30,19 +87,18 @@ pub(crate) struct Rpc {
     pub out: mpsc::UnboundedSender<String>,
     next_id: AtomicU64,
     calls: Calls,
-    /// Whether frames say `"jsonrpc": "2.0"`: ACP does, Codex's app server doesn't.
-    versioned: bool,
+    pub frames: Frames,
     /// Who is on the other end, for the error when it doesn't answer.
     who: &'static str,
 }
 
 impl Rpc {
-    pub fn new(out: mpsc::UnboundedSender<String>, versioned: bool, who: &'static str) -> Self {
+    pub fn new(out: mpsc::UnboundedSender<String>, frames: Frames, who: &'static str) -> Self {
         Self {
             out,
             next_id: AtomicU64::new(1),
             calls: Arc::default(),
-            versioned,
+            frames,
             who,
         }
     }
@@ -69,11 +125,7 @@ impl Rpc {
         if let Some(answer) = answer {
             lock(&self.calls).insert(id, answer);
         }
-        let mut frame = json!({"id": id, "method": method, "params": params});
-        if self.versioned {
-            frame["jsonrpc"] = json!("2.0");
-        }
-        self.send(&frame)?;
+        self.send(&self.frames.request(&json!(id), method, params.clone()))?;
         Ok(id)
     }
 

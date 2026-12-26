@@ -1,4 +1,4 @@
-import type { CoReview, Draft } from "~/shared/server/types";
+import type { CoReview, Draft } from "~/shared/server/wire";
 
 /**
  * What the last co-review said about a place in a file short of a comment: a concern it looked

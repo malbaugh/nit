@@ -10,23 +10,34 @@ use serde_json::{json, Value};
 
 use super::api::{fail, ok, q, valid_name, ApiError, ApiResult, Q};
 use super::state::{AppState, Shared};
-use nit_app::conf::ConfigFile;
+use nit_ai::tools::Question;
 use nit_app::sync::lock;
 use nit_app::term;
 use nit_app::types::Side;
-use nit_code::navigate::SearchOptions;
+use nit_code::navigate::{Location, SearchOptions, Uses};
 use nit_repo::git;
+use nit_repo::packages::Problem;
+
+/// A question's answer, as the page and an agent's tool both read it.
+type Answered = Result<Value, ApiError>;
+
+/// A question's typed answer.
+type Answer<T> = Result<T, ApiError>;
+
+/// A typed answer as an agent's tool reads it.
+fn as_json<T: serde::Serialize>(answer: Answer<T>) -> Answered {
+    answer.map(|a| json!(a))
+}
+
+async fn symbols_answer(s: &Shared, query: &HashMap<String, String>) -> Answered {
+    let (path, prev) = s.sides_in(query)?;
+    Ok(s.nav
+        .symbols(path, Some(prev), q(query, "old") != "0")
+        .await)
+}
 
 pub(super) async fn symbols(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let path = q(&query, "path");
-    if !s.valid_path(path) {
-        return Err(fail(400, "invalid path"));
-    }
-    let prev = query
-        .get("prev")
-        .map(String::as_str)
-        .filter(|p| s.valid_path(p));
-    ok(s.nav.symbols(path, prev, q(&query, "old") != "0").await)
+    ok(symbols_answer(&s, &query).await?)
 }
 
 pub(super) async fn files(State(s): State<Shared>, Query(query): Q) -> ApiResult {
@@ -87,31 +98,26 @@ pub(super) async fn commit_patch(State(s): State<Shared>, Query(query): Q) -> Ap
 
 /// The commit that last changed each line of a file.
 pub(super) async fn blame(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let path = q(&query, "path");
-    if !s.valid_path(path) {
-        return Err(fail(400, "invalid path"));
-    }
+    let path = s.path_in(&query)?;
     ok(git::blame(&s.root, path).await)
 }
 
-pub(super) async fn token_diff(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let path = q(&query, "path");
-    if !s.valid_path(path) {
-        return Err(fail(400, "invalid path"));
-    }
+async fn token_diff_answer(s: &Shared, query: &HashMap<String, String>) -> Answered {
+    let path = s.path_in(query)?;
     let text = s.patch(false).await;
-    ok(s.nav.token_diff(path, &text).await)
+    Ok(s.nav.token_diff(path, &text).await)
+}
+
+pub(super) async fn token_diff(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    ok(token_diff_answer(&s, &query).await?)
 }
 
 /// The SQL functions and views a file restates, against their earlier definitions
 /// (`nit-code`, `navigate/restated.rs`).
-pub(super) async fn restated(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let path = q(&query, "path");
-    if !s.valid_path(path) {
-        return Err(fail(400, "invalid path"));
-    }
+async fn restated_answer(s: &Shared, query: &HashMap<String, String>) -> Answered {
+    let path = s.path_in(query)?;
     let text = s.patch(false).await;
-    ok(s.nav.restated(path, &text).await)
+    Ok(s.nav.restated(path, &text).await)
 }
 
 /// What the change can break: the declarations it changes or removes that lines it doesn't
@@ -119,13 +125,13 @@ pub(super) async fn restated(State(s): State<Shared>, Query(query): Q) -> ApiRes
 /// With a language server on for the repository, its references are the uses of each
 /// declaration it can be asked about, once it has read the project: before that it answers
 /// with the part it has read, which is no count of uses.
-pub(super) async fn impact(State(s): State<Shared>) -> ApiResult {
-    use nit_lsp::code_intel::{Answer, CodeIntel};
+async fn impact_answer(s: &Shared) -> Answered {
+    use nit_lsp::code_intel::Answer;
     use nit_lsp::Phase;
     let text = s.patch(false).await;
     let on = s.intel_live();
     if on.is_empty() {
-        return ok(s.nav.impact(&text).await);
+        return Ok(s.nav.impact(&text).await);
     }
     let mut phases = HashMap::new();
     let servers = s.intel.now();
@@ -136,12 +142,12 @@ pub(super) async fn impact(State(s): State<Shared>) -> ApiResult {
     let started = Mutex::new(HashSet::new());
     let (phases, started) = (&phases, &started);
     let ask = |path: String, line: u32, col: u32| {
-        let s = Arc::clone(&s);
+        let s = Arc::clone(s);
         async move {
             let Some(server) = s.server_for(&path).await else {
                 return Answer::Unavailable(String::new());
             };
-            let references = || CodeIntel::references(&*server, &path, line, col);
+            let references = || server.references(&path, line, col);
             match phases.get(server.id()) {
                 Some(Phase::Ready) => references().await,
                 // Started in the background: asking it now would wait for it to load the
@@ -157,7 +163,11 @@ pub(super) async fn impact(State(s): State<Shared>) -> ApiResult {
             }
         }
     };
-    ok(s.nav.impact_exact(&text, ask).await)
+    Ok(s.nav.impact_exact(&text, ask).await)
+}
+
+pub(super) async fn impact(State(s): State<Shared>) -> ApiResult {
+    ok(impact_answer(&s).await?)
 }
 
 /// How the review's base stands against it: the files a merge would conflict in
@@ -166,17 +176,30 @@ pub(super) async fn impact(State(s): State<Shared>) -> ApiResult {
 pub(super) async fn merge(State(s): State<Shared>) -> ApiResult {
     let check = nit_repo::merge::check(&s.root, &s.base, &s.merge_base()).await;
     let breaks = if check.theirs.is_empty() {
-        Value::Null
+        None
     } else {
         let patch = s.patch(false).await;
-        s.nav.merge_breaks(&patch, &check.theirs, &check.tip).await
+        Some(s.nav.merge_breaks(&patch, &check.theirs, &check.tip).await)
     };
-    ok(json!({
-        "base": s.base,
-        "behind": check.behind,
-        "conflicts": check.conflicts,
-        "breaks": breaks,
-    }))
+    ok(MergeCheck {
+        base: s.base.clone(),
+        behind: check.behind,
+        conflicts: check.conflicts.clone(),
+        breaks,
+    })
+}
+
+/// How the review's base stands against it (`/api/merge`).
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct MergeCheck {
+    base: String,
+    /// Commits the base has that the branch doesn't.
+    behind: usize,
+    /// The files a merge would conflict in; null when git can't say.
+    conflicts: Option<Vec<nit_repo::merge::Conflict>>,
+    /// New lines that name what the base removed or changed; null when the base hasn't moved.
+    breaks: Option<nit_code::navigate::Answered>,
 }
 
 fn position(s: &AppState, query: &HashMap<String, String>) -> Option<(String, Side, u32)> {
@@ -208,8 +231,12 @@ async fn words(s: &AppState, path: &str, side: Side, line: u32) -> Option<Vec<(S
 
 /// An answer with no places, where no one read the file: its server is off, loading, or finds
 /// none, and a name another language happens to declare is no answer for it.
-fn unread(name: &str) -> Value {
-    json!({"name": name, "results": [], "source": null})
+fn unread(name: &str) -> Definitions {
+    Definitions {
+        name: Some(name.to_owned()),
+        results: Vec::new(),
+        source: None,
+    }
 }
 
 async fn identifier_at(
@@ -247,19 +274,23 @@ pub(super) async fn identifiers(State(s): State<Shared>, Query(query): Q) -> Api
     ok(words.collect::<Vec<_>>())
 }
 
-pub(super) async fn definition(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let (path, side, line) = position(&s, &query).ok_or_else(|| fail(400, "invalid position"))?;
+async fn definition_answer(s: &Shared, query: &HashMap<String, String>) -> Answer<Definitions> {
+    let (path, side, line) = position(s, query).ok_or_else(|| fail(400, "invalid position"))?;
     // A name, or a column to read the identifier from (⌘-click on a token).
-    let col = q(&query, "col").parse::<u32>().ok();
+    let col = q(query, "col").parse::<u32>().ok();
     let name = match query.get("name") {
         Some(name) => Some(name.clone()),
         None => match col {
-            Some(col) => identifier_at(&s, &path, side, line, col).await,
+            Some(col) => identifier_at(s, &path, side, line, col).await,
             None => None,
         },
     };
     let Some(name) = name.filter(|n| valid_name(n)) else {
-        return ok(json!({"name": null, "results": []}));
+        return Ok(Definitions {
+            name: None,
+            results: Vec::new(),
+            source: None,
+        });
     };
     let text = s.patch(false).await;
     // A removed line is only in the base, which no language server reads: a name the change kept
@@ -270,14 +301,11 @@ pub(super) async fn definition(State(s): State<Shared>, Query(query): Q) -> ApiR
         s.nav.new_side_of(&name, &path, line, &text).await
     {
         (now, Side::Additions, now_line, Some(now_col))
-    } else if only_server_reads(&s, &path).await {
-        return ok(unread(&name));
+    } else if only_server_reads(s, &path).await {
+        return Ok(unread(&name));
     } else {
-        let results = labelled(
-            s.nav.base_definition(&name, &path, line, &text).await,
-            "tree-sitter",
-        );
-        return ok(json!({"name": name, "results": results, "source": "tree-sitter"}));
+        let found = s.nav.base_definition(&name, &path, line, &text).await;
+        return Ok(Definitions::read(name, found));
     };
     // A language server knows the working tree, not the base: only the new side goes to it.
     let server = s
@@ -287,33 +315,113 @@ pub(super) async fn definition(State(s): State<Shared>, Query(query): Q) -> ApiR
     if let Some(server) = server {
         let col = match col {
             Some(col) => Some(col),
-            None => column_of(&s, &path, side, line, &name).await,
+            None => column_of(s, &path, side, line, &name).await,
         };
         if let Some(col) = col {
-            let answer =
-                nit_lsp::code_intel::CodeIntel::definition(&*server, &path, line, col).await;
+            let answer = server.definition(&path, line, col).await;
             if let Some(places) = exact(answer, "Definitions") {
-                let (inside, outside): (Vec<_>, Vec<_>) =
-                    places.into_iter().partition(|p| p.outside.is_none());
-                let mut results = labelled(s.nav.locations(&inside, &text, true).await, "lsp");
-                for place in outside {
-                    let found = outside_result(&s, &server, place).await;
-                    if let Some(list) = results.as_array_mut() {
-                        list.push(found);
-                    }
-                }
-                return ok(json!({"name": name, "results": results, "source": "lsp"}));
+                let results = placed(s, &server, places, &text, true).await;
+                return Ok(Definitions {
+                    name: Some(name),
+                    results,
+                    source: Some(FoundBy::Lsp),
+                });
             }
         }
     }
-    if only_server_reads(&s, &path).await {
-        return ok(unread(&name));
+    if only_server_reads(s, &path).await {
+        return Ok(unread(&name));
     }
-    let results = labelled(
-        s.nav.definition(&name, &path, side, line, &text).await,
-        "tree-sitter",
-    );
-    ok(json!({"name": name, "results": results, "source": "tree-sitter"}))
+    let found = s.nav.definition(&name, &path, side, line, &text).await;
+    Ok(Definitions::read(name, found))
+}
+
+pub(super) async fn definition(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    ok(definition_answer(&s, &query).await?)
+}
+
+/// Who found a place: a language server, or nit's own reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum FoundBy {
+    Lsp,
+    TreeSitter,
+}
+
+/// A place in a definition, places or references answer, and who found it, so the page never
+/// shows one list from two. One outside the review (a dependency, the standard library) has
+/// `outside`.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Place {
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
+    at: Location,
+    /// Unsaid on the places of nit's own references.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    source: Option<FoundBy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    outside: Option<Outside>,
+}
+
+impl Place {
+    fn found_by(source: FoundBy) -> impl Fn(Location) -> Self {
+        move |at| Self {
+            at,
+            source: Some(source),
+            outside: None,
+        }
+    }
+
+    fn unsaid(at: Location) -> Self {
+        Self {
+            at,
+            source: None,
+            outside: None,
+        }
+    }
+}
+
+/// Where a name is declared (`/api/definition`). `name` is null when there was none to ask
+/// about; `source` is null when nobody could read the file.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Definitions {
+    name: Option<String>,
+    results: Vec<Place>,
+    source: Option<FoundBy>,
+}
+
+impl Definitions {
+    /// nit's own reading's answer.
+    fn read(name: String, found: Vec<Location>) -> Self {
+        Self {
+            name: Some(name),
+            results: labelled(found, FoundBy::TreeSitter),
+            source: Some(FoundBy::TreeSitter),
+        }
+    }
+}
+
+/// A language server's places as the page's locations: those in the checkout read as nit reads
+/// them (as `definitions`, with their kind and snippet), then those outside it.
+async fn placed(
+    s: &AppState,
+    server: &Arc<nit_lsp::Lsp>,
+    places: Vec<nit_lsp::code_intel::Place>,
+    text: &str,
+    definitions: bool,
+) -> Vec<Place> {
+    let (inside, outside): (Vec<_>, Vec<_>) = places.into_iter().partition(|p| p.outside.is_none());
+    let found = s.nav.locations(&inside, text, definitions).await;
+    let mut results = labelled(found, FoundBy::Lsp);
+    for place in outside {
+        results.push(outside_result(s, server, place).await);
+    }
+    results
 }
 
 /// The most outside places a review remembers; the oldest goes first.
@@ -349,8 +457,8 @@ async fn outside_result(
     s: &AppState,
     server: &Arc<nit_lsp::Lsp>,
     place: nit_lsp::code_intel::Place,
-) -> Value {
-    use nit_lsp::code_intel::{Answer, CodeIntel};
+) -> Place {
+    use nit_lsp::code_intel::Answer;
     let id = {
         let mut kept = lock(&s.outside);
         if let Some((id, _)) = kept.iter().find(|(_, p)| *p == place) {
@@ -370,29 +478,45 @@ async fn outside_result(
     let text = outside_text(&place.path);
     let line_text = text
         .as_deref()
-        .and_then(|t| t.split('\n').nth(place.line.saturating_sub(1) as usize))
-        .unwrap_or_default()
+        .map_or_default(|t| nit_code::navigate::line_of(t, place.line))
         .trim()
         .to_owned();
     let snippet = text.as_deref().map(|t| around(t, place.line, 0, 14));
     let there = place.outside.unwrap_or_default();
-    json!({
-        "path": term::tilde(Path::new(&place.path)),
-        "line": place.line,
-        "col": place.col,
-        "text": line_text,
-        "inDiff": false,
-        "changed": false,
-        "snippet": snippet.as_ref().map(|(_, s)| s),
-        "snippetStart": snippet.as_ref().map(|(n, _)| n),
-        "source": "lsp",
-        "outside": {
-            "id": id,
-            "package": there.package,
-            "version": there.version,
-            "hover": hover,
+    let (snippet_start, snippet) = snippet.unzip();
+    Place {
+        at: Location {
+            path: term::tilde(Path::new(&place.path)),
+            line: place.line,
+            col: place.col,
+            text: line_text,
+            in_diff: false,
+            changed: false,
+            kind: None,
+            snippet,
+            snippet_start,
+            side: None,
+            removed: false,
         },
-    })
+        source: Some(FoundBy::Lsp),
+        outside: Some(Outside {
+            id,
+            package: there.package,
+            version: there.version,
+            hover,
+        }),
+    }
+}
+
+/// A place outside the review (a dependency, the standard library): read-only, known to the
+/// server by `id` (`/api/outside`), with its package and the server's hover at it.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Outside {
+    id: u64,
+    package: Option<String>,
+    version: Option<String>,
+    hover: Option<String>,
 }
 
 /// More of an outside definition's file, by the id its definition answer gave: up to
@@ -411,22 +535,40 @@ pub(super) async fn outside(State(s): State<Shared>, Query(query): Q) -> ApiResu
         around(t, place.line, OUTSIDE_AROUND, OUTSIDE_AROUND)
     });
     let there = place.outside.unwrap_or_default();
-    ok(json!({
-        "path": term::tilde(Path::new(&place.path)),
-        "line": place.line,
-        "col": place.col,
-        "package": there.package,
-        "version": there.version,
-        "start": start,
-        "source": text.is_some().then_some(lines),
-    }))
+    ok(OutsideSource {
+        path: term::tilde(Path::new(&place.path)),
+        line: place.line,
+        col: place.col,
+        package: there.package,
+        version: there.version,
+        start,
+        source: text.is_some().then_some(lines),
+    })
+}
+
+/// More of an outside place's file (`/api/outside`).
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct OutsideSource {
+    path: String,
+    line: u32,
+    col: u32,
+    package: Option<String>,
+    version: Option<String>,
+    /// The line `source` starts at.
+    start: u32,
+    /// Null for a big or binary file.
+    source: Option<String>,
 }
 
 /// A package's card, from its registry. Only the page's ⌘-click asks; the registry is sent the
 /// package's name and nothing else.
 pub(super) async fn package(Query(query): Q) -> ApiResult {
     use nit_code::packages;
-    let (eco, name) = (q(&query, "eco"), q(&query, "name"));
+    let (eco, name) = (q(&query, "eco").parse(), q(&query, "name"));
+    let Ok(eco) = eco else {
+        return Err(fail(400, "That isn't a package name."));
+    };
     if !packages::valid(eco, name) {
         return Err(fail(400, "That isn't a package name."));
     }
@@ -440,19 +582,18 @@ pub(super) async fn package(Query(query): Q) -> ApiResult {
 /// asked about where the change kept it, or, when the change took it away, its declaration in the
 /// base is shown and says so. `null` when there is nothing to say, or nobody who could say it yet
 /// (`loading`).
-pub(super) async fn hover(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    use nit_lsp::code_intel::{Answer, CodeIntel};
-    let (path, side, line) = position(&s, &query).ok_or_else(|| fail(400, "invalid position"))?;
-    let col = q(&query, "col")
+async fn hover_answer(s: &Shared, query: &HashMap<String, String>) -> Answer<Hover> {
+    use nit_lsp::code_intel::Answer;
+    let (path, side, line) = position(s, query).ok_or_else(|| fail(400, "invalid position"))?;
+    let col = q(query, "col")
         .parse::<u32>()
         .map_err(|_| fail(400, "invalid column"))?;
-    let (path, side, line, col) = match on_new_side(&s, &path, side, line, col).await {
+    let (path, side, line, col) = match on_new_side(s, &path, side, line, col).await {
         Moved::Here => (path, side, line, col),
         Moved::To(now, now_line, now_col) => (now, Side::Additions, now_line, now_col),
         Moved::Gone(name) => {
-            let markdown = removed_hover(&s, &name, &path, line).await;
-            let source = markdown.as_ref().map(|_| "tree-sitter");
-            return ok(json!({"markdown": markdown, "source": source}));
+            let markdown = removed_hover(s, &name, &path, line).await;
+            return Ok(Hover::read(markdown, None));
         }
     };
     let mut loading = false;
@@ -461,21 +602,64 @@ pub(super) async fn hover(State(s): State<Shared>, Query(query): Q) -> ApiResult
         .await
         .filter(|_| side == Side::Additions)
     {
+        let by_server = |markdown, packages| Hover {
+            markdown,
+            source: Some(FoundBy::Lsp),
+            loading: None,
+            packages,
+        };
         match server.hover(&path, line, col).await {
             Answer::Found(Some(markdown)) => {
-                let packages = super::intel::packages_for(&s, &path).await;
-                return ok(json!({"markdown": markdown, "source": "lsp", "packages": packages}));
+                let packages = super::intel::packages_for(s, &path).await;
+                return Ok(by_server(Some(markdown), Some(packages)));
             }
-            Answer::Found(None) => return ok(json!({"markdown": null, "source": "lsp"})),
+            Answer::Found(None) => return Ok(by_server(None, None)),
             Answer::NotReady => loading = true,
             Answer::Unavailable(_) => {}
         }
     }
     // nit's own reading: the declaration's first line, when exactly one is found.
-    let markdown = hover_from_syntax(&s, &path, side, line, col).await;
-    ok(
-        json!({"markdown": markdown, "loading": loading, "source": markdown.as_ref().map(|_| "tree-sitter")}),
-    )
+    let markdown = hover_from_syntax(s, &path, side, line, col).await;
+    Ok(Hover::read(markdown, Some(loading)))
+}
+
+/// What is known of the identifier at a column (`/api/hover`), as Markdown; null when there is
+/// nothing to say.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Hover {
+    markdown: Option<String>,
+    source: Option<FoundBy>,
+    /// Whether a language server that could say is still reading the project; said when nit's
+    /// own reading answered after one was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    loading: Option<bool>,
+    /// What is wrong with the checkout's packages, said when a language server found something:
+    /// null when nothing is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    #[allow(
+        clippy::option_option,
+        reason = "unsaid where no server answered; null where its packages are fine"
+    )]
+    packages: Option<Option<Problem>>,
+}
+
+impl Hover {
+    /// nit's own reading's answer: its source only when it found something.
+    fn read(markdown: Option<String>, loading: Option<bool>) -> Self {
+        Self {
+            source: markdown.as_ref().map(|_| FoundBy::TreeSitter),
+            markdown,
+            loading,
+            packages: None,
+        }
+    }
+}
+
+pub(super) async fn hover(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    ok(hover_answer(&s, &query).await?)
 }
 
 /// Where a question at a column stands once a removed line is taken into account.
@@ -514,12 +698,11 @@ async fn removed_hover(s: &AppState, name: &str, path: &str, line: u32) -> Optio
     }
     let text = s.patch(false).await;
     let found = s.nav.base_definition(name, path, line, &text).await;
-    let [only] = found.as_array()?.as_slice() else {
+    let [only] = found.as_slice() else {
         return None;
     };
-    let at = only["path"].as_str().unwrap_or(path);
-    let removed = only["removed"].as_bool().unwrap_or(false);
-    let source = if removed {
+    let at = only.path.as_str();
+    let source = if only.removed {
         git::read_at_ref(&s.root, &s.merge_base(), at)
             .await
             .ok()
@@ -527,8 +710,8 @@ async fn removed_hover(s: &AppState, name: &str, path: &str, line: u32) -> Optio
     } else {
         git::read_working(&s.root, at).await
     };
-    let card = signature_card(only, source.as_deref(), path)?;
-    let note = if removed {
+    let card = signature_card(only, source.as_deref())?;
+    let note = if only.removed {
         "*Removed in this change: this is the base's declaration.*"
     } else {
         "*Gone from this line; still declared in the branch.*"
@@ -541,14 +724,13 @@ async fn removed_hover(s: &AppState, name: &str, path: &str, line: u32) -> Optio
 }
 
 /// A declaration's first line as a code block, with the comment above it in `source`.
-fn signature_card(found: &Value, source: Option<&str>, path: &str) -> Option<String> {
-    let first = found["snippet"].as_str()?.lines().next()?.trim_end();
+fn signature_card(found: &Location, source: Option<&str>) -> Option<String> {
+    let first = found.snippet.as_deref()?.lines().next()?.trim_end();
     let signature = first.strip_suffix('{').unwrap_or(first).trim_end();
-    let at = found["path"].as_str().unwrap_or(path);
-    let lang = nit_core::Lang::from_path(at).map_or("", |l| l.name());
-    let start = found["snippetStart"].as_u64().unwrap_or(0);
+    let lang = nit_core::Lang::from_path(&found.path).map_or("", |l| l.name());
+    let start = found.snippet_start.unwrap_or(0);
     let docs = source
-        .map(|text| doc_above(text, start))
+        .map(|text| doc_above(text, start.into()))
         .filter(|d| !d.is_empty())
         .map_or_else(String::new, |d| format!("\n\n{d}"));
     Some(format!(
@@ -572,10 +754,10 @@ async fn hover_from_syntax(
     }
     let text = s.patch(false).await;
     let found = s.nav.definition(&name, path, side, line, &text).await;
-    let [only] = found.as_array()?.as_slice() else {
+    let [only] = found.as_slice() else {
         return None;
     };
-    let at = only["path"].as_str().unwrap_or(path);
+    let at = only.path.as_str();
     // A guess by name alone: another language's declaration of it is most likely something else.
     let lang = nit_core::Lang::from_path;
     if let (Some(here), Some(there)) = (lang(path), lang(at)) {
@@ -584,7 +766,7 @@ async fn hover_from_syntax(
         }
     }
     let source = git::read_working(&s.root, at).await;
-    signature_card(only, source.as_deref(), path)
+    signature_card(only, source.as_deref())
 }
 
 /// The comment just above line `start` (1-based) of `text`, without its markers: a declaration's
@@ -623,8 +805,12 @@ pub(super) enum Ask {
 /// A question only a language server answers (the type's definition, implementations, callers),
 /// at a column of the new side. Without a server, or while it loads, the answer is empty and
 /// says why.
-async fn ask_server(s: &AppState, query: &HashMap<String, String>, ask: Ask) -> ApiResult {
-    use nit_lsp::code_intel::{Answer, CodeIntel};
+async fn ask_server(
+    s: &AppState,
+    query: &HashMap<String, String>,
+    ask: Ask,
+) -> Answer<ServerPlaces> {
+    use nit_lsp::code_intel::Answer;
     let (path, side, line) = position(s, query).ok_or_else(|| fail(400, "invalid position"))?;
     let col = q(query, "col")
         .parse::<u32>()
@@ -634,7 +820,7 @@ async fn ask_server(s: &AppState, query: &HashMap<String, String>, ask: Ask) -> 
         Moved::To(now, now_line, now_col) => (now, Side::Additions, now_line, now_col),
         Moved::Gone(_) => {
             let note = "removed in this change: the branch has nothing to ask about";
-            return ok(json!({"results": [], "source": null, "note": note}));
+            return Ok(ServerPlaces::none(Some(note.to_owned()), false));
         }
     };
     let Some(server) = s
@@ -642,7 +828,8 @@ async fn ask_server(s: &AppState, query: &HashMap<String, String>, ask: Ask) -> 
         .await
         .filter(|_| side == Side::Additions)
     else {
-        return ok(json!({"results": [], "source": null, "note": "needs a language server"}));
+        let note = "needs a language server".to_owned();
+        return Ok(ServerPlaces::none(Some(note), false));
     };
     let answer = match ask {
         Ask::TypeDefinition => server.type_definition(&path, line, col).await,
@@ -651,86 +838,137 @@ async fn ask_server(s: &AppState, query: &HashMap<String, String>, ask: Ask) -> 
     };
     let places = match answer {
         Answer::Found(places) => places,
-        Answer::NotReady => {
-            return ok(json!({"results": [], "source": null, "loading": true}));
-        }
-        Answer::Unavailable(why) => return ok(json!({"results": [], "source": null, "note": why})),
+        Answer::NotReady => return Ok(ServerPlaces::none(None, true)),
+        Answer::Unavailable(why) => return Ok(ServerPlaces::none(Some(why), false)),
     };
     let text = s.patch(false).await;
-    let (inside, outside): (Vec<_>, Vec<_>) = places.into_iter().partition(|p| p.outside.is_none());
-    let mut results = labelled(
-        s.nav.locations(&inside, &text, ask != Ask::Callers).await,
-        "lsp",
-    );
-    for place in outside {
-        let found = outside_result(s, &server, place).await;
-        if let Some(list) = results.as_array_mut() {
-            list.push(found);
+    let results = placed(s, &server, places, &text, ask != Ask::Callers).await;
+    Ok(ServerPlaces {
+        results,
+        source: Some(FoundBy::Lsp),
+        note: None,
+        loading: false,
+    })
+}
+
+/// What only a language server answers (`/api/type-definition`, `/api/implementations`,
+/// `/api/callers`): its places, or why there are none.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct ServerPlaces {
+    results: Vec<Place>,
+    source: Option<FoundBy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    note: Option<String>,
+    /// The server is still reading the project.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    loading: bool,
+}
+
+impl ServerPlaces {
+    fn none(note: Option<String>, loading: bool) -> Self {
+        Self {
+            results: Vec::new(),
+            source: None,
+            note,
+            loading,
         }
     }
-    ok(json!({"results": results, "source": "lsp"}))
 }
 
 pub(super) async fn type_definition(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    ask_server(&s, &query, Ask::TypeDefinition).await
+    ok(ask_server(&s, &query, Ask::TypeDefinition).await?)
 }
 
 pub(super) async fn implementations(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    ask_server(&s, &query, Ask::Implementations).await
+    ok(ask_server(&s, &query, Ask::Implementations).await?)
 }
 
 pub(super) async fn callers(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    ask_server(&s, &query, Ask::Callers).await
+    ok(ask_server(&s, &query, Ask::Callers).await?)
 }
 
-/// A code question for an agent's tool: the page's own handler by name, and its JSON answer.
-/// A question at a position may name the identifier instead of its column.
-pub async fn intel(
-    s: &Shared,
-    what: &str,
-    mut query: HashMap<String, String>,
-) -> Result<Value, String> {
-    if !query.contains_key("col") {
-        if let (Some((path, side, line)), Some(name)) = (position(s, &query), query.get("name")) {
-            let col = column_of(s, &path, side, line, name).await;
-            let col = col.ok_or_else(|| format!("{name} isn't on line {line} of {path}"))?;
-            query.insert("col".into(), col.to_string());
+/// The page's request for the same question as an agent's tool asks it: the answers below read
+/// that.
+fn page_query(question: &Question) -> HashMap<String, String> {
+    let one = |key: &str, value: &str| HashMap::from([(key.to_owned(), value.to_owned())]);
+    match question {
+        Question::Definition(at) | Question::Callers(at) | Question::Hover(at) => {
+            let side = if at.old { "deletions" } else { "additions" };
+            HashMap::from([
+                ("path".to_owned(), at.path.clone()),
+                ("name".to_owned(), at.name.clone()),
+                ("line".to_owned(), at.line.to_string()),
+                ("side".to_owned(), side.to_owned()),
+            ])
         }
+        Question::References { name } => one("name", name),
+        Question::Symbols { path, old } => {
+            let mut query = one("path", path);
+            if !old {
+                query.insert("old".to_owned(), "0".to_owned());
+            }
+            query
+        }
+        Question::TokenDiff { path } | Question::Restated { path } => one("path", path),
+        Question::Structural {
+            pattern,
+            lang,
+            within,
+        } => {
+            let mut query = one("pattern", pattern);
+            query.extend(lang.clone().map(|l| ("lang".to_owned(), l)));
+            query.extend(within.clone().map(|w| ("within".to_owned(), w)));
+            query
+        }
+        Question::Impact => HashMap::new(),
     }
-    // An agent's question about code starts the servers that can answer it exactly.
-    let notes = if matches!(
-        what,
-        "definition" | "references" | "callers" | "hover" | "impact"
-    ) {
-        let paths = match query.get("path") {
-            Some(path) => vec![path.clone()],
-            None => s.changed_paths().await,
-        };
-        let auto = ConfigFile::shared().get().config.ai.start_language_servers;
-        let on = s.intel_on();
-        super::intel::for_agent(&s.intel.now(), &s.root, &paths, &on, &s.agent_intel, auto).await
-    } else {
-        Vec::new()
+}
+
+/// The files whose language servers answer `question` more exactly than nit's own reading: an
+/// agent's question starts them. None when nit's reading is as good.
+async fn exactly_for(s: &AppState, question: &Question) -> Option<Vec<String>> {
+    match question {
+        Question::Definition(at) | Question::Callers(at) | Question::Hover(at) => {
+            Some(vec![at.path.clone()])
+        }
+        Question::References { .. } | Question::Impact => Some(s.changed_paths().await),
+        Question::Symbols { .. }
+        | Question::TokenDiff { .. }
+        | Question::Restated { .. }
+        | Question::Structural { .. } => None,
+    }
+}
+
+/// A code question for an agent's tool, with the page's JSON answer. A question at a position
+/// names the identifier instead of its column.
+pub async fn intel(s: &Shared, question: Question) -> Result<Value, String> {
+    let mut query = page_query(&question);
+    if let (Some((path, side, line)), Some(name)) = (position(s, &query), query.get("name")) {
+        let col = column_of(s, &path, side, line, name).await;
+        let col = col.ok_or_else(|| format!("{name} isn't on line {line} of {path}"))?;
+        query.insert("col".into(), col.to_string());
+    }
+    let notes = match exactly_for(s, &question).await {
+        Some(paths) => s.servers_for_agent(&paths).await,
+        None => Vec::new(),
     };
-    let (state, query) = (State(Arc::clone(s)), Query(query));
-    let answer = match what {
-        "definition" => definition(state, query).await,
-        "references" => references(state, query).await,
-        "callers" => callers(state, query).await,
-        "hover" => hover(state, query).await,
-        "symbols" => symbols(state, query).await,
-        "token_diff" => token_diff(state, query).await,
-        "restated" => restated(state, query).await,
-        "structural" => structural(state, query).await,
-        "impact" => impact(state).await,
-        _ => return Err(format!("no question {what}")),
+    let answered = match question {
+        Question::Definition(_) => as_json(definition_answer(s, &query).await),
+        Question::References { .. } => as_json(references_answer(s, &query).await),
+        Question::Callers(_) => as_json(ask_server(s, &query, Ask::Callers).await),
+        Question::Hover(_) => as_json(hover_answer(s, &query).await),
+        Question::Symbols { .. } => symbols_answer(s, &query).await,
+        Question::TokenDiff { .. } => token_diff_answer(s, &query).await,
+        Question::Restated { .. } => restated_answer(s, &query).await,
+        Question::Structural { .. } => structural_answer(s, &query).await,
+        Question::Impact => impact_answer(s).await,
     };
-    let response = answer.map_err(|ApiError(_, why)| why)?;
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut value: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let mut value = answered.map_err(|ApiError(_, why)| why)?;
     if let (false, Some(answer)) = (notes.is_empty(), value.as_object_mut()) {
+        let notes: Vec<String> = notes.iter().map(ToString::to_string).collect();
         answer.insert("intelNote".into(), json!(notes.join(" ")));
     }
     Ok(value)
@@ -759,45 +997,65 @@ pub(super) fn exact(
     }
 }
 
-/// Each location says which provider found it, so the page never shows one list from two.
-fn labelled(mut results: Value, source: &str) -> Value {
-    for r in results.as_array_mut().into_iter().flatten() {
-        if let Some(r) = r.as_object_mut() {
-            r.insert("source".into(), json!(source));
-        }
-    }
-    results
+fn labelled(found: Vec<Location>, source: FoundBy) -> Vec<Place> {
+    found.into_iter().map(Place::found_by(source)).collect()
 }
 
-/// A language server's references in the shape of nit's own answer, split into lines the diff
-/// changed and lines it didn't: the page reads only those lists.
-fn server_references(name: &str, results: Value) -> Value {
-    let (changed, untouched): (Vec<Value>, Vec<Value>) = match results {
-        Value::Array(results) => results
-            .into_iter()
-            .partition(|r| r["changed"].as_bool().unwrap_or(false)),
-        _ => (Vec::new(), Vec::new()),
-    };
-    json!({
-        "name": name, "changed": changed, "untouched": untouched, "text": [],
-        "truncated": false, "source": "lsp",
-    })
+/// Where a name is used (`/api/references`): on lines the diff changed and lines it didn't, and
+/// in `text` the matches in files nit has no grammar for.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct References {
+    name: String,
+    changed: Vec<Place>,
+    untouched: Vec<Place>,
+    text: Vec<Place>,
+    truncated: bool,
+    source: FoundBy,
+}
+
+impl References {
+    /// nit's own reading's answer.
+    fn read(name: &str, uses: Uses) -> Self {
+        let unsaid = |found: Vec<Location>| found.into_iter().map(Place::unsaid).collect();
+        Self {
+            name: name.to_owned(),
+            changed: unsaid(uses.changed),
+            untouched: unsaid(uses.untouched),
+            text: unsaid(uses.text),
+            truncated: uses.truncated,
+            source: FoundBy::TreeSitter,
+        }
+    }
+
+    /// A language server's references, split into lines the diff changed and lines it didn't.
+    fn by_server(name: &str, found: Vec<Place>) -> Self {
+        let (changed, untouched) = found.into_iter().partition(|p| p.at.changed);
+        Self {
+            name: name.to_owned(),
+            changed,
+            untouched,
+            text: Vec::new(),
+            truncated: false,
+            source: FoundBy::Lsp,
+        }
+    }
 }
 
 /// Where code has a pattern's shape: `pattern`, and `lang` when the agent names one.
-pub(super) async fn structural(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+async fn structural_answer(s: &Shared, query: &HashMap<String, String>) -> Answered {
     let patch = s.patch(false).await;
     let lang = query.get("lang").map(String::as_str);
-    let scope: Vec<String> = q(&query, "within")
+    let scope: Vec<String> = q(query, "within")
         .split_whitespace()
         .map(str::to_owned)
         .collect();
     match s
         .nav
-        .shaped(q(&query, "pattern"), lang, &scope, &patch)
+        .shaped(q(query, "pattern"), lang, &scope, &patch)
         .await
     {
-        Ok(found) => ok(found),
+        Ok(found) => Ok(found),
         Err(why) => Err(fail(400, &why)),
     }
 }
@@ -810,23 +1068,23 @@ async fn references_here(
     query: &HashMap<String, String>,
     name: &str,
     diff: &str,
-) -> Option<Value> {
+) -> Option<References> {
     let (path, side, line) = position(s, query)?;
     if !only_server_reads(s, &path).await {
         return None;
     }
     let found = places_here(s, query, (&path, side, line), name).await;
     let Some(places) = found else {
-        let mut found = s.nav.references(name, diff).await;
-        found["name"] = json!(name);
-        found["source"] = json!("tree-sitter");
-        for other_languages in ["changed", "untouched"] {
-            found[other_languages] = json!([]);
-        }
-        return Some(found);
+        let found = s.nav.references(name, diff).await;
+        let text_only = Uses {
+            text: found.text,
+            truncated: found.truncated,
+            ..Uses::default()
+        };
+        return Some(References::read(name, text_only));
     };
-    let results = labelled(s.nav.locations(&places, diff, false).await, "lsp");
-    Some(server_references(name, results))
+    let found = s.nav.locations(&places, diff, false).await;
+    Some(References::by_server(name, labelled(found, FoundBy::Lsp)))
 }
 
 async fn places_here(
@@ -844,84 +1102,72 @@ async fn places_here(
         Some(col) => col,
         None => column_of(s, path, side, line, name).await?,
     };
-    let answer = nit_lsp::code_intel::CodeIntel::references(&*server, path, line, col).await;
+    let answer = server.references(path, line, col).await;
     exact(answer, "References")
 }
 
-pub(super) async fn references(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let name = q(&query, "name");
+async fn references_answer(s: &Shared, query: &HashMap<String, String>) -> Answer<References> {
+    let name = q(query, "name");
     if !valid_name(name) {
         return Err(fail(400, "invalid name"));
     }
     let patch = s.patch(false).await;
-    if let Some(found) = references_here(&s, &query, name, &patch).await {
-        return ok(found);
+    if let Some(found) = references_here(s, query, name, &patch).await {
+        return Ok(found);
     }
-    // The page names the identifier, not where it is: the language server is asked at its one
-    // declaration, when nit's own engine finds exactly one in a file the server serves.
-    // With no server on for the repository there is nobody to ask, and nothing to look for.
-    let declared = if s.intel_live().is_empty() {
-        Value::Null
-    } else {
-        s.nav.definition(name, "", Side::Additions, 1, &patch).await
-    };
     let mut own = None;
-    if let [only] = declared.as_array().map_or_default(Vec::as_slice) {
-        let at = (
-            only["path"].as_str(),
-            only["line"].as_u64(),
-            only["col"].as_u64(),
-        );
-        if let (Some(path), Some(line), Some(col)) = at {
-            if let Some(server) = s.server_for(path).await {
-                let (line, col) = (
-                    u32::try_from(line).unwrap_or(1),
-                    u32::try_from(col).unwrap_or(0),
-                );
-                let answer =
-                    nit_lsp::code_intel::CodeIntel::references(&*server, path, line, col).await;
-                if let Some(places) = exact(answer, "References") {
-                    // A server that sees only the open file (TypeScript with no tsconfig) finds
-                    // the uses in the declaring file alone: nit's reading, which finds the
-                    // others, answers instead.
-                    if places.iter().all(|p| p.path == path) {
-                        let mine = s.nav.references(name, &patch).await;
-                        if used_elsewhere(&mine, path) {
-                            own = Some(mine);
-                        }
+    if let Some((path, line, col)) = only_declaration(s, name, &patch).await {
+        if let Some(server) = s.server_for(&path).await {
+            let answer = server.references(&path, line, col).await;
+            if let Some(places) = exact(answer, "References") {
+                // A server that sees only the open file (TypeScript with no tsconfig) finds the
+                // uses in the declaring file alone: nit's reading, which finds the others,
+                // answers instead.
+                if places.iter().all(|p| p.path == path) {
+                    let mine = s.nav.references(name, &patch).await;
+                    if used_elsewhere(&mine, &path) {
+                        own = Some(mine);
                     }
-                    if own.is_none() {
-                        let results =
-                            labelled(s.nav.locations(&places, &patch, false).await, "lsp");
-                        return ok(server_references(name, results));
-                    }
+                }
+                if own.is_none() {
+                    let found = s.nav.locations(&places, &patch, false).await;
+                    return Ok(References::by_server(name, labelled(found, FoundBy::Lsp)));
                 }
             }
         }
     }
-    let mut found = match own {
+    let found = match own {
         Some(found) => found,
         None => s.nav.references(name, &patch).await,
     };
-    if let Some(found) = found.as_object_mut() {
-        found.insert("name".into(), json!(name));
-        let results = labelled(
-            found.remove("results").unwrap_or_else(|| json!([])),
-            "tree-sitter",
-        );
-        found.insert("results".into(), results);
-        found.insert("source".into(), json!("tree-sitter"));
+    Ok(References::read(name, found))
+}
+
+pub(super) async fn references(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    ok(references_answer(&s, &query).await?)
+}
+
+/// Where to ask a language server for `name`'s uses: the page names the identifier, not where it
+/// is, so it is asked at its one declaration, when nit's own engine finds exactly one. With no
+/// server on for the repository there is nobody to ask, and nothing to look for.
+async fn only_declaration(s: &AppState, name: &str, patch: &str) -> Option<(String, u32, u32)> {
+    if s.intel_live().is_empty() {
+        return None;
     }
-    ok(found)
+    let declared = s.nav.definition(name, "", Side::Additions, 1, patch).await;
+    let [only] = declared.as_slice() else {
+        return None;
+    };
+    Some((only.path.clone(), only.line, only.col))
 }
 
 /// Whether nit's reading of a name's uses finds one in code outside `path`.
-fn used_elsewhere(found: &Value, path: &str) -> bool {
-    ["changed", "untouched"]
+fn used_elsewhere(found: &Uses, path: &str) -> bool {
+    found
+        .changed
         .iter()
-        .filter_map(|key| found[key].as_array())
-        .flatten()
-        .any(|place| place["path"].as_str().is_some_and(|p| p != path))
+        .chain(&found.untouched)
+        .any(|place| place.path != path)
 }
 
 pub(super) async fn search(State(s): State<Shared>, Query(query): Q) -> ApiResult {
@@ -941,158 +1187,143 @@ pub(super) async fn search(State(s): State<Shared>, Query(query): Q) -> ApiResul
     ok(s.nav.search(text, options).await)
 }
 
-/// A line of the base the change removed: its file there, and its line there.
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
-pub(super) struct Removed {
-    path: String,
-    line: u32,
-    text: String,
-    ranges: Vec<[usize; 2]>,
-}
-
-/// What a search looks for in the lines the change removed, read as the search of the folder reads
-/// it: capitals make it exact, and a pattern that is not a valid expression is plain text.
-fn matcher(text: &str, regex: bool, case_sensitive: bool) -> Option<regex::Regex> {
-    let exact = case_sensitive || text.chars().any(char::is_uppercase);
-    let build = |pattern: &str| {
-        regex::RegexBuilder::new(pattern)
-            .case_insensitive(!exact)
-            .build()
-            .ok()
-    };
-    regex
-        .then(|| build(text))
-        .flatten()
-        .or_else(|| build(&regex::escape(text)))
-}
-
-/// Where `wanted` is in `line`, in UTF-16 units, as the page counts.
-fn ranges(line: &str, wanted: &regex::Regex) -> Vec<[usize; 2]> {
-    let units = |to: usize| line[..to].encode_utf16().count();
-    wanted
-        .find_iter(line)
-        .filter(|m| !m.is_empty())
-        .map(|m| [units(m.start()), units(m.end())])
-        .collect()
-}
-
-/// The lines of `patch` the change removes that `wanted` is in, at most `limit`. The search reads
-/// the folder as it is on disk, so these are the one part of the base it can't find: everything
-/// else the base had at the branch's start is still on disk.
-fn removed_lines(patch: &str, wanted: &regex::Regex, limit: usize) -> Vec<Removed> {
-    let (mut file, mut old, mut found) = (None::<&str>, 0u32, Vec::new());
-    for line in patch.lines() {
-        if line.starts_with("diff --git ") {
-            file = None;
-        } else if let Some(name) = line.strip_prefix("--- ") {
-            // A new file's old side is /dev/null: it removes nothing.
-            file = name.strip_prefix("a/");
-        } else if let Some(hunk) = line.strip_prefix("@@ -") {
-            old = hunk
-                .split([',', ' '])
-                .next()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(0);
-        } else if old == 0 {
-            // Before a file's first hunk: its header lines.
-        } else if let Some(gone) = line.strip_prefix('-') {
-            let text: String = gone.chars().take(400).collect();
-            let ranges = ranges(&text, wanted);
-            if let Some(path) = file.filter(|_| !ranges.is_empty()) {
-                found.push(Removed {
-                    path: path.to_owned(),
-                    line: old,
-                    text,
-                    ranges,
-                });
-                if found.len() == limit {
-                    break;
-                }
-            }
-            old += 1;
-        } else if line.starts_with(' ') {
-            old += 1;
-        }
-    }
-    found
-}
-
-/// The lines the change removed from the base that hold the text: what a search of the folder
-/// can't find, because they are no longer in it.
-pub(super) async fn search_removed(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let text = q(&query, "q").trim();
-    if text.len() < 3 || text.len() > 500 {
-        return ok(json!([]));
-    }
-    let Some(wanted) = matcher(text, q(&query, "regex") == "1", q(&query, "case") == "1") else {
-        return ok(json!([]));
-    };
-    let patch = s.patch(false).await;
-    ok(json!(removed_lines(&patch, &wanted, 200)))
-}
-
-#[cfg(test)]
-mod removed_tests {
-    use super::*;
-
-    #[test]
-    fn the_lines_a_change_removed_are_found_by_their_text_at_their_old_line() {
-        let patch = "diff --git a/a.rs b/a.rs\nindex 1..2 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -10,4 +10,3 @@ fn x() {\n keep\n-let oldName = 1;\n-other\n+let newName = 1;\n keep\n\
-diff --git a/new.rs b/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1 @@\n+oldName here is added, not removed\n\
-diff --git a/b.rs b/c.rs\nsimilarity index 90%\nrename from b.rs\nrename to c.rs\n--- a/b.rs\n+++ b/c.rs\n@@ -3 +3 @@\n-use OLDNAME;\n+use x;\n";
-        let find =
-            |text: &str, limit| removed_lines(patch, &matcher(text, false, false).unwrap(), limit);
-        let at = |found: &[Removed]| -> Vec<(String, u32)> {
-            found.iter().map(|r| (r.path.clone(), r.line)).collect()
-        };
-        // No capitals: case doesn't count. A renamed file's line is at its old path.
-        assert_eq!(
-            at(&find("oldname", 20)),
-            [("a.rs".to_owned(), 11), ("b.rs".to_owned(), 3)]
-        );
-        // Capitals make it exact, and an added line never counts.
-        assert_eq!(at(&find("oldName", 20)), [("a.rs".to_owned(), 11)]);
-        assert_eq!(find("oldname", 1).len(), 1);
-        assert_eq!(find("newName", 20), []);
-        // A header line that starts with - is not a removed line.
-        assert_eq!(find("a/a.rs", 20), []);
-        // The search's own choices: the case as typed, and an expression.
-        let with = |text: &str, regex, case| {
-            at(&removed_lines(
-                patch,
-                &matcher(text, regex, case).unwrap(),
-                20,
-            ))
-        };
-        assert_eq!(with("oldname", false, true), []);
-        assert_eq!(with("^use old", true, false), [("b.rs".to_owned(), 3)]);
-        assert_eq!(with("oldName =(", true, false), []);
-        assert_eq!(find("oldName", 20)[0].ranges, [[4, 11]]);
-    }
-}
-
 #[cfg(test)]
 mod outside_tests {
     use super::*;
 
+    /// A place in the checkout, on a changed line or not.
+    pub(super) fn place(path: &str, line: u32, changed: bool) -> Location {
+        Location {
+            path: path.into(),
+            line,
+            col: 4,
+            text: "act();".into(),
+            in_diff: changed,
+            changed,
+            kind: None,
+            snippet: None,
+            snippet_start: None,
+            side: None,
+            removed: false,
+        }
+    }
+
     #[test]
     fn a_language_servers_references_have_the_shape_of_nits_own() {
-        let r = server_references(
-            "act",
-            json!([{"path": "a.ts", "changed": true}, {"path": "b.ts", "changed": false}, {"path": "c.ts"}]),
+        let found = vec![
+            place("a.ts", 1, true),
+            place("b.ts", 2, false),
+            place("c.ts", 3, false),
+        ];
+        let r = References::by_server("act", labelled(found, FoundBy::Lsp));
+        assert_eq!(
+            json!(r),
+            json!({
+                "name": "act",
+                "changed": [{"path": "a.ts", "line": 1, "col": 4, "text": "act();", "inDiff": true, "changed": true, "source": "lsp"}],
+                "untouched": [
+                    {"path": "b.ts", "line": 2, "col": 4, "text": "act();", "inDiff": false, "changed": false, "source": "lsp"},
+                    {"path": "c.ts", "line": 3, "col": 4, "text": "act();", "inDiff": false, "changed": false, "source": "lsp"},
+                ],
+                "text": [], "truncated": false, "source": "lsp",
+            })
         );
-        let paths = |key: &str| -> Vec<&str> {
-            r[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|l| l["path"].as_str())
-                .collect()
+    }
+
+    /// nit's own references say who found them once, for the whole answer, and none of their
+    /// places does.
+    #[test]
+    fn nits_own_references_say_who_found_them_once() {
+        let uses = Uses {
+            changed: vec![place("a.ts", 1, true)],
+            untouched: Vec::new(),
+            text: vec![place("notes.conf", 2, false)],
+            truncated: true,
         };
-        assert_eq!(paths("changed"), ["a.ts"]);
-        assert_eq!(paths("untouched"), ["b.ts", "c.ts"]);
-        assert_eq!(r["text"], json!([]));
-        assert_eq!(r["source"], "lsp");
+        assert_eq!(
+            json!(References::read("act", uses)),
+            json!({
+                "name": "act",
+                "changed": [{"path": "a.ts", "line": 1, "col": 4, "text": "act();", "inDiff": true, "changed": true}],
+                "untouched": [],
+                "text": [{"path": "notes.conf", "line": 2, "col": 4, "text": "act();", "inDiff": false, "changed": false}],
+                "truncated": true, "source": "tree-sitter",
+            })
+        );
+    }
+
+    /// A definition answer names what was asked about and who read it: null for a file nobody
+    /// could read, and a null name where there was nothing to ask about.
+    #[test]
+    fn a_definition_answer_names_the_name_and_who_read_it() {
+        let found = Definitions::read("act".into(), vec![place("a.ts", 1, true)]);
+        assert_eq!(
+            json!(found),
+            json!({
+                "name": "act",
+                "results": [{"path": "a.ts", "line": 1, "col": 4, "text": "act();", "inDiff": true, "changed": true, "source": "tree-sitter"}],
+                "source": "tree-sitter",
+            })
+        );
+        assert_eq!(
+            json!(unread("act")),
+            json!({"name": "act", "results": [], "source": null})
+        );
+    }
+
+    /// What only a language server answers says why it has no places: still loading, or a note.
+    #[test]
+    fn a_servers_places_say_why_there_are_none() {
+        assert_eq!(
+            json!(ServerPlaces::none(None, true)),
+            json!({"results": [], "source": null, "loading": true})
+        );
+        assert_eq!(
+            json!(ServerPlaces::none(
+                Some("needs a language server".into()),
+                false
+            )),
+            json!({"results": [], "source": null, "note": "needs a language server"})
+        );
+    }
+
+    /// A hover says who read it only when something was found; `loading` only after nit's own
+    /// reading answered, `packages` only where a server answered.
+    #[test]
+    fn a_hover_says_who_read_it_when_it_found_something() {
+        assert_eq!(
+            json!(Hover::read(Some("`act`".into()), Some(false))),
+            json!({"markdown": "`act`", "source": "tree-sitter", "loading": false})
+        );
+        assert_eq!(
+            json!(Hover::read(None, None)),
+            json!({"markdown": null, "source": null})
+        );
+        let by_server = Hover {
+            markdown: Some("`act`".into()),
+            source: Some(FoundBy::Lsp),
+            loading: None,
+            packages: Some(None),
+        };
+        assert_eq!(
+            json!(by_server),
+            json!({"markdown": "`act`", "source": "lsp", "packages": null})
+        );
+    }
+
+    /// Where the base stands: null conflicts when git can't say, null breaks when it hasn't moved.
+    #[test]
+    fn a_merge_check_is_null_where_nothing_is_known() {
+        let check = MergeCheck {
+            base: "main".into(),
+            behind: 0,
+            conflicts: None,
+            breaks: None,
+        };
+        assert_eq!(
+            json!(check),
+            json!({"base": "main", "behind": 0, "conflicts": null, "breaks": null})
+        );
     }
 
     #[test]
@@ -1140,5 +1371,29 @@ mod tests {
         assert_eq!(doc_above(ts, 4), "The token.");
         assert_eq!(doc_above("let a = 1;\nfn b() {}\n", 2), "");
         assert_eq!(doc_above("fn b() {}\n", 1), "");
+    }
+
+    /// A place outside the review reads as one in it, in camelCase, with no snippet when the file
+    /// can't be read, and what the server knows of it under `outside`.
+    #[test]
+    fn an_outside_place_is_a_place_with_its_package() {
+        let place = super::Place {
+            at: super::outside_tests::place("~/.cargo/registry/serde/src/lib.rs", 3, false),
+            source: Some(super::FoundBy::Lsp),
+            outside: Some(super::Outside {
+                id: 1,
+                package: Some("serde".into()),
+                version: None,
+                hover: None,
+            }),
+        };
+        assert_eq!(
+            serde_json::json!(place),
+            serde_json::json!({
+                "path": "~/.cargo/registry/serde/src/lib.rs", "line": 3, "col": 4,
+                "text": "act();", "inDiff": false, "changed": false, "source": "lsp",
+                "outside": {"id": 1, "package": "serde", "version": null, "hover": null},
+            })
+        );
     }
 }

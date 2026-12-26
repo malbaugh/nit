@@ -8,15 +8,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::LazyLock;
 
 use globset::{GlobSet, GlobSetBuilder};
 use regex::Regex;
-use tokio::io::AsyncWriteExt;
 
-use nit_app::conf::{globs, Files};
+use nit_app::conf::settings::{globs, Files};
 use nit_app::types::FileCategory;
+
+use crate::patch::HEAD_BYTES;
 
 /// Your patterns, compiled; one that isn't a glob is skipped (Settings and `nit config` refuse
 /// it, so only a hand edit gets one here).
@@ -55,20 +55,6 @@ const ATTRS: [&str; 5] = [
     "review-documentation",
 ];
 
-const LOCKFILES: [&str; 11] = [
-    "bun.lock",
-    "bun.lockb",
-    "package-lock.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-    "Cargo.lock",
-    "go.sum",
-    "Gemfile.lock",
-    "poetry.lock",
-    "composer.lock",
-    "uv.lock",
-];
-
 fn re(pattern: &str) -> Regex {
     // The patterns are constants below; a typo shows up in the tests, never at a user's.
     Regex::new(pattern).unwrap_or_else(|_| unreachable!())
@@ -93,7 +79,10 @@ static GENERATED_HEADER: LazyLock<Regex> =
 #[must_use]
 pub fn category_by_path(path: &str) -> Option<FileCategory> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    if LOCKFILES.contains(&name) || GENERATED_NAME.is_match(name) || GENERATED_DIR.is_match(path) {
+    if crate::lockfile::known(name).is_some()
+        || GENERATED_NAME.is_match(name)
+        || GENERATED_DIR.is_match(path)
+    {
         Some(FileCategory::Generated)
     } else if TEST_NAME.is_match(name) || TEST_DIR.is_match(path) {
         Some(FileCategory::Test)
@@ -115,54 +104,12 @@ pub fn is_source(path: &str, yours: &Yours) -> bool {
         .is_none()
 }
 
-/// Each path's attributes of `asked` that .gitattributes sets, from `git check-attr -z --stdin`.
-pub(crate) async fn check_attr(
-    root: &Path,
-    paths: &[String],
-    asked: &[&str],
-) -> HashMap<String, HashMap<String, String>> {
-    let mut attrs: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let Ok(mut child) = crate::git::command(root)
-        .args(["check-attr", "-z", "--stdin"])
-        .args(asked)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return attrs;
-    };
-    let stdin = child.stdin.take();
-    let input = paths.join("\0") + "\0";
-    // Written while its output is read: many paths would fill both pipes and stall git.
-    let write = async move {
-        if let Some(mut stdin) = stdin {
-            // A git that stops reading early still prints what it read; the rest go uncategorized.
-            let _ = stdin.write_all(input.as_bytes()).await;
-        }
-    };
-    let ((), out) = tokio::join!(write, child.wait_with_output());
-    let Ok(out) = out else {
-        return attrs;
-    };
-    // path, attribute, value, NUL-separated.
-    let text = String::from_utf8_lossy(&out.stdout);
-    let fields: Vec<&str> = text.split('\0').collect();
-    for f in fields.as_chunks::<3>().0 {
-        if f[2] != "unspecified" {
-            attrs
-                .entry(f[0].to_owned())
-                .or_default()
-                .insert(f[1].to_owned(), f[2].to_owned());
-        }
-    }
-    attrs
-}
-
-/// The first 600 bytes of a file, or "" when it can't be read.
+/// The start of a file, as much as a generated header is looked for in, or "" when it can't be
+/// read.
 fn head(file: &Path) -> String {
     let mut bytes = Vec::new();
-    let _ = std::fs::File::open(file).and_then(|f| f.take(600).read_to_end(&mut bytes));
+    let _ =
+        std::fs::File::open(file).and_then(|f| f.take(HEAD_BYTES as u64).read_to_end(&mut bytes));
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -178,11 +125,11 @@ fn generated_headers<'a>(
 ) -> Vec<&'a str> {
     let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
     let share = paths.len().div_ceil(cores).max(64);
-    let kept = crate::patch::heads(root);
+    let kept = crate::assemble::starts(root);
     let found = |part: &[&'a str]| -> Vec<&'a str> {
         let head_of = |p: &str| match committed.get(p) {
             Some(id) => crate::git::blob_by_id(root, id).map(|mut b| {
-                b.truncate(600);
+                b.truncate(HEAD_BYTES);
                 String::from_utf8_lossy(&b).into_owned()
             }),
             None => None,
@@ -219,15 +166,14 @@ fn generated_headers<'a>(
 /// The object of each file in HEAD that the working tree and index have as HEAD has it.
 async fn as_committed(root: &Path) -> HashMap<String, String> {
     let (tree, own) = tokio::join!(
-        crate::git::run(root, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"]),
-        crate::git::run(root, ["diff", "--no-ext-diff", "--name-only", "-z", "HEAD"])
+        crate::git::stdout(root, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"]),
+        crate::git::stdout(root, ["diff", "--no-ext-diff", "--name-only", "-z", "HEAD"])
     );
     let (Some(tree), Some(own)) = (tree, own) else {
         return HashMap::new();
     };
-    let own: std::collections::HashSet<&[u8]> = own.stdout.split(|&b| b == 0).collect();
-    tree.stdout
-        .split(|&b| b == 0)
+    let own: std::collections::HashSet<&[u8]> = own.split(|&b| b == 0).collect();
+    tree.split(|&b| b == 0)
         .filter_map(|entry| {
             // "<mode> blob <id>\t<path>"
             let tab = entry.iter().position(|&b| b == b'\t')?;
@@ -261,11 +207,11 @@ pub async fn categorize(
     // A big change's heads come from git's objects (`as_committed`), worked out while git reads
     // the attributes.
     // Not for the files the patch just read the start of.
-    let kept = crate::patch::heads(root);
+    let kept = crate::assemble::starts(root);
     let unread = kept.as_ref().map_or(paths.len(), |k| {
         paths.iter().filter(|p| !k.contains_key(p.as_str())).count()
     });
-    let (attrs, committed) = tokio::join!(check_attr(root, paths, &ATTRS), async {
+    let (attrs, committed) = tokio::join!(crate::git::check_attr(root, paths, &ATTRS), async {
         if unread < FROM_OBJECTS {
             HashMap::new()
         } else {
@@ -410,23 +356,7 @@ mod tests {
     async fn a_big_change_reads_headers_from_git_unless_the_checkout_changed_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .current_dir(repo)
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git {args:?}");
-        };
+        let git = |args: &[&str]| crate::git::tests::git(repo, args);
         git(&["init", "-q"]);
         let write = |p: &str, s: &str| {
             let file = repo.join(p);
@@ -454,6 +384,12 @@ mod tests {
                 ("src/plain.ts".to_owned(), FileCategory::Generated),
             ])
         );
+
+        // An index git can't read: what the checkout changed is unknown, so its files are read.
+        std::fs::write(repo.join(".git/index"), "not an index").unwrap();
+        let c = categorize(repo, &paths, &Files::default()).await;
+        assert_eq!(c.get("src/plain.ts"), Some(&FileCategory::Generated));
+        assert_eq!(c.get("src/stripped.ts"), None);
     }
 
     #[tokio::test]
@@ -465,11 +401,7 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, s).unwrap();
         };
-        std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(repo)
-            .status()
-            .unwrap();
+        crate::git::tests::git(repo, &["init", "-q"]);
         write(
             ".gitattributes",
             "packages/db/types.ts linguist-generated\ncheck/*.ts review-test\nREADME.md -linguist-documentation\n",

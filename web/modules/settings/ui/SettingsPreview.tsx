@@ -1,9 +1,9 @@
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
 import { DIFF_CSS } from "~/modules/diff/code-view";
-import { CodeBlock, HIGHLIGHTER } from "~/modules/diff/ui/Code";
+import { CodeBlock, HIGHLIGHTER } from "~/modules/highlight/ui/CodeBlock";
 import { lineDiffOf, withTokenDiff } from "~/modules/review/lines";
-import type { TokenDiff } from "~/shared/server/types";
+import type { TokenDiff } from "~/shared/server/code";
 import { useTheme } from "~/shared/services/theme-service";
 import { useStore } from "~/shared/state/state";
 

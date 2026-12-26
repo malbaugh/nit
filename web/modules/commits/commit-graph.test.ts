@@ -32,6 +32,20 @@ test("the base merged in goes down to the base", () => {
 
 const file = (path: string, add: number) => ({ path, add, del: 0 });
 
+test("500 branches side by side, 40 commits each, each keep their own lane down to the base", () => {
+  const [branches, deep] = [500, 40];
+  const sha = (branch: number, at: number) => `c${branch}-${at}`;
+  const commits = Array.from({ length: branches * deep }, (_, i) => {
+    const [at, branch] = [Math.floor(i / branches), i % branches];
+    return { sha: sha(branch, at), parents: [at + 1 < deep ? sha(branch, at + 1) : "root"] };
+  });
+  const graph = commitGraph(commits);
+  expect(graph.rows.every((row, i) => row.lane === i % branches)).toBe(true);
+  expect(graph.rows.at(-1)?.past.length).toBe(branches - 1);
+  expect(graph.lanes).toBe(branches);
+  expect(graph.open.length).toBe(branches);
+});
+
 test("a small commit is open whole, and a big one as far as it reads without a wait", () => {
   expect([...openAtFirst([file("a", 10), file("b", 20)])]).toEqual(["a", "b"]);
   expect([...openAtFirst([file("a", 10), file("b", 900), file("c", 1)])]).toEqual(["a"]);

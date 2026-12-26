@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import type { CodeChange, Draft, Reply } from "~/shared/server/types";
+import type { Stale } from "~/shared/server/types";
+import type { Draft, Reply } from "~/shared/server/wire";
 import type { State } from "~/shared/state/state";
 import { afterLooking, barOf, isWriting, newAnswers, newsPaths } from "./agent-news";
 
@@ -13,7 +14,7 @@ const answer = (...paths: string[]): Reply => ({
 const you: Reply = { from: "you", body: "And the test?", at: 3 };
 const draft = (id: string, ...replies: Reply[]) => ({ id, replies }) as Draft;
 
-const edited = (agent?: string[]): CodeChange => ({
+const edited = (agent: string[] = []): Stale => ({
   commits: 0,
   forcePushed: false,
   baseMoved: false,

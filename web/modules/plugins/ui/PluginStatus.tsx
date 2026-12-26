@@ -7,8 +7,8 @@ import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { WarningCircle, Xmark } from "~/ui/icons";
-import { POPUP } from "~/ui/Menu";
 import { Spinner, statusItem, useAfter } from "~/ui/marks";
+import { PopupActions, PopupDetail, PopupTitle, StatusPopup } from "~/ui/StatusPopover";
 import { faultCopy, IPluginsService } from "../plugins-service";
 
 /** A command quicker than this shows nothing while it runs: a flash would only distract. */
@@ -55,50 +55,42 @@ function Fault({ run }: { run: PluginRun }) {
         <WarningCircle width={12} height={12} />
         <span className="truncate">{run.title}</span>
       </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50">
-          <Popover.Popup className={`w-[min(320px,calc(100vw-16px))] p-3 ${POPUP}`}>
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <Popover.Title className="text-body font-medium text-ink">{title}</Popover.Title>
-                {detail ? (
-                  <Popover.Description className="mt-0.5 text-caption text-pretty wrap-anywhere text-ink-2">
-                    {detail}
-                  </Popover.Description>
-                ) : null}
-              </div>
-              <IconButton label="Dismiss" size="sm" onClick={() => plugins.dismiss(run.plugin)}>
-                <Xmark width={14} height={14} />
-              </IconButton>
-            </div>
-            {showLog ? <Log plugin={run.plugin} /> : null}
-            <div className="mt-3 flex justify-end gap-1.5">
-              {fixes.includes("log") && !showLog ? (
-                <Button tone="ghost" onClick={() => setShowLog(true)}>
-                  Show the log
-                </Button>
-              ) : null}
-              {fixes.includes("retry") ? (
-                <Button
-                  disabled={!canRetry}
-                  explained={!canRetry}
-                  onClick={() => {
-                    setOpen(false);
-                    plugins.retry(run.plugin);
-                  }}
-                >
-                  {canRetry ? "Try again" : `Try again at ${timeOfDay(retryAt)}`}
-                </Button>
-              ) : null}
-              {fixes.includes("turn-on") ? (
-                <Button tone="primary" onClick={() => plugins.turnOn(run.plugin)}>
-                  Turn back on
-                </Button>
-              ) : null}
-            </div>
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
+      <StatusPopup className="w-[min(320px,calc(100vw-16px))] p-3">
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <PopupTitle>{title}</PopupTitle>
+            {detail ? <PopupDetail>{detail}</PopupDetail> : null}
+          </div>
+          <IconButton label="Dismiss" size="sm" onClick={() => plugins.dismiss(run.plugin)}>
+            <Xmark width={14} height={14} />
+          </IconButton>
+        </div>
+        {showLog ? <Log plugin={run.plugin} /> : null}
+        <PopupActions>
+          {fixes.includes("log") && !showLog ? (
+            <Button tone="ghost" onClick={() => setShowLog(true)}>
+              Show the log
+            </Button>
+          ) : null}
+          {fixes.includes("retry") ? (
+            <Button
+              disabled={!canRetry}
+              explained={!canRetry}
+              onClick={() => {
+                setOpen(false);
+                plugins.retry(run.plugin);
+              }}
+            >
+              {canRetry ? "Try again" : `Try again at ${timeOfDay(retryAt)}`}
+            </Button>
+          ) : null}
+          {fixes.includes("turn-on") ? (
+            <Button tone="primary" onClick={() => plugins.turnOn(run.plugin)}>
+              Turn back on
+            </Button>
+          ) : null}
+        </PopupActions>
+      </StatusPopup>
     </Popover.Root>
   );
 }

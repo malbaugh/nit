@@ -1,12 +1,12 @@
 import { useMemo } from "react";
+import { count } from "~/shared/lib/words";
 import { ILayoutService } from "~/shared/services/layout-service";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
-import { count } from "~/ui/files";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
 import { stats } from "../lines";
 import { IReviewService } from "../review-service";
-import { fileOrderOf, isFileSetAside, listedOf } from "../viewed-service";
+import { listedOf, shownOrderOf } from "../viewed-service";
 
 /**
  * Focus mode (z): the diff alone, in a column. These are what it keeps of the rest of the review:
@@ -38,12 +38,10 @@ export function FocusRail() {
   const bars = useMemo(() => {
     const s = { files, prefs, data, categories, viewed };
     const commented = new Set(drafted.split("\n"));
-    return fileOrderOf(s)
-      .filter((i) => !isFileSetAside(files[i].name, s))
-      .map((i) => {
-        const { add, del } = stats(files[i]);
-        return { index: i, name: files[i].name, add, del, commented: commented.has(files[i].name) };
-      });
+    return shownOrderOf(s).map((i) => {
+      const { add, del } = stats(files[i]);
+      return { index: i, name: files[i].name, add, del, commented: commented.has(files[i].name) };
+    });
   }, [files, prefs, data, categories, viewed, drafted]);
   return (
     <nav
@@ -80,11 +78,12 @@ export function FocusRail() {
   );
 }
 
+/** The actions the bar names, by id, and what each does here. */
 const HINTS: [string, string][] = [
-  ["n", "change"],
-  ["j", "file"],
-  ["c", "comment"],
-  ["v", "viewed, next"],
+  ["next-change", "change"],
+  ["next-file", "file"],
+  ["comment", "comment"],
+  ["viewed", "viewed, next"],
 ];
 
 /** Where you are, the keys that move you on, and how much of the review is viewed. */
@@ -99,8 +98,7 @@ export function FocusBar() {
   const done = useStore((s) => listedOf(s).viewed);
   // Among the files the rail shows: a hidden one isn't a step j takes. Worked out when the list
   // changes, not on each move.
-  const from = { files, prefs, data, categories, viewed };
-  const order = fileOrderOf(from).filter((i) => !isFileSetAside(files[i].name, from));
+  const order = shownOrderOf({ files, prefs, data, categories, viewed });
   const position = String(order.indexOf(current) + 1);
   const shown = order.length;
   return (
@@ -112,9 +110,9 @@ export function FocusBar() {
         File <span className="text-ink-2">{position === "0" ? "–" : position}</span> of {count(shown)}
       </span>
       <span className="flex min-w-0 items-center gap-3 overflow-hidden @max-2xl/pane:hidden">
-        {HINTS.map(([k, what]) => (
-          <span key={k} className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-            <Kbd k={k} quiet />
+        {HINTS.map(([action, what]) => (
+          <span key={action} className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+            <Kbd action={action} quiet />
             {what}
           </span>
         ))}
@@ -136,7 +134,7 @@ export function FocusBar() {
         className="flex h-6 shrink-0 items-center gap-1.5 rounded-control px-1.5 text-ink-2 hover:bg-hover hover:text-ink"
       >
         Leave focus
-        <Kbd k="z" quiet />
+        <Kbd action="focus" quiet />
       </button>
     </footer>
   );

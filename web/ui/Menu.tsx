@@ -1,7 +1,7 @@
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { type ReactNode, useState } from "react";
 import { NavArrowRight } from "./icons";
-import { Kbd } from "./Tooltip";
+import { type Hint, Kbd } from "./Tooltip";
 
 /** What every floating list is drawn on: a context menu, a dropdown, a select's options. */
 export const POPUP = "pop rounded-card bg-overlay shadow-pop outline-none";
@@ -10,11 +10,11 @@ export const MENU_ITEM =
   "flex h-7 cursor-default items-center gap-2.5 rounded-chip px-2 text-body text-ink-2 outline-none select-none data-highlighted:bg-selected data-highlighted:text-ink";
 
 /**
- * One menu row; `null` is a separator. A row with `items` opens them as a level of its own. `keys`
- * is written as an action's default key: the row shows the key you bound instead.
+ * One menu row; `null` is a separator. A row with `items` opens them as a level of its own. Its key
+ * is a `Hint`: an action's shows the key you bound to it.
  */
 export type MenuItem =
-  | { label: ReactNode; icon?: ReactNode; keys?: string; run: () => void; danger?: boolean }
+  | (Hint & { label: ReactNode; icon?: ReactNode; run: () => void; danger?: boolean })
   | { label: ReactNode; icon?: ReactNode; items: MenuItem[] }
   | null;
 
@@ -51,7 +51,7 @@ function Rows({ items }: { items: MenuItem[] }) {
       >
         <span className={MENU_ICON}>{it.icon}</span>
         <span className="min-w-0 flex-1 truncate">{it.label}</span>
-        {it.keys ? <Kbd k={it.keys} quiet bound /> : null}
+        <Kbd k={it.keys} action={it.action} quiet />
       </ContextMenu.Item>
     ),
   );

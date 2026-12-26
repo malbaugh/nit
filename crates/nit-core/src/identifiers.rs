@@ -2,7 +2,7 @@
 
 use tree_sitter::Node;
 
-use crate::cols::{to_u32, utf16_col};
+use crate::cols::{to_u32, utf16_col, utf16_len};
 
 /// Numbers per identifier: row, column, length, namespace.
 pub const FIELDS: usize = 4;
@@ -101,19 +101,13 @@ pub(crate) fn index(root: Node, source: &str) -> Vec<u32> {
         let (mut start, name) = (node.start_position(), name_bytes(node, source));
         start.column += name.start - node.start_byte();
         let col = utf16_col(source, name.start, start);
-        let len = source.get(name).map_or(0, |text| {
-            if text.is_ascii() {
-                text.len()
-            } else {
-                text.encode_utf16().count()
-            }
-        });
+        let len = source.get(name).map_or(0, utf16_len);
         let ns = if property {
             namespace(&table, parents.last().copied(), source)
         } else {
             0
         };
-        table.extend([to_u32(start.row), col, to_u32(len), ns]);
+        table.extend([to_u32(start.row), col, len, ns]);
     });
     table
 }

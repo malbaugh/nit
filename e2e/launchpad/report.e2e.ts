@@ -3,22 +3,21 @@ import { expect, test } from "../test.ts";
 test("an error keeps its details shut until asked, and a report of it opens GitHub's form filled in", async ({
   shop,
   nit,
-  app,
-  screen,
+  page,
 }) => {
   await shop.open({ "total.ts": "a\n" }, { "total.ts": "b\n" });
-  await app.open(`${nit.url}/github.com/acme/elsewhere/pull/9`);
-  await expect(screen.getByText("acme/elsewhere #9 didn't open")).toBeVisible();
+  await page.goto(`${nit.url}/github.com/acme/elsewhere/pull/9`);
+  await expect(page.getByText("acme/elsewhere #9 didn't open")).toBeVisible();
 
-  const page = screen.getByRole("button", { name: "Error details" });
-  const request = screen.getByText(/^POST \/api\/\S+ → \d+$/);
+  const details = page.getByRole("button", { name: "Error details" });
+  const request = page.getByText(/^POST \/api\/\S+ → \d+$/);
   await expect(request).toBeHidden();
-  await page.click();
+  await details.click();
   await expect(request).toBeVisible();
-  await expect(screen.getByText("Pull request link")).toBeVisible();
+  await expect(page.getByText("Pull request link")).toBeVisible();
 
-  await screen.getByRole("button", { name: "Report a problem" }).click();
-  const report = screen.getByRole("dialog", { name: "Report a problem" });
+  await page.getByRole("button", { name: "Report a problem" }).click();
+  const report = page.getByRole("dialog", { name: "Report a problem" });
   await expect(report.getByRole("textbox", { name: "What happened" })).toBeFocused();
   await report.getByRole("textbox", { name: "What happened" }).fill("The link opens nothing");
   const link = report.getByRole("link", { name: "Open on GitHub" });
@@ -33,11 +32,11 @@ test("an error keeps its details shut until asked, and a report of it opens GitH
   await expect.poll(() => field("log")).toContain("\nLog\n");
 });
 
-test("a problem with no error is reported from the list's own menu", async ({ shop, nit, app, screen }) => {
+test("a problem with no error is reported from the list's own menu", async ({ shop, nit, page }) => {
   await shop.open({ "total.ts": "a\n" }, { "total.ts": "b\n" });
-  await app.open(nit.url);
-  await screen.getByRole("button", { name: "Report a problem" }).click();
-  const report = screen.getByRole("dialog", { name: "Report a problem" });
+  await page.goto(nit.url);
+  await page.getByRole("button", { name: "Report a problem" }).click();
+  const report = page.getByRole("dialog", { name: "Report a problem" });
   await expect(report.getByText(/^(macOS|\S+) .*\((arm64|x64)\)$/)).toBeVisible();
   await expect(report.getByText("Page")).toBeHidden();
 });

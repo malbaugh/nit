@@ -72,6 +72,12 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 # Tests never read your config.toml or your keychain.
 nit-app = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+# The page's TypeScript for the server's own answers (`server/typescript.rs`).
+nit-agents = { workspace = true, features = ["testing"] }
+nit-repo = { workspace = true, features = ["testing"] }
+nit-code = { workspace = true, features = ["testing"] }
+nit-plugins = { workspace = true, features = ["testing"] }
+ts-rs.workspace = true
 
 [lints]
 workspace = true

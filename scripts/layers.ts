@@ -12,6 +12,8 @@
 //   - queries: asked for with queryClient.query(), not the methods it replaces;
 //   - listeners: none attached when a file is imported (top level);
 //   - state: no module-level `let`.
+// And the Rust side's: each crate depends only on crates below it (CRATE_RANK), and each part of the
+// nit binary names only parts below it (PART_RANK).
 //   bun scripts/layers.ts --check   fail on any file that breaks one, and say which
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -42,7 +44,7 @@ function sources(dir: string): string[] {
   });
 }
 
-/** The commands' list, which the docs and the server read too: its icons are all that is drawn in it. */
+/** The commands' list: its icons are all that is drawn in it. */
 const NOT_A_COMPONENT = "modules/commands/actions.tsx";
 
 /** review-service, or Peek for a component and its test. */
@@ -82,10 +84,12 @@ function violations(file: string): string[] {
       if (/^\s*(\*|\/\*)/.test(line)) return;
       if (name !== TIME_FILE && TIMER.test(code)) found.push(`${at}: a timer outside shared/lib/async.ts`);
       if (name !== DATE_FILE && DATE.test(code)) found.push(`${at}: a date handled outside shared/lib/date.ts`);
-      if (/^\S.*\baddEventListener\b/.test(code)) found.push(`${at}: a listener attached when the file is imported`);
+      if (/^\S.*\baddEventListener\b/.test(code) && !/^(export\s+)?type\s/.test(code)) {
+        found.push(`${at}: a listener attached when the file is imported`);
+      }
       if (/^export\b.*\bfrom\s+["'][.~]/.test(code)) found.push(`${at}: passed on from another file: import it from there`);
       if (OLD_QUERY.test(code)) found.push(`${at}: deprecated by TanStack Query: queryClient.query()`);
-      if (/^let\s/.test(code)) found.push(`${at}: a module-level let`);
+      if (/^(export\s+)?let\s/.test(code)) found.push(`${at}: a module-level let`);
       const quoted = /\bfrom\s+["']([.~]\/?[^"']*)["']|\bimport\s*\(\s*["']([.~]\/?[^"']*)["']/.exec(code);
       const target = quoted?.[1] ?? quoted?.[2];
       if (!target) return;
@@ -103,8 +107,209 @@ function violations(file: string): string[] {
   return found;
 }
 
-const broken = [...misnamed(web), ...sources(web).flatMap(violations)];
-if (broken.length) {
-  console.error(`The page's structure rules are broken (scripts/layers.ts says why):\n  ${broken.join("\n  ")}`);
-  process.exit(1);
+const crates = join(import.meta.dir, "..", "crates");
+
+/**
+ * How high each of nit's crates is: one depends only on lower ones, its tests too. A new crate,
+ * or a dependency that goes up or sideways, fails here first.
+ */
+const CRATE_RANK: Record<string, number> = {
+  "nit-core": 0,
+  "nit-lsp": 0,
+  "nit-agents": 0,
+  "nit-app": 1,
+  "nit-plugins": 2,
+  "nit-repo": 2,
+  "nit-code": 3,
+  "nit-ai": 4,
+  nit: 5,
+};
+
+/** Each dependency of a crate's Cargo.toml on another of nit's crates that goes up or sideways. */
+function crateViolations(): string[] {
+  return readdirSync(crates).flatMap((name) => {
+    const manifest = join(crates, name, "Cargo.toml");
+    if (name === "target" || !statSync(join(crates, name)).isDirectory()) return [];
+    if (!(name in CRATE_RANK)) return [`crates/${name}: not in scripts/layers.ts's CRATE_RANK`];
+    return readFileSync(manifest, "utf8")
+      .split("\n")
+      .flatMap((line, index) => {
+        const dep = /^(nit(-[a-z]+)?)\s*[.=]/.exec(line)?.[1];
+        if (!dep) return [];
+        const isUp = (CRATE_RANK[dep] ?? Infinity) >= CRATE_RANK[name];
+        return isUp ? [`crates/${name}/Cargo.toml:${index + 1}: ${name} depends on ${dep}, which isn't below it`] : [];
+      });
+  });
+}
+
+/**
+ * How high each part of the nit binary (crates/nit/src) is, by its top module, or app's file:
+ * this nit <- server <- daemon <- commands <- main. A part names only lower ones. typescript, a
+ * test that writes the page's types from the server's and the daemon's, is above them all.
+ */
+const PART_RANK: Record<string, number> = {
+  app: 0,
+  "app/hosts": 0,
+  "app/forge_link": 0,
+  "app/help": 0,
+  opener: 0,
+  this_nit: 1,
+  "app/release": 2,
+  notes: 3,
+  link: 3,
+  "app/changes": 3,
+  cli: 3,
+  login_service: 4,
+  desktop: 4,
+  server: 5,
+  menubar: 6,
+  daemon: 7,
+  commands: 8,
+  main: 9,
+  typescript: 10,
+};
+
+const binary = join(crates, "nit", "src");
+
+/** A file's part: `daemon` for daemon.rs and daemon/x.rs, `app/hosts` for app/hosts.rs. */
+function partOf(path: string): string {
+  const [top, inner] = path.replace(/\.rs$/, "").split("/");
+  return top === "app" && inner && inner !== "mod" ? `app/${inner}` : top;
+}
+
+/** What a module path names (`app::hosts::NAME`): its part. */
+function namedPart(path: string[]): string {
+  const [top, inner] = path;
+  return top === "app" && inner && /^[a-z_]+$/.test(inner) ? `app/${inner}` : top;
+}
+
+/** The module a file is: `daemon::socket` for daemon/socket.rs, `app` for app/mod.rs. */
+function moduleOf(name: string): string[] {
+  const path = name.replace(/\.rs$/, "").split("/");
+  return path.at(-1) === "mod" || name === "main.rs" ? path.slice(0, -1) : path;
+}
+
+/** `code` with its comments, strings and characters blanked, each place kept. */
+function blanked(code: string): string {
+  const QUOTED = /\/\/.*|\/\*[\s\S]*?\*\/|\br(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'/g;
+  return code.replace(QUOTED, (m) => m.replace(/[^\n]/g, " "));
+}
+
+/** Where the `{` at `open` is closed. */
+function closing(code: string, open: number): number {
+  let depth = 0;
+  for (let at = open; at < code.length; at++) {
+    if (code[at] === "{") depth++;
+    if (code[at] === "}" && --depth === 0) return at;
+  }
+  return code.length;
+}
+
+type Named = { path: string[]; index: number };
+
+/**
+ * The paths a `use` tree from `at` names, each where it starts: `a::{b, c::{d, e as f}}` is
+ * a::b, a::c::d and a::c::e. Also a path in code (`a::b::call(…)`). `end` is where it stops.
+ */
+function tree(code: string, at: number, prefix: string[]): { names: Named[]; end: number } {
+  const step = (re: RegExp, from: number) => {
+    re.lastIndex = from;
+    const m = re.exec(code);
+    return m ? { text: m[1], end: re.lastIndex } : null;
+  };
+  const start = step(/\s*/y, at)?.end ?? at;
+  const path = [...prefix];
+  let to = start;
+  for (;;) {
+    if (step(/\s*(\{)/y, to)) {
+      const open = code.indexOf("{", to);
+      const names: Named[] = [];
+      let inside = open + 1;
+      for (;;) {
+        inside = step(/[\s,]*/y, inside)?.end ?? inside;
+        if (inside >= code.length || code[inside] === "}") break;
+        const item = tree(code, inside, path);
+        names.push(...item.names);
+        if (item.end === inside) break;
+        inside = item.end;
+      }
+      return { names, end: Math.max(inside, closing(code, open)) + 1 };
+    }
+    const word = step(/\s*([A-Za-z_][A-Za-z0-9_]*|\*)/y, to);
+    if (!word) break;
+    path.push(word.text);
+    to = word.end;
+    const more = step(/\s*(::)/y, to);
+    if (!more) break;
+    to = more.end;
+  }
+  to = step(/\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/y, to)?.end ?? to;
+  const named = path.filter((p) => p !== "self");
+  return { names: path.length > prefix.length ? [{ path: named, index: start }] : [], end: to };
+}
+
+/** The inline modules of a file (`mod tests { … }`): each one's name and where it is. */
+function inlineModules(code: string): { name: string; from: number; to: number }[] {
+  return [...code.matchAll(/\bmod\s+([a-z_][a-z0-9_]*)\s*\{/g)].map((m) => {
+    const from = m.index + m[0].length - 1;
+    return { name: m[1], from, to: closing(code, from) };
+  });
+}
+
+/**
+ * The part of the binary each `crate::` or `super::` path in a file names, with its line, once a
+ * line. `name` is the file's path in crates/nit/src.
+ */
+export function partsNamed(name: string, source: string): { to: string; line: number }[] {
+  const seen = new Set<string>();
+  return namedPaths(name, source)
+    .filter(({ path }) => path.length > 0 && /^[a-z_]/.test(path[0]) && !path.includes("*"))
+    .map(({ path, line }) => ({ to: namedPart(path), line }))
+    .filter(({ to, line }) => {
+      const key = `${line} ${to}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
+/** Each module path the file names through `crate::` or `super::`, made whole, with its line. */
+function namedPaths(name: string, source: string): { path: string[]; line: number }[] {
+  const code = blanked(source);
+  const lineAt = (index: number) => code.slice(0, index).split("\n").length;
+  const own = moduleOf(name);
+  const inline = inlineModules(code);
+  return [...code.matchAll(/\b(crate|(?:super::)*super)::/g)].flatMap((m) => {
+    const here = [...own, ...inline.filter((i) => i.from < m.index && m.index < i.to).map((i) => i.name)];
+    const prefix = m[1] === "crate" ? [] : here.slice(0, here.length - m[1].split("::").length);
+    return tree(code, m.index + m[0].length, prefix).names.map((n) => ({ path: n.path, line: lineAt(n.index) }));
+  });
+}
+
+function rustSources(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return rustSources(path);
+    return name.endsWith(".rs") ? [path] : [];
+  });
+}
+
+/** Each `crate::` or `super::` path in the binary that names a part as high as its own, or higher. */
+function partViolations(): string[] {
+  return rustSources(binary).flatMap((file) => {
+    const name = relative(binary, file);
+    const from = partOf(name);
+    if (!(from in PART_RANK)) return [`crates/nit/src/${name}: ${from} is not in scripts/layers.ts's PART_RANK`];
+    return partsNamed(name, readFileSync(file, "utf8"))
+      .filter(({ to }) => to !== from && !(PART_RANK[to] < PART_RANK[from]))
+      .map(({ to, line }) => `crates/nit/src/${name}:${line}: ${from} names ${to}, which isn't below it`);
+  });
+}
+
+if (import.meta.main) {
+  const broken = [...misnamed(web), ...sources(web).flatMap(violations), ...crateViolations(), ...partViolations()];
+  if (broken.length) {
+    console.error(`The structure rules are broken (scripts/layers.ts says why):\n  ${broken.join("\n  ")}`);
+    process.exit(1);
+  }
 }

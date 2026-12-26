@@ -1,12 +1,14 @@
-import { AsyncRetryer } from "@tanstack/pacer/async-retryer";
-import type { IntelStatus } from "~/shared/server/api";
-import type { CodeChange, GitHubState } from "~/shared/server/types";
+import { counted } from "~/shared/lib/words";
+import type { GitHubState } from "~/shared/server/github";
+import type { Stale } from "~/shared/server/types";
+import type { Draft } from "~/shared/server/wire";
+import { threadOf } from "~/shared/state/state";
 
 /** What moved, in the fewest words, for the bar that says the review is out of date. */
-export function changeText(c: CodeChange): string {
+export function changeText(c: Stale): string {
   const parts: string[] = [];
   if (c.forcePushed) parts.push("rewritten");
-  else if (c.commits) parts.push(`${c.commits} new ${c.commits === 1 ? "commit" : "commits"}`);
+  else if (c.commits) parts.push(counted(c.commits, "new commit"));
   if (c.baseMoved) parts.push("base moved");
   if (c.files) parts.push("files edited");
   return parts.join(" · ");
@@ -17,7 +19,7 @@ export function changeText(c: CodeChange): string {
  * includes (it was read after) isn't news; and what GitHub has beyond the checkout stands until a
  * refresh, whatever changes in the working tree meanwhile.
  */
-export function afterChange(before: CodeChange | null, change: CodeChange, included: number | null): CodeChange | null {
+export function afterChange(before: Stale | null, change: Stale, included: number | null): Stale | null {
   if (change.seen !== null && included !== null && change.seen <= included) return before;
   if (before?.seen !== null || change.seen === null) return change;
   return {
@@ -25,12 +27,72 @@ export function afterChange(before: CodeChange | null, change: CodeChange, inclu
     forcePushed: before.forcePushed || change.forcePushed,
     baseMoved: before.baseMoved || change.baseMoved,
     files: before.files || change.files,
+    agent: [],
     seen: null,
   };
 }
 
+/** The drafts still on their way to the server, or being typed, when a load's answer comes. */
+export type DraftsAtLoad = {
+  /** New or edited, not saved yet. */
+  unsaved: ReadonlySet<string>;
+  /** Deleted, the server not told yet. */
+  deleted: ReadonlySet<string>;
+  /** When the load was asked for. */
+  requestedAt: number;
+  /** The draft open in its editor, and the one whose suggestion is being typed into the diff. */
+  editing: string | null;
+  suggesting: string | null;
+};
+
+/**
+ * The server's drafts merged with the page's: the newer copy of each wins. A local draft the server
+ * doesn't list is kept if it is unsaved, open, or changed after the load was asked for (the answer
+ * may predate its save).
+ */
+export function mergedDrafts(server: Draft[], local: Draft[], atLoad: DraftsAtLoad): Draft[] {
+  const { unsaved, deleted, requestedAt, editing, suggesting } = atLoad;
+  const listed = server.filter((d) => !deleted.has(d.id)); // deletions still in flight
+  const listedById = new Map(listed.map((d) => [d.id, d]));
+  const localById = new Map(local.map((d) => [d.id, d]));
+  return [
+    ...listed.map((d) => {
+      const mine = localById.get(d.id);
+      // The thread with your agent is nit's: the server's copy of it always wins.
+      return mine && (unsaved.has(d.id) || mine.updatedAt > d.updatedAt) ? { ...mine, replies: d.replies } : d;
+    }),
+    ...local.filter(
+      (d) =>
+        !listedById.has(d.id) &&
+        // A new comment isn't saved until it has text; while its suggestion is being typed into
+        // the diff it isn't the one open either, but it's still yours.
+        (unsaved.has(d.id) || d.id === editing || d.id === suggesting || d.updatedAt >= requestedAt),
+    ),
+  ];
+}
+
+/**
+ * The server's viewed files, and the ones changed since viewed, with the marks you made or took off
+ * after the load was asked for (`atRequest` is what was viewed then): the answer may predate them.
+ */
+export function mergedViewed(
+  server: { viewed: string[]; changedSinceViewed: string[] },
+  atRequest: ReadonlySet<string>,
+  now: ReadonlySet<string>,
+): { viewed: Set<string>; changedSinceViewed: Set<string> } {
+  const viewed = new Set(server.viewed);
+  const changedSinceViewed = new Set(server.changedSinceViewed);
+  for (const path of now)
+    if (!atRequest.has(path)) {
+      viewed.add(path);
+      changedSinceViewed.delete(path);
+    }
+  for (const path of atRequest) if (!now.has(path)) viewed.delete(path);
+  return { viewed, changedSinceViewed };
+}
+
 /** What is left of `stale` once a review that includes `included` changes to the tree is on screen. */
-export function afterLoad(stale: CodeChange | null, atRequest: CodeChange | null, included: number | null) {
+export function afterLoad(stale: Stale | null, atRequest: Stale | null, included: number | null) {
   if (!stale || stale.seen === null || included === null) return stale;
   return stale === atRequest || stale.seen <= included ? null : stale;
 }
@@ -64,34 +126,9 @@ export function afterSeeing(
   s: { github: GitHubState | null; freshComments: Set<string> },
   id: string,
 ): Set<string> | null {
-  const thread = s.github?.status === "ready" ? s.github.threads.find((t) => t.id === id) : undefined;
+  const thread = threadOf(s, id);
   if (!thread || !thread.comments.some((c) => s.freshComments.has(c.id))) return null;
   const fresh = new Set(s.freshComments);
   for (const c of thread.comments) fresh.delete(c.id);
   return fresh;
-}
-
-/**
- * Waits while the language server for `path` starts or loads: true once it is ready, false when
- * there is none for the file, it is off, `still()` says the question is gone, or it never settles.
- */
-export async function untilReady(
-  path: string,
-  status: (path: string) => Promise<IntelStatus>,
-  still: () => boolean,
-  every = 1500,
-): Promise<boolean> {
-  const ask = new AsyncRetryer(
-    async () => {
-      if (!still()) return false;
-      const now = await status(path).catch(() => null);
-      const id = now?.file?.provider;
-      const server = now?.providers.find((p) => p.id === id && p.source === "lsp");
-      if (!server || ["not-installed", "installing", "disabled", "off"].includes(server.state)) return false;
-      if (server.state === "ready") return still();
-      throw new Error("Still starting"); // asked again `every` ms later, 30 times at most
-    },
-    { maxAttempts: 30, backoff: "fixed", baseWait: every, throwOnError: false },
-  );
-  return (await ask.execute()) ?? false;
 }

@@ -1,4 +1,4 @@
-//! A merge, rebase, cherry-pick or revert stopped on conflicts (`repo/resolve.rs`): what is
+//! A merge, rebase, cherry-pick or revert stopped on conflicts (`nit-repo`, `resolve.rs`): what is
 //! unmerged, one path's three sides, and the writes that resolve a path or put it back.
 
 use std::collections::HashSet;
@@ -11,12 +11,12 @@ use nit_core::Chunk;
 use serde_json::{json, Value};
 
 use super::api::{fail, ok, q, ApiResult, Q};
-use super::review::{image_type, picture_headers};
+use super::sides::{image_type, picture_headers};
 use super::state::Shared;
-use nit_app::conf::ConfigFile;
+use nit_app::conf::file::ConfigFile;
 use nit_app::types::FileCategory;
-use nit_repo::categories;
-use nit_repo::resolve::{self, Take, Unmerged};
+use nit_repo::resolve::{self, Take, Unmerged, UnmergedKind};
+use nit_repo::{categories, proposals};
 
 fn regions(chunks: &[Chunk]) -> usize {
     chunks
@@ -25,17 +25,22 @@ fn regions(chunks: &[Chunk]) -> usize {
         .count()
 }
 
-/// What is unmerged, one path's sides, and the writes that settle a path or start it over.
+/// What is unmerged, one path's sides, and whether a resolution still has markers.
 pub(super) fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/conflicts", get(conflicts))
         .route("/api/conflicts/file", get(file))
         .route("/api/conflicts/picture", get(picture))
+        .route("/api/conflicts/check", post(check))
+        .route("/api/conflicts/staged", get(staged))
+}
+
+/// The writes that settle a path, start it over, stage it, or start or abort a merge.
+pub(super) fn writing_routes() -> Router<Shared> {
+    Router::new()
         .route("/api/conflicts/resolve", post(resolve))
         .route("/api/conflicts/start-over", post(start_over))
         .route("/api/conflicts/generated", post(generated_file))
-        .route("/api/conflicts/check", post(check))
-        .route("/api/conflicts/staged", get(staged))
         .route("/api/conflicts/stage", post(stage))
         .route("/api/conflicts/merge", post(start_merge))
         .route("/api/conflicts/abort", post(abort_merge))
@@ -49,7 +54,7 @@ async fn generated(s: &Shared, paths: &[String]) -> HashSet<String> {
     categories::categorize(&s.root, paths, &yours)
         .await
         .into_iter()
-        .filter(|(path, kind)| *kind == FileCategory::Generated && resolve::made_again(path))
+        .filter(|(path, kind)| *kind == FileCategory::Generated && proposals::made_again(path))
         .map(|(path, _)| path)
         .collect()
 }
@@ -60,7 +65,10 @@ pub(super) async fn conflicts(State(s): State<Shared>) -> ApiResult {
     let operation = resolve::operation(&s.root).await;
     let resolved = resolve::resolved(&s.root, operation.as_ref()).await;
     if operation.is_none() {
-        return ok(json!({"operation": null, "files": []}));
+        return ok(Conflicts {
+            operation,
+            files: Vec::new(),
+        });
     }
     let paths = resolve::unmerged(&s.root).await;
     // A path nit resolved that is in conflict again (put back outside nit) is listed once.
@@ -89,28 +97,50 @@ pub(super) async fn conflicts(State(s): State<Shared>) -> ApiResult {
     let mut files = Vec::with_capacity(named.len());
     for (p, merge) in paths.iter().zip(merges) {
         let regions = merge.await.ok().flatten().map(|c| regions(&c));
-        files.push(json!({
-            "path": p.path,
-            "kind": p.kind(),
-            "regions": regions,
-            "resolved": false,
-            "generated": generated.contains(&p.path),
-            "made": null,
-        }));
+        files.push(ConflictPath {
+            path: p.path.clone(),
+            kind: Some(p.kind()),
+            regions,
+            resolved: false,
+            generated: generated.contains(&p.path),
+            made: None,
+        });
     }
-    files.extend(resolved.into_iter().map(|r| {
-        json!({
-            "path": r.path,
-            "kind": "",
-            "regions": null,
-            "resolved": true,
-            "generated": generated.contains(&r.path) || r.made.is_some(),
-            "made": r.made,
-        })
+    files.extend(resolved.into_iter().map(|r| ConflictPath {
+        generated: generated.contains(&r.path) || r.made.is_some(),
+        path: r.path,
+        kind: None,
+        regions: None,
+        resolved: true,
+        made: r.made,
     }));
     // What a tool writes comes last: it is made from the rest.
-    files.sort_by_key(|f| f["generated"] == true);
-    ok(json!({"operation": operation, "files": files}))
+    files.sort_by_key(|f| f.generated);
+    ok(Conflicts { operation, files })
+}
+
+/// What git stopped in, and the paths it left unmerged (`/api/conflicts`).
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Conflicts {
+    operation: Option<resolve::Operation>,
+    files: Vec<ConflictPath>,
+}
+
+/// A path git left unmerged, or one nit resolved and can put back (`resolved`). `regions` is null
+/// for a path with no text to merge. A `generated` file is one a tool writes: it is listed last
+/// and never merged. `made` says where one stands after a side was taken: stale until the tool
+/// makes it again, unstaged once it has, then done.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct ConflictPath {
+    path: String,
+    /// Null for a path nit resolved.
+    kind: Option<UnmergedKind>,
+    regions: Option<usize>,
+    resolved: bool,
+    generated: bool,
+    made: Option<resolve::Made>,
 }
 
 async fn unmerged(s: &Shared, path: &str) -> Result<Unmerged, super::api::ApiError> {
@@ -132,39 +162,91 @@ pub(super) async fn file(State(s): State<Shared>, Query(query): Q) -> ApiResult 
     let file = resolve::file(&s.root, &operation, &path, made_by_tool).await;
     // Each conflict carries what a rule makes of it, if one applies.
     let mut rules = file.rules.iter();
-    let chunks = file.chunks.map(|chunks| {
+    let chunks = file.chunks.as_ref().map(|chunks| {
         chunks
             .iter()
             .map(|c| match c {
-                Chunk::Same(same) => json!({"same": same}),
+                Chunk::Same(same) => ConflictChunk::Same { same },
                 Chunk::Conflict {
                     base,
                     ours,
                     theirs,
                     lines,
-                } => {
-                    let rule = rules.next().and_then(Option::as_ref);
-                    let rule = rule.map(|p| json!({"name": p.rule, "text": p.text}));
-                    json!({"base": base, "ours": ours, "theirs": theirs, "lines": lines, "rule": rule})
-                }
+                } => ConflictChunk::Conflict {
+                    base,
+                    ours,
+                    theirs,
+                    lines: *lines,
+                    rule: rules.next().and_then(Option::as_ref).map(|p| ConflictRule {
+                        name: p.rule,
+                        text: &p.text,
+                    }),
+                },
             })
             .collect::<Vec<_>>()
     });
     // A file nobody calls generated, whose merges have never been its two sides put together.
     let remade = match chunks {
-        Some(_) if !made_by_tool => resolve::remade(&s.root, &path.path).await,
+        Some(_) if !made_by_tool => proposals::remade(&s.root, &path.path).await,
         _ => None,
     };
-    ok(json!({
-        "path": path.path,
-        "kind": path.kind(),
-        "chunks": chunks,
-        "generated": made_by_tool,
-        "remade": remade,
-        "versions": file.versions,
-        "seen": file.seen,
-        "last": file.last,
-    }))
+    ok(ConflictFile {
+        path: &path.path,
+        kind: path.kind(),
+        chunks,
+        generated: made_by_tool,
+        remade,
+        versions: file.versions.as_ref(),
+        seen: &file.seen,
+        last: &file.last,
+    })
+}
+
+/// One unmerged path (`/api/conflicts/file`). `chunks` is null when a side is missing or binary.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct ConflictFile<'a> {
+    path: &'a str,
+    kind: UnmergedKind,
+    chunks: Option<Vec<ConflictChunk<'a>>>,
+    /// A tool writes this file: its chunks are null, and it takes a side whole.
+    generated: bool,
+    /// Set when the file's own history says a tool writes it, though nothing calls it generated:
+    /// of its last `merges` merges that changed it on both sides, `novel` committed lines neither
+    /// side had. A guess, for the reader to confirm.
+    remade: Option<proposals::Remade>,
+    /// Without `chunks`, what each side has instead: ours, theirs.
+    versions: Option<&'a [resolve::Version; 2]>,
+    /// The working file as read: sent back with a write, which is refused if it changed.
+    seen: &'a str,
+    /// The last commit that changed the path on each side: ours, theirs.
+    last: &'a [Option<resolve::Label>; 2],
+}
+
+/// A run of a merged file: lines the merge settles, or lines each side changed its own way.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(untagged)]
+pub(super) enum ConflictChunk<'a> {
+    Same {
+        same: &'a str,
+    },
+    Conflict {
+        base: &'a str,
+        ours: &'a str,
+        theirs: &'a str,
+        /// Where the region starts (1-based) in the base, in ours and in theirs.
+        lines: [usize; 3],
+        /// What a rule resolves it to, when one applies: same, reformat, apart or entries.
+        rule: Option<ConflictRule<'a>>,
+    },
+}
+
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct ConflictRule<'a> {
+    name: &'static str,
+    text: &'a str,
 }
 
 /// What the result of a path nit resolved changes on each side.
@@ -268,4 +350,80 @@ pub(super) async fn check(State(s): State<Shared>, Json(body): Json<Value>) -> A
         .await
         .unwrap_or_default();
     ok(checks)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A path nit resolved has an empty kind; one git left unmerged says how, as git does.
+    #[test]
+    fn a_resolved_path_has_an_empty_kind() {
+        let files = [
+            ConflictPath {
+                path: "a.ts".into(),
+                kind: Some(UnmergedKind::BothModified),
+                regions: Some(2),
+                resolved: false,
+                generated: false,
+                made: None,
+            },
+            ConflictPath {
+                path: "pnpm-lock.yaml".into(),
+                kind: None,
+                regions: None,
+                resolved: true,
+                generated: true,
+                made: Some(resolve::Made::Stale),
+            },
+        ];
+        assert_eq!(
+            json!(files),
+            json!([
+                {"path": "a.ts", "kind": "both-modified", "regions": 2, "resolved": false, "generated": false, "made": null},
+                {"path": "pnpm-lock.yaml", "kind": null, "regions": null, "resolved": true, "generated": true, "made": "stale"},
+            ])
+        );
+        let none = Conflicts {
+            operation: None,
+            files: Vec::new(),
+        };
+        assert_eq!(json!(none), json!({"operation": null, "files": []}));
+    }
+
+    /// Lines the merge settles are `{same}`; a conflict has its three sides, where it starts, and
+    /// the rule that resolves it or null.
+    #[test]
+    fn a_chunk_is_settled_lines_or_a_conflict() {
+        let chunks = [
+            ConflictChunk::Same { same: "a\n" },
+            ConflictChunk::Conflict {
+                base: "b\n",
+                ours: "c\n",
+                theirs: "d\n",
+                lines: [2, 2, 3],
+                rule: None,
+            },
+            ConflictChunk::Conflict {
+                base: "",
+                ours: "x\n",
+                theirs: "y\n",
+                lines: [4, 4, 5],
+                rule: Some(ConflictRule {
+                    name: "apart",
+                    text: "x\ny\n",
+                }),
+            },
+        ];
+        assert_eq!(
+            json!(chunks),
+            json!([
+                {"same": "a\n"},
+                {"base": "b\n", "ours": "c\n", "theirs": "d\n", "lines": [2, 2, 3], "rule": null},
+                {"base": "", "ours": "x\n", "theirs": "y\n", "lines": [4, 4, 5], "rule": {"name": "apart", "text": "x\ny\n"}},
+            ])
+        );
+    }
 }

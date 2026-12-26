@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { MessageLine, MessageSlot } from "~/modules/comments/ui/Message";
-import type { TrivyVerdict } from "~/shared/server/types";
+import type { TrivyVerdict } from "~/shared/server/wire";
 import { useStore } from "~/shared/state/state";
 import { OpenNewWindow, ShieldWarning } from "~/ui/icons";
+import { MessageLine, MessageSlot } from "~/ui/Message";
 import { LEVEL_INK, LEVEL_WORDS, notesOf, verdictOf } from "../trivy-service";
 
 /** What Trivy found on these lines, under them: the worst first, all of it on a click. */

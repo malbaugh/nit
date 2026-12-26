@@ -6,11 +6,11 @@
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Instant;
 
 use axum::extract::State;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,13 +18,12 @@ use tokio::io::AsyncReadExt;
 
 use super::api::{ok, ApiResult};
 use super::state::{AppState, Shared};
-use nit_app::conf::{ConfigFile, Trivy, TrivyScanner, TrivySeverity};
+use nit_app::conf::file::ConfigFile;
+use nit_app::conf::settings::{Trivy, TrivyScanner};
 use nit_app::types::{now_ms, LiveEvent, TrivyFinding, TrivyLevel, TrivyScan, TrivyState};
 
 pub(super) fn routes() -> Router<Shared> {
-    Router::new()
-        .route("/api/trivy", get(now))
-        .route("/api/trivy/scan", post(scan_now))
+    Router::new().route("/api/trivy/scan", post(scan_now))
 }
 
 /// The scans kept: a review switched back to an earlier patch shows its scan without running
@@ -68,9 +67,7 @@ impl Drop for Scans {
 
 impl Scans {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        nit_app::sync::lock(&self.0)
     }
 
     #[must_use]
@@ -151,26 +148,12 @@ fn settings() -> Settings {
 }
 
 fn settings_of(t: &Trivy) -> Settings {
-    let lowest = match t.severity {
-        TrivySeverity::Critical => TrivyLevel::Critical,
-        TrivySeverity::High => TrivyLevel::High,
-        TrivySeverity::Medium => TrivyLevel::Medium,
-        TrivySeverity::Low => TrivyLevel::Low,
-    };
-    let scanners: Vec<&str> = t
-        .scanners
+    let lowest = TrivyLevel::from(t.severity);
+    let scanners: Vec<&str> = t.scanners.iter().map(|s| s.name()).collect();
+    let severities: Vec<&str> = TrivyLevel::ALL
         .iter()
-        .map(|s| match s {
-            TrivyScanner::Vuln => "vuln",
-            TrivyScanner::Secret => "secret",
-            TrivyScanner::Misconfig => "misconfig",
-            TrivyScanner::License => "license",
-        })
-        .collect();
-    let severities: Vec<&str> = LEVELS
-        .iter()
-        .filter(|(l, _)| *l <= lowest)
-        .map(|(_, name)| *name)
+        .filter(|l| **l <= lowest)
+        .map(|l| l.name())
         .collect();
     let mut run: Vec<String> = ["trivy", "fs", "--format", "sarif", "--quiet"]
         .map(String::from)
@@ -191,13 +174,6 @@ fn settings_of(t: &Trivy) -> Settings {
     }
 }
 
-const LEVELS: [(TrivyLevel, &str); 4] = [
-    (TrivyLevel::Critical, "CRITICAL"),
-    (TrivyLevel::High, "HIGH"),
-    (TrivyLevel::Medium, "MEDIUM"),
-    (TrivyLevel::Low, "LOW"),
-];
-
 /// Scans the review's patch as it stands, unless its scan is kept or running; `again` scans even
 /// so. Settles in the background: the page hears of it on the live connection.
 pub fn scan(s: &Shared, again: bool) {
@@ -215,7 +191,7 @@ async fn start(s: &Shared, patch: &str, again: bool, download: bool) -> String {
     let set = settings();
     let key = format!(
         "{}·{}·{:?}·{}",
-        crate::watch::patch_hash(patch),
+        nit_repo::review_patch::patch_hash(patch),
         set.run.join(" "),
         set.lowest,
         set.everything
@@ -231,7 +207,7 @@ async fn start(s: &Shared, patch: &str, again: bool, download: bool) -> String {
         error: None,
     };
     let scans = &s.trivy;
-    if !set.on || !installed("trivy") {
+    if !set.on || nit_app::env::on_path("trivy").is_none() {
         if let Some(task) = scans.lock().running.take() {
             task.abort();
         }
@@ -261,9 +237,7 @@ async fn start(s: &Shared, patch: &str, again: bool, download: bool) -> String {
         return key;
     }
     let running = scan(TrivyState::Running);
-    let changed: BTreeSet<String> = nit_ai::guidelines::changed_paths(patch)
-        .into_iter()
-        .collect();
+    let changed: BTreeSet<String> = nit_code::patch::changed_paths(patch).into_iter().collect();
     let (page, root) = (Arc::downgrade(s), s.root.clone());
     let mut inner = scans.lock();
     if let Some(old) = inner.running.take() {
@@ -310,11 +284,7 @@ static HAS_DATABASE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::de
 
 /// Whether Trivy has its vulnerability database, by its own word (`trivy version`) in `root`.
 async fn has_database(root: &Path) -> bool {
-    if HAS_DATABASE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(root)
-    {
+    if nit_app::sync::lock(&HAS_DATABASE).contains(root) {
         return true;
     }
     let asked = tokio::process::Command::new("trivy")
@@ -330,10 +300,7 @@ async fn has_database(root: &Path) -> bool {
     };
     let has = downloaded(&said);
     if has {
-        HAS_DATABASE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(root.to_path_buf());
+        nit_app::sync::lock(&HAS_DATABASE).insert(root.to_path_buf());
     }
     has
 }
@@ -344,11 +311,6 @@ pub(crate) fn downloaded(version: &str) -> bool {
     serde_json::from_str::<Value>(version.trim()).map_or(true, |said| {
         said.get("VulnerabilityDB").is_some_and(|db| !db.is_null())
     })
-}
-
-fn installed(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(program).is_file()))
 }
 
 /// Stops the process group it is given when dropped: a scan stopped for a newer patch, or for a
@@ -476,10 +438,9 @@ pub(crate) fn read_sarif(
 fn level(res: &Value, rule: Option<&Value>) -> Option<TrivyLevel> {
     let tags = rule.and_then(|r| r["properties"]["tags"].as_array());
     let tagged = tags.and_then(|tags| {
-        LEVELS
-            .iter()
-            .find(|(_, name)| tags.iter().any(|t| t.as_str() == Some(name)))
-            .map(|(l, _)| *l)
+        TrivyLevel::ALL
+            .into_iter()
+            .find(|l| tags.iter().any(|t| t.as_str() == Some(l.name())))
     });
     tagged.or_else(|| {
         let said = res["level"]
@@ -493,10 +454,6 @@ fn level(res: &Value, rule: Option<&Value>) -> Option<TrivyLevel> {
             _ => Some(TrivyLevel::Medium),
         }
     })
-}
-
-async fn now(State(s): State<Shared>) -> ApiResult {
-    ok(json!({ "scan": s.trivy.now() }))
 }
 
 #[derive(Deserialize)]

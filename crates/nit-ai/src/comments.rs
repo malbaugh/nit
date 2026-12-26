@@ -8,8 +8,9 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::coreview::{hunk_ranges, Hunks};
-use nit_app::types::{now_ms, Draft, Proposal, Severity, Side, Verdict};
+use crate::place::{anchor, read_side, Sides, Spot};
+use nit_app::types::{Draft, Place, Proposal, Severity, Side, Verdict};
+use nit_code::patch::{hunk_ranges, Hunks};
 
 /// `comment`'s input.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -50,14 +51,8 @@ pub async fn place(
     root: &Path,
     merge_base: &str,
 ) -> Placed {
-    place_with(comments, patch, existing, |side, path| async move {
-        match side {
-            Side::Additions => nit_repo::git::read_working(root, &path).await,
-            Side::Deletions => nit_repo::git::read_at_ref(root, merge_base, &path)
-                .await
-                .ok()
-                .flatten(),
-        }
+    place_with(comments, patch, existing, |side, path| {
+        read_side(root, merge_base, side, path)
     })
     .await
 }
@@ -73,12 +68,13 @@ where
     Fut: Future<Output = Option<String>>,
 {
     let files = hunk_ranges(patch);
+    let sides = Sides::new(text);
     let mut placed = Placed {
         drafts: Vec::new(),
         said: Vec::new(),
     };
     for c in comments.iter().take(MOST) {
-        let said = match draft(c, &files, &text).await {
+        let said = match draft(c, &files, &sides).await {
             Err(why) => format!("{}  not added: {why}", c.at),
             Ok(d) => {
                 let same = |x: &Draft| {
@@ -105,7 +101,11 @@ where
 }
 
 /// One comment as a draft, or why it can't be one.
-async fn draft<F, Fut>(c: &Comment, files: &[(String, Hunks)], text: &F) -> Result<Draft, String>
+async fn draft<F, Fut>(
+    c: &Comment,
+    files: &[(String, Hunks)],
+    sides: &Sides<F>,
+) -> Result<Draft, String>
 where
     F: Fn(Side, String) -> Fut,
     Fut: Future<Output = Option<String>>,
@@ -114,7 +114,7 @@ where
     if body.is_empty() && c.suggestion.is_none() {
         return Err("it says nothing".into());
     }
-    let (path, lines) = crate::surface::place(&c.at);
+    let (path, lines) = crate::place::place(&c.at);
     let Some((start, end)) = lines else {
         return Err("at names no line (path:line)".into());
     };
@@ -127,67 +127,39 @@ where
     if side == Side::Deletions && c.suggestion.is_some() {
         return Err("a suggestion can't replace removed lines".into());
     }
-    let Some((path, hunks)) = files
-        .iter()
-        .find(|(p, h)| *p == path || (side == Side::Deletions && h.old_path == path))
-    else {
-        return Err("not a file in this diff".into());
-    };
-    let (ranges, read) = match side {
-        Side::Additions => (&hunks.new, path),
-        Side::Deletions => (&hunks.old, &hunks.old_path),
-    };
+    let spot = Spot::on(files, side, &path).ok_or("not a file in this diff")?;
     let of_diff = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-    // GitHub takes a comment only on lines of one hunk.
-    if start > end
-        || !ranges
-            .iter()
-            .any(|(a, b)| of_diff(start) >= *a && of_diff(end) <= *b)
-    {
-        let hunks: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+    if spot.hunk(of_diff(start), of_diff(end)).is_none() {
+        let hunks: Vec<String> = spot.hunks.iter().map(|(a, b)| format!("{a}-{b}")).collect();
         return Err(if hunks.is_empty() {
             "no lines of the diff on that side".into()
         } else {
             format!("not lines of one hunk: {}", hunks.join(", "))
         });
     }
-    let content = text(side, read.clone())
+    let content = sides
+        .read(side, spot.read)
         .await
         .ok_or("couldn't read the file")?;
-    let within = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
-    let anchor = content
-        .split('\n')
-        .skip(within(start) - 1)
-        .take(within(end - start + 1))
-        .map(str::to_owned)
-        .collect();
-    let now = now_ms();
-    Ok(Draft {
-        replies: Vec::new(),
-        id: nit_app::id::new_id(),
-        path: path.clone(),
+    let (start, end) = (
+        u32::try_from(start).unwrap_or(u32::MAX),
+        u32::try_from(end).unwrap_or(u32::MAX),
+    );
+    let at = Place {
+        path: spot.path.to_owned(),
         side,
-        start: u32::try_from(start).unwrap_or(u32::MAX),
-        end: u32::try_from(end).unwrap_or(u32::MAX),
-        body: body.to_owned(),
+        start,
+        end,
+    };
+    let severity = if c.important == Some(true) {
+        Severity::Important
+    } else {
+        Severity::Nit
+    };
+    let proposal = Proposal::new(Verdict::Confirmed, severity);
+    Ok(Draft {
         suggestion: c.suggestion.clone(),
-        anchor,
-        reply_to: None,
-        proposal: Some(Proposal {
-            verdict: Verdict::Confirmed,
-            severity: if c.important == Some(true) {
-                Severity::Important
-            } else {
-                Severity::Nit
-            },
-            trigger: None,
-            evidence: Vec::new(),
-            guideline: None,
-            kind: None,
-            dismissed: false,
-        }),
-        created_at: now,
-        updated_at: now,
+        ..Draft::proposed(at, anchor(&content, start, end), body.to_owned(), proposal)
     })
 }
 
@@ -261,6 +233,39 @@ mod tests {
         assert_eq!(p.severity, Severity::Important);
         assert!(!p.dismissed);
         assert_eq!(placed.said, ["src/new.ts:3-4  added"]);
+    }
+
+    /// A call's comments read each side of a file once, however many land on it: a removed
+    /// line is a `git show`.
+    #[tokio::test]
+    async fn a_hundred_comments_on_a_file_read_each_side_once() {
+        let reads = std::sync::Mutex::new(Vec::new());
+        let comments: Vec<Comment> = (0..MOST)
+            .map(|i| Comment {
+                old: Some(i % 2 == 0),
+                ..comment(
+                    if i % 2 == 0 {
+                        "src/old.ts:3"
+                    } else {
+                        "src/new.ts:3"
+                    },
+                    &format!("{i}"),
+                )
+            })
+            .collect();
+        let placed = place_with(&comments, PATCH, &[], |side, path| {
+            reads.lock().unwrap().push((side, path));
+            async { Some("first\ncontext\none\ntwo\nlast".to_owned()) }
+        })
+        .await;
+        assert_eq!(placed.drafts.len(), MOST);
+        assert_eq!(
+            reads.into_inner().unwrap(),
+            [
+                (Side::Deletions, "src/old.ts".to_owned()),
+                (Side::Additions, "src/new.ts".to_owned())
+            ]
+        );
     }
 
     #[tokio::test]

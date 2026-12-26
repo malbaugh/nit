@@ -1,37 +1,74 @@
-//! The page's wire shapes that more than one part of the server uses, as `web/shared/server/types.ts` defines
-//! them. Field names and values must match it exactly: the page is unchanged.
+//! The page's wire shapes that more than one part of the server uses. The page's TypeScript for
+//! them, `web/shared/server/wire.ts`, is written from these by the test in `types/wire.rs`.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::conf::settings::{Provider, Reviewer, SignIn};
+
+#[cfg(any(test, feature = "testing"))]
+pub mod wire;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     Additions,
     Deletions,
 }
 
+/// What a finding is about: what the change does, or how it is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FindingKind {
+    Behaviour,
+    Structure,
+}
+
 /// Why Claude proposed a comment: what it checked, and the rule it relies on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Proposal {
     pub verdict: Verdict,
     pub severity: Severity,
+    /// The input or state that makes it fail.
     pub trigger: Option<String>,
+    /// `file:line` places read to support it.
     pub evidence: Vec<String>,
+    /// The project guideline it cites, quoted from the base branch.
     pub guideline: Option<GuidelineQuote>,
     /// `structure` for how the change is built (duplication, a function doing two jobs, a
     /// needless abstraction); none for what it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
+    #[cfg_attr(any(test, feature = "testing"), ts(type = "\"structure\""))]
+    pub kind: Option<FindingKind>,
     /// The reviewer dismissed it. It is kept, folded where it was, as a resolved thread is on
     /// GitHub: never posted, and there to come back to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissed: bool,
 }
 
+impl Proposal {
+    /// A proposal with nothing behind it yet but how sure and how important it is.
+    #[must_use]
+    pub fn new(verdict: Verdict, severity: Severity) -> Self {
+        Self {
+            verdict,
+            severity,
+            trigger: None,
+            evidence: Vec::new(),
+            guideline: None,
+            kind: None,
+            dismissed: false,
+        }
+    }
+}
+
+/// `CONFIRMED`: the evidence was read. `PLAUSIBLE`: one unverified assumption, asked as a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Verdict {
     Confirmed,
@@ -39,6 +76,7 @@ pub enum Verdict {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Important,
@@ -46,12 +84,14 @@ pub enum Severity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct GuidelineQuote {
     pub file: String,
     pub quote: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
     pub id: String,
@@ -82,9 +122,10 @@ pub struct Draft {
 
 /// One message under a comment, between you and your coding agent (`nit mcp`'s `reply`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
-    /// `agent` or `you`.
+    #[cfg_attr(any(test, feature = "testing"), ts(type = "\"agent\" | \"you\""))]
     pub from: String,
     pub body: String,
     pub at: i64,
@@ -93,12 +134,48 @@ pub struct Reply {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ChangedFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
     pub before: Option<String>,
+    /// Set when what it changed was kept, for `/api/drafts/{id}/changes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
     pub after: Option<String>,
 }
 
 impl Draft {
+    /// The reviewer's own comment on the lines `at`: no suggestion, no thread, nothing it was
+    /// proposed from.
+    #[must_use]
+    pub fn written(at: Place, body: String) -> Self {
+        let now = now_ms();
+        Self {
+            replies: Vec::new(),
+            id: crate::id::new_id(),
+            path: at.path,
+            side: at.side,
+            start: at.start,
+            end: at.end,
+            body,
+            suggestion: None,
+            anchor: Vec::new(),
+            reply_to: None,
+            proposal: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    /// A comment proposed on the lines `at`, which read `anchor`, waiting for the reviewer to
+    /// accept it; with no suggestion until one is set.
+    #[must_use]
+    pub fn proposed(at: Place, anchor: Vec<String>, body: String, proposal: Proposal) -> Self {
+        Self {
+            anchor,
+            proposal: Some(proposal),
+            ..Self::written(at, body)
+        }
+    }
+
     /// Waiting on your coding agent: your own comment on the code, neither an AI proposal nor a
     /// reply to GitHub, that the agent hasn't answered since you last wrote.
     #[must_use]
@@ -111,6 +188,7 @@ impl Draft {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum FileCategory {
     Generated,
@@ -121,6 +199,7 @@ pub enum FileCategory {
 
 /// A few files that belong together, in the order to read them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct GuideChapter {
     pub title: String,
     pub why: String,
@@ -128,6 +207,7 @@ pub struct GuideChapter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct AskTurn {
     pub question: String,
     pub answer: String,
@@ -136,6 +216,7 @@ pub struct AskTurn {
 
 /// A conversation with the agent about some lines, kept for the review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AskThread {
     pub id: String,
@@ -144,16 +225,21 @@ pub struct AskThread {
     pub start: u32,
     pub end: u32,
     pub turns: Vec<AskTurn>,
+    /// The agent's session, so a follow-up continues the same conversation.
     pub session_id: Option<String>,
     pub updated_at: i64,
+    /// The lines' text when asked, to follow them when the file changes.
     pub anchor: Vec<String>,
+    /// The lines are gone from the file: kept to read, but no longer placed or continued.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
     pub outdated: Option<bool>,
 }
 
 /// A file's part of a review's patch, as the file list has it: its header (up to the first hunk)
 /// and how many lines it adds and removes.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct PatchFile {
     pub head: String,
     pub add: u32,
@@ -163,11 +249,16 @@ pub struct PatchFile {
 /// Where the repository's pages are on its host, read from git alone: the origin's address
 /// says it, with no sign-in and no API.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct HostWeb {
     /// The repository's page: `https://host/owner/name`.
     pub url: String,
     /// How the host writes its addresses; an unknown host is taken to write them as GitHub does.
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"github\" | \"gitlab\" | \"bitbucket\" | \"gitea\"")
+    )]
     pub kind: &'static str,
     /// The host's name: `github.com`.
     pub host: String,
@@ -181,6 +272,7 @@ pub struct HostWeb {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewData {
     /// Where the repository is on its host; none without an origin nit can read.
@@ -205,65 +297,126 @@ pub struct ReviewData {
     /// checked out, which it can't follow.
     pub seen: Option<u64>,
     pub drafts: Vec<Draft>,
+    /// Changed files that aren't the change itself: generated, tests, docs (others are code).
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "Record<string, FileCategory>")
+    )]
     pub categories: BTreeMap<String, FileCategory>,
+    /// Files marked viewed whose diff hasn't changed since.
     pub viewed: Vec<String>,
+    /// Files marked viewed whose diff has changed since: to look at again.
     pub changed_since_viewed: Vec<String>,
     pub asks: Vec<AskThread>,
+    /// The reading order for the files, if one was asked for.
     pub guide: Option<Vec<GuideChapter>>,
     /// The last co-review of this review, when there was one.
     pub coreview: Option<CoReview>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct FileContents {
     pub old: Option<String>,
     pub new: Option<String>,
 }
 
-/// Your preferences, shared by every review. `DEFAULT` is `DEFAULT_PREFS` in `web/shared/server/types.ts`.
-/// Its many switches are the page's settings screen, field for field.
+/// Your preferences, shared by every review: the page's settings screen, field for field. The
+/// page's `DEFAULT_PREFS` is written from `Prefs::default()`.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Prefs {
+    /// Code size in the diff and files, px.
     #[serde(serialize_with = "js_number")]
     pub font_size: f64,
+    /// Long lines wrap instead of scrolling sideways.
     pub wrap: bool,
+    /// A review opens in focus mode: the code alone.
     pub focus: bool,
+    /// Which colours added, removed and warnings take, for how you see them.
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"standard\" | \"red-green\" | \"blue-yellow\"")
+    )]
     pub color_vision: String,
+    /// Nothing slides, fades or spins; also when the system asks for it.
     pub reduce_motion: bool,
+    /// How changed lines are marked in the gutter.
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"bars\" | \"classic\" | \"none\"")
+    )]
     pub indicators: String,
+    /// How a changed line shows what changed in it: by syntax token (words where nit can't read
+    /// the language), by word, by character.
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"syntax\" | \"word\" | \"char\" | \"none\"")
+    )]
     pub inline_changes: String,
+    /// The whole file beside its diff, changes and comments marked; without it the diff has a scrollbar.
     pub minimap: bool,
+    /// The function or class you're in stays at the top as you scroll.
     pub sticky_scroll: bool,
+    /// Claude Code's model, by the name Claude Code lists it under; `default` is its own choice.
     pub model: String,
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"default\" | \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\"")
+    )]
     pub effort: String,
+    /// Co-review may propose nitpicks (at most two).
     pub nits: bool,
-    pub auth: String,
+    /// How Claude signs in: Claude Code's own login, or the API key saved in nit (your keychain).
+    pub auth: Auth,
+    /// Files set aside in the file list (and skipped by j/k); search and links still open them.
     pub hide_generated: bool,
     pub hide_tests: bool,
     pub hide_docs: bool,
     pub hide_viewed: bool,
+    /// Diff ignoring whitespace (git diff -w); files where only whitespace changed are set aside.
     pub hide_whitespace: bool,
+    /// Changes that only move line breaks: a call reflowed over more lines.
     pub hide_layout: bool,
+    /// Those, where a trailing comma was also added or dropped.
     pub hide_trailing_commas: bool,
+    /// One-line imports put in another order.
     pub hide_import_order: bool,
+    /// List files in the reading order (when there is one) instead of as a tree.
     pub guided: bool,
-    /// `auto`, `nit`, `claude`, `codex` or `acp`.
-    pub reviewer: String,
-    /// nit's own engine: whose API (`auto`, `anthropic`, `openai`, `compatible`), the model,
-    /// a model server's address, how hard it thinks.
-    pub nit_provider: String,
+    /// What runs AI (questions, the reading order, co-review, applying comments): an API key
+    /// (`nit`), Claude Code, Codex, or any agent that speaks ACP. `auto`: an API key when a key or
+    /// a model server is saved for it, else Claude Code.
+    pub reviewer: Reviewer,
+    /// Whose API nit's own engine calls; `auto` is the first saved: Anthropic, `OpenAI`, a model
+    /// server.
+    #[serde(with = "auto_or")]
+    #[cfg_attr(any(test, feature = "testing"), ts(type = "\"auto\" | KeyProvider"))]
+    pub nit_provider: Option<KeyProvider>,
+    /// The model, as the provider names it; empty is Claude Opus on Anthropic.
     pub nit_model: String,
+    /// A server that speaks `OpenAI`'s chat API, up to its version: `http://localhost:11434/v1`.
     pub nit_url: String,
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"default\" | \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\"")
+    )]
     pub nit_effort: String,
-    pub codex_auth: String,
+    /// How Codex signs in: its own login (`codex login`), or the `OpenAI` key saved in nit.
+    pub codex_auth: Auth,
+    /// A Codex model name; empty is Codex's own default.
     pub codex_model: String,
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"default\" | \"low\" | \"medium\" | \"high\" | \"xhigh\"")
+    )]
     pub codex_effort: String,
     /// The agent nit knows by name (`opencode`, `antigravity-acp`), when `reviewer` is `acp`; empty to
     /// use `acp_command`.
     pub acp_agent: String,
-    /// The command of an ACP agent nit doesn't know by name.
+    /// The command of an ACP agent nit doesn't know by name: `my-agent --acp`.
     pub acp_command: String,
     /// The ACP agent's model, as the agent names it; empty is its own.
     pub acp_model: String,
@@ -275,7 +428,11 @@ pub struct Prefs {
     pub sync_viewed: bool,
     /// Trivy scans each review when it's installed.
     pub trivy: bool,
-    /// The least severe Trivy finding shown: `low`, `medium`, `high` or `critical`.
+    /// The least severe Trivy finding shown.
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"low\" | \"medium\" | \"high\" | \"critical\"")
+    )]
     pub trivy_severity: String,
 }
 
@@ -294,7 +451,7 @@ impl Default for Prefs {
             model: "default".into(),
             effort: "default".into(),
             nits: true,
-            auth: "login".into(),
+            auth: Auth::Login,
             hide_generated: true,
             hide_tests: false,
             hide_docs: false,
@@ -304,12 +461,12 @@ impl Default for Prefs {
             hide_trailing_commas: false,
             hide_import_order: false,
             guided: true,
-            reviewer: "auto".into(),
-            nit_provider: "auto".into(),
+            reviewer: Reviewer::Auto,
+            nit_provider: None,
             nit_model: String::new(),
             nit_url: String::new(),
             nit_effort: "default".into(),
-            codex_auth: "login".into(),
+            codex_auth: Auth::Login,
             codex_model: String::new(),
             codex_effort: "default".into(),
             acp_agent: String::new(),
@@ -326,15 +483,140 @@ impl Default for Prefs {
 
 /// An agent's sign-in, as the page sees it (`AuthStatus` and `CodexStatus`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AuthStatus {
     pub installed: bool,
     pub logged_in: bool,
     pub method: Option<String>,
+    /// An API key is saved in nit (your keychain). The key itself never leaves the server.
     pub has_key: bool,
 }
 
+/// What a failed job or agent run needs from you: a sign-in, or a new key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum Needs {
+    ClaudeSignIn,
+    CodexSignIn,
+    /// The `OpenAI` key saved for Codex was refused.
+    OpenaiKey,
+}
+
+/// What runs AI: nit's own engine on an API key, Claude Code, Codex, or another agent over ACP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum AiWay {
+    Nit,
+    Claude,
+    Codex,
+    Acp,
+}
+
+/// Whose API an API key is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum KeyProvider {
+    Anthropic,
+    Openai,
+    Compatible,
+}
+
+/// No provider picked is `auto`, in config.toml and on the wire.
+mod auto_or {
+    use serde::de::IntoDeserializer;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::KeyProvider;
+
+    const AUTO: &str = "auto";
+
+    // serde's `with` hands the field over by reference.
+    #[allow(clippy::ref_option, clippy::trivially_copy_pass_by_ref)]
+    pub fn serialize<S: Serializer>(v: &Option<KeyProvider>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(p) => p.serialize(s),
+            None => s.serialize_str(AUTO),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<KeyProvider>, D::Error> {
+        let word = String::deserialize(d)?;
+        if word == AUTO {
+            return Ok(None);
+        }
+        KeyProvider::deserialize(word.into_deserializer()).map(Some)
+    }
+}
+
+/// How an agent signs in, as the page spells it (config.toml says `account` and `api-key`): its
+/// own login, or the API key saved in nit (your keychain).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum Auth {
+    Login,
+    ApiKey,
+}
+
+impl From<SignIn> for Auth {
+    fn from(sign_in: SignIn) -> Self {
+        match sign_in {
+            SignIn::Account => Self::Login,
+            SignIn::ApiKey => Self::ApiKey,
+        }
+    }
+}
+
+impl From<Auth> for SignIn {
+    fn from(auth: Auth) -> Self {
+        match auth {
+            Auth::Login => Self::Account,
+            Auth::ApiKey => Self::ApiKey,
+        }
+    }
+}
+
+/// `auto` is none.
+impl From<Provider> for Option<KeyProvider> {
+    fn from(provider: Provider) -> Self {
+        match provider {
+            Provider::Auto => None,
+            Provider::Anthropic => Some(KeyProvider::Anthropic),
+            Provider::Openai => Some(KeyProvider::Openai),
+            Provider::Compatible => Some(KeyProvider::Compatible),
+        }
+    }
+}
+
+/// What Settings → AI picked, or what `auto` would take, whether or not it can run now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct AiChoice {
+    pub runs: AiWay,
+    /// Whose API key it runs on; none on a subscription or an agent's own sign-in.
+    pub key: Option<KeyProvider>,
+}
+
+/// How AI runs now (`/api/ai/runs`, `nit status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct AiRuns {
+    /// None when nothing can run, and `why` says what is missing.
+    pub runs: Option<AiWay>,
+    /// nit's own engine's provider, as a person reads it, when `runs` is `nit`.
+    pub provider: Option<String>,
+    pub why: String,
+    pub chosen: AiChoice,
+}
+
+/// What a read-only job is for: a co-review, a question about some lines, the reading guide, or
+/// rules for REVIEW.md from past reviews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum JobKind {
     Review,
@@ -344,12 +626,14 @@ pub enum JobKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Dropped {
     pub reason: String,
     pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Place {
     pub path: String,
     pub side: Side,
@@ -357,14 +641,32 @@ pub struct Place {
     pub end: u32,
 }
 
+/// The guidelines a job had: in the prompt, and listed for it to read.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct JobGuidelines {
     pub inline: Vec<String>,
     pub indexed: usize,
 }
 
+/// What a co-review looks hardest at; `general` is everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum Lens {
+    #[default]
+    General,
+    Structure,
+    Security,
+    Data,
+    Api,
+    Performance,
+    Risks,
+}
+
 /// A changed file a co-review read, and what it checked there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Covered {
     pub path: String,
     pub note: String,
@@ -372,6 +674,7 @@ pub struct Covered {
 
 /// What a co-review followed beyond the diff ("the 6 callers of `resolveToken`"), and where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Traced {
     pub what: String,
     pub evidence: Vec<String>,
@@ -379,6 +682,7 @@ pub struct Traced {
 
 /// Something a co-review looked into and let go, with why it is fine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Cleared {
     pub path: String,
     pub line: Option<u32>,
@@ -389,6 +693,7 @@ pub struct Cleared {
 
 /// Something a co-review could not verify.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Unchecked {
     pub path: Option<String>,
     pub what: String,
@@ -396,6 +701,7 @@ pub struct Unchecked {
 
 /// What a co-review thought of how the change is built: a line always, and what it noticed.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Structure {
     pub said: String,
     pub notes: Vec<StructureNote>,
@@ -403,6 +709,7 @@ pub struct Structure {
 
 /// One thing about the change's structure, short of a comment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct StructureNote {
     pub path: Option<String>,
     pub line: Option<u32>,
@@ -411,6 +718,7 @@ pub struct StructureNote {
 
 /// An earlier proposal that commits pushed since resolved, as it read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct ResolvedNote {
     pub path: String,
     pub line: u32,
@@ -420,6 +728,7 @@ pub struct ResolvedNote {
 /// What a co-review did, kept per review whether or not it proposed anything: an empty review
 /// reads as "covered, nothing to raise". Every path in it was checked against the diff.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct CoReview {
     pub at: i64,
@@ -439,8 +748,8 @@ pub struct CoReview {
     /// Changed code the reviewer did not say it read (generated files and docs don't count).
     pub unread: Vec<String>,
     pub guidelines: JobGuidelines,
-    /// The focus it was asked for: general, security, data, api, performance.
-    pub lens: String,
+    /// The focus it was asked for.
+    pub lens: Lens,
     /// The commit it reviewed: the next one reviews only what came after it.
     pub head: String,
     /// It reviewed only the changes since this commit, the last co-review's.
@@ -456,6 +765,7 @@ pub struct CoReview {
 /// A co-review's word on one of Trivy's findings, matched to it by path and rule: Trivy can't
 /// tell whether the code reaches what it found, and the co-review read whether it does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TrivyVerdict {
     pub path: String,
@@ -464,22 +774,60 @@ pub struct TrivyVerdict {
     pub why: String,
 }
 
+/// Where a job or an agent pass is, in the same lowercase word on the wire and in the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    Running,
+    Done,
+    Stopped,
+    Failed,
+    /// An agent pass whose changes were taken back.
+    Undone,
+}
+
+impl RunState {
+    /// How a run ended: stopped when it was asked to stop, else failed on an error, else done.
+    #[must_use]
+    pub fn ended(stopped: bool, error: Option<&str>) -> Self {
+        if stopped {
+            Self::Stopped
+        } else if error.is_some() {
+            Self::Failed
+        } else {
+            Self::Done
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
     pub id: String,
     pub kind: JobKind,
-    /// running, done, stopped, failed
-    pub state: String,
+    #[cfg_attr(
+        any(test, feature = "testing"),
+        ts(type = "\"running\" | \"done\" | \"stopped\" | \"failed\"")
+    )]
+    pub state: RunState,
     pub started_at: i64,
     pub ended_at: Option<i64>,
     pub error: Option<String>,
+    /// What the failure needs from you before it can run again, when the page can offer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub needs: Option<Needs>,
+    /// review: proposals kept, and findings dropped by nit's checks (with why).
     pub found: usize,
     pub dropped: Vec<Dropped>,
     pub summary: Option<String>,
+    /// ask: where, the question, and the answer as it streams.
     pub at: Option<Place>,
     pub question: Option<String>,
     pub answer: String,
+    /// ask: the session a follow-up question continues.
     pub session_id: Option<String>,
     pub guidelines: JobGuidelines,
     /// review: what it covered, once it is done.
@@ -492,6 +840,7 @@ pub struct Job {
 
 /// How far a co-review is: the parts a large change is reviewed in, and the changed files read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct JobProgress {
     pub parts: usize,
@@ -506,15 +855,28 @@ pub struct JobProgress {
     pub files: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What the agent did with one draft comment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct AgentOutcome {
     pub id: String,
-    /// done, skipped, question
-    pub status: String,
+    pub status: OutcomeStatus,
     pub note: String,
 }
 
+/// Whether the agent changed the code for a comment, left it, or has a question about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum OutcomeStatus {
+    Done,
+    Skipped,
+    Question,
+}
+
+/// A file a change touched: git's status letter, and its path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct ChangedFile {
     pub status: String,
     pub path: String,
@@ -522,25 +884,32 @@ pub struct ChangedFile {
 
 /// One agent pass over the drafts, kept per review so results and undo outlive a restart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRun {
     pub id: String,
     pub drafts: Vec<String>,
     pub started_at: i64,
     pub ended_at: Option<i64>,
-    /// running, done, stopped, failed, undone
-    pub state: String,
+    pub state: RunState,
+    /// The snapshot trees before and after (`nit-repo`'s snapshot.rs).
     pub before: String,
     pub after: Option<String>,
     pub files: Vec<ChangedFile>,
     pub outcomes: Vec<AgentOutcome>,
     pub error: Option<String>,
+    /// What the failure needs from you before it can run again, when the page can offer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub needs: Option<Needs>,
     pub cost_usd: Option<f64>,
+    /// The agent's session, resumed by the next pass.
     pub session_id: Option<String>,
 }
 
 /// The live stream every open page hears over `/api/live`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum LiveEvent {
     Run {
@@ -574,6 +943,8 @@ pub enum LiveEvent {
     Conflicts,
     /// The pull request's conversation, state or checks changed: its new state, applied live.
     Github {
+        /// nit-repo's `github::State`, written to the page by its own test (`github.ts`).
+        #[cfg_attr(any(test, feature = "testing"), ts(type = "GitHubState"))]
         github: Value,
     },
     /// Drafts were added or answered outside the page (over `nit mcp`).
@@ -601,7 +972,9 @@ pub enum LiveEvent {
     Config,
     /// Settings saved elsewhere (another tab, another repo's nit).
     Settings {
-        prefs: Prefs,
+        // Boxed: by far the largest event, and sent only when a setting changes.
+        prefs: Box<Prefs>,
+        #[cfg_attr(any(test, feature = "testing"), ts(type = "unknown"))]
         theme: Value,
     },
     /// Which nit serves the page, said when it connects: a page from another build reloads.
@@ -615,6 +988,10 @@ pub enum LiveEvent {
     Update {
         current: String,
         latest: String,
+        #[cfg_attr(
+            any(test, feature = "testing"),
+            ts(type = "\"binary\" | \"brew\" | \"source\"")
+        )]
         install: String,
         auto: bool,
     },
@@ -622,6 +999,12 @@ pub enum LiveEvent {
     /// `install`, `brew`, then `restart`; and when it began (`since`, ms), the same in every step.
     #[serde(rename = "update-progress")]
     UpdateProgress {
+        #[cfg_attr(
+            any(test, feature = "testing"),
+            ts(
+                type = "\"start\" | \"download\" | \"install\" | \"brew\" | \"brew-download\" | \"restart\""
+            )
+        )]
         stage: String,
         done: u64,
         total: u64,
@@ -651,6 +1034,7 @@ pub enum LiveEvent {
 
 /// The review's Trivy scan, as the page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TrivyScan {
     /// Counts each change to the review's scan, from when the server started in ms since 1970:
@@ -672,6 +1056,7 @@ pub struct TrivyScan {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TrivyState {
     /// `[trivy] on = false`.
@@ -687,6 +1072,7 @@ pub enum TrivyState {
 
 /// One thing Trivy found, on the lines it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TrivyFinding {
     pub path: String,
@@ -701,6 +1087,7 @@ pub struct TrivyFinding {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TrivyLevel {
     Critical,
@@ -709,8 +1096,25 @@ pub enum TrivyLevel {
     Low,
 }
 
+impl TrivyLevel {
+    /// Every level, the most severe first.
+    pub const ALL: [Self; 4] = [Self::Critical, Self::High, Self::Medium, Self::Low];
+
+    /// The level as Trivy names it: in `--severity`, and in its rules' tags.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Critical => "CRITICAL",
+            Self::High => "HIGH",
+            Self::Medium => "MEDIUM",
+            Self::Low => "LOW",
+        }
+    }
+}
+
 /// One run of a plugin's command, as the status bar shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginRun {
     pub id: String,
@@ -733,6 +1137,7 @@ pub struct PluginRun {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum PluginRunState {
     Running,
@@ -744,6 +1149,7 @@ pub enum PluginRunState {
 
 /// What went wrong, in the kinds nit shows the same way for every plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginFault {
     pub kind: PluginFaultKind,
@@ -754,6 +1160,7 @@ pub struct PluginFault {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PluginFaultKind {
     Forbidden,
@@ -799,6 +1206,7 @@ pub fn now_secs() -> u64 {
 /// How the code under review changed since the page loaded it: told to the page as a stale
 /// marker, never applied on its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CodeChange {
     /// New commits on the head (or on HEAD, locally).
@@ -818,5 +1226,47 @@ impl CodeChange {
     #[must_use]
     pub fn any(&self) -> bool {
         self.commits > 0 || self.force_pushed || self.base_moved || self.files
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(body: &str) -> Draft {
+        let at = Place {
+            path: "src/pay.ts".into(),
+            side: Side::Additions,
+            start: 12,
+            end: 14,
+        };
+        Draft::written(at, body.into())
+    }
+
+    fn reply(from: &str, body: &str) -> Reply {
+        Reply {
+            from: from.into(),
+            body: body.into(),
+            at: 2,
+            files: Vec::new(),
+            before: None,
+            after: None,
+        }
+    }
+
+    #[test]
+    fn a_comment_is_the_agents_until_it_answers_and_again_when_you_do() {
+        let mut d = written("read it once?");
+        assert!(d.for_agent());
+        d.replies.push(reply("agent", "Done."));
+        assert!(!d.for_agent());
+        d.replies.push(reply("you", "Not quite."));
+        assert!(d.for_agent());
+        let reply = Draft {
+            reply_to: Some("PRRT_1".into()),
+            ..written("ok")
+        };
+        assert!(!reply.for_agent(), "a reply to GitHub is conversation");
+        assert!(!written("  ").for_agent(), "an empty draft asks nothing");
     }
 }

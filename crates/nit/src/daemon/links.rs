@@ -5,7 +5,7 @@
 //! Review does. Anything else, and a pull request of a repository you haven't reviewed here,
 //! opens in nit's copy of the repository (`nit_repo::copies`): your own folders stay as they are.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -14,13 +14,14 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::launchpad::{reviews, Told};
+use super::launchpad::{answer, reviews, Told};
 use super::spec::{self, resolve, specs, Spec};
 use super::Daemon;
 use crate::app::forge_link::{encoded, ForgeLink, Page};
-use crate::server::{self, fail};
-use nit_app::progress::{unsaid, Say};
-use nit_app::term::{self, explained};
+use crate::server::fail;
+use nit_app::error::explained;
+use nit_app::progress::Say;
+use nit_app::term;
 use nit_repo::copies::{Copies, Want};
 use nit_repo::git::Remote;
 
@@ -44,19 +45,67 @@ pub(super) async fn open_link(
     let Some(link) = ForgeLink::parse(&body.link) else {
         return fail(400, "That isn't a link to a repository.").into_response();
     };
-    if told.wants_progress() {
-        return server::told(move |say| async move {
-            match open(&d, &link, &*say).await {
-                Ok((id, at)) => json!({"id": id, "at": at}),
-                Err(e) => json!({"error": super::update::reason(&e)}),
-            }
-            .to_string()
-        });
+    answer(&told, async move |say: Arc<Say>| {
+        let (id, at) = open(&d, &link, &*say).await?;
+        Ok(json!({"id": id, "at": at}))
+    })
+    .await
+}
+
+/// What a link's page opens as: a pull request's review, a copy shown at what it names, or nothing.
+#[derive(Debug, PartialEq, Eq)]
+enum Opening<'a> {
+    Pull(u64),
+    Show(Want<'a>),
+    /// A page of the repository nit doesn't open: what the link called it.
+    Refused(&'a str),
+}
+
+fn opening(page: &Page) -> Opening<'_> {
+    match page {
+        Page::Pull(number) => Opening::Pull(*number),
+        Page::Repo => Opening::Show(Want::Repo),
+        Page::Tree(at) | Page::Blob { at, .. } => Opening::Show(Want::At(at)),
+        Page::Commit(sha) => Opening::Show(Want::Commit(sha)),
+        Page::Compare(text) => Opening::Show(Want::Compare(text)),
+        Page::Other(kind) => Opening::Refused(kind),
     }
-    match open(&d, &link, &unsaid).await {
-        Ok((id, at)) => Json(json!({"id": id, "at": at})).into_response(),
-        Err(e) => fail(400, super::update::reason(&e)).into_response(),
-    }
+}
+
+/// Where in the review a link lands (`?open=src/x.ts&line=12`), in its checkout at `root`: a file
+/// at its line; the code of a repository or a folder, which a review of nothing changed would not
+/// show, at its README as the forge's page has it (else its first file); a change, at its start.
+fn landing(page: &Page, root: &Path, path: Option<&str>) -> String {
+    let file = match page {
+        Page::Blob { line, .. } => path.map(|p| (p.to_owned(), line.unwrap_or(1))),
+        Page::Repo | Page::Tree(_) => first_to_read(root, path.unwrap_or("")).map(|p| (p, 1)),
+        Page::Commit(_) | Page::Compare(_) | Page::Pull(_) | Page::Other(_) => None,
+    };
+    file.map_or_else(String::new, |(path, line)| {
+        format!("?open={}&line={line}", encoded(&path))
+    })
+}
+
+/// The file a folder of the checkout is read from: its README, else its first file by name.
+fn first_to_read(root: &Path, folder: &str) -> Option<String> {
+    let mut files: Vec<String> = std::fs::read_dir(root.join(folder))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    files.sort();
+    let readme = files
+        .iter()
+        .filter(|name| name.to_ascii_lowercase().starts_with("readme"))
+        .min_by_key(|name| !name.to_ascii_lowercase().ends_with(".md"));
+    let name = readme.or_else(|| files.first())?;
+    Some(if folder.is_empty() {
+        name.clone()
+    } else {
+        format!("{}/{name}", folder.trim_end_matches('/'))
+    })
 }
 
 /// The review `link` names, opened: its id, and the query that goes to its file.
@@ -68,15 +117,15 @@ async fn open(d: &Daemon, link: &ForgeLink, say: &Say) -> anyhow::Result<(String
     };
     let copies = Copies::default();
     let mut at = String::new();
-    let (spec, in_copy) = match &link.page {
-        Page::Other(kind) => {
+    let (spec, in_copy) = match opening(&link.page) {
+        Opening::Refused(kind) => {
             return Err(explained(
                 format!("nit doesn't open a repository's {kind}"),
                 Some(format!("The link is to {}'s {kind}.", link.repo())),
                 "Link to its code, a file, a commit, a comparison or a pull request.",
             ))
         }
-        Page::Pull(number) => {
+        Opening::Pull(number) => {
             let number = number.to_string();
             if let Some(clone) = reviewed_in(link) {
                 (
@@ -89,19 +138,10 @@ async fn open(d: &Daemon, link: &ForgeLink, say: &Say) -> anyhow::Result<(String
                 (resolve(&clone, Some(&number), None, None, say).await?, true)
             }
         }
-        page => {
+        Opening::Show(want) => {
             may_copy(link)?;
-            let want = match page {
-                Page::Tree(text) => Want::At(text),
-                Page::Blob { at, .. } => Want::At(at),
-                Page::Commit(sha) => Want::Commit(sha),
-                Page::Compare(text) => Want::Compare(text),
-                _ => Want::Repo,
-            };
             let shown = copies.show(&remote, &want, say).await?;
-            if let (Some(path), Page::Blob { line, .. }) = (&shown.path, page) {
-                at = format!("?open={}&line={}", encoded(path), line.unwrap_or(1));
-            }
+            at = landing(&link.page, &shown.root, shown.path.as_deref());
             (Spec::of(shown.root, shown.clone, shown.base), true)
         }
     };
@@ -153,4 +193,70 @@ pub(super) fn tidy() {
         ),
         &[],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_of_link_opens_what_its_page_shows() {
+        let tree = Page::Tree("main/src".into());
+        let blob = Page::Blob {
+            at: "main/src/b.ts".into(),
+            line: Some(3),
+        };
+        assert_eq!(opening(&Page::Repo), Opening::Show(Want::Repo));
+        assert_eq!(opening(&tree), Opening::Show(Want::At("main/src")));
+        assert_eq!(opening(&blob), Opening::Show(Want::At("main/src/b.ts")));
+        assert_eq!(
+            opening(&Page::Commit("abc1".into())),
+            Opening::Show(Want::Commit("abc1"))
+        );
+        assert_eq!(
+            opening(&Page::Compare("main...fix".into())),
+            Opening::Show(Want::Compare("main...fix"))
+        );
+        assert_eq!(opening(&Page::Pull(7)), Opening::Pull(7));
+        assert_eq!(
+            opening(&Page::Other("issues".into())),
+            Opening::Refused("issues")
+        );
+    }
+
+    #[test]
+    fn a_repository_or_a_folder_opens_its_code_never_an_empty_review() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        std::fs::create_dir_all(src.join("deep")).unwrap();
+        for file in [
+            "README.md",
+            "Cargo.toml",
+            ".env",
+            "src/b.ts",
+            "src/a.ts",
+            "src/deep/readme.txt",
+        ] {
+            std::fs::write(root.path().join(file), "").unwrap();
+        }
+        let at = |page: &Page, path: Option<&str>| landing(page, root.path(), path);
+        assert_eq!(at(&Page::Repo, None), "?open=README.md&line=1");
+        assert_eq!(
+            at(&Page::Tree("main/src".into()), Some("src")),
+            "?open=src/a.ts&line=1"
+        );
+        assert_eq!(
+            at(&Page::Tree("main/src/deep".into()), Some("src/deep")),
+            "?open=src/deep/readme.txt&line=1"
+        );
+        let blob = Page::Blob {
+            at: "main/src/b.ts".into(),
+            line: Some(3),
+        };
+        assert_eq!(at(&blob, Some("src/b.ts")), "?open=src/b.ts&line=3");
+        // A change opens at its start.
+        assert_eq!(at(&Page::Commit("abc1".into()), None), "");
+        assert_eq!(at(&Page::Compare("main...fix".into()), None), "");
+        assert_eq!(at(&Page::Pull(7), None), "");
+    }
 }

@@ -1,30 +1,30 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { IJobService } from "~/modules/ai/job-service";
-import { Note } from "~/modules/ai/ui/AgentPanel";
+import { Note } from "~/modules/ai/ui/agent-parts";
 import { toggleTask } from "~/modules/markdown/markdown-edit";
 import { Markdown } from "~/modules/markdown/ui/Markdown";
 import { isCommentPosting, isPosting } from "~/modules/pull-request/review-post-machine";
 import { canPostNow, IReviewPostService, onPullRequest } from "~/modules/pull-request/review-post-service";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { disposableTimeout } from "~/shared/lib/async";
-import type { Draft, Proposal } from "~/shared/server/types";
+import { ago } from "~/shared/lib/date";
+import type { Draft, Proposal } from "~/shared/server/wire";
+import { openSettings } from "~/shared/sheets";
 import { useService } from "~/shared/state/service";
 import { type NotPosted as Reason, setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { CheckCircle, EditPencil, InfoCircle, Send, Sparks, Trash, WarningCircle } from "~/ui/icons";
+import { Mark, Message, MessageCard, MessageLine, ReplyFrame } from "~/ui/Message";
 import { Chip } from "~/ui/marks";
+import { SuggestionDiff } from "~/ui/SuggestionDiff";
 import { Tooltip } from "~/ui/Tooltip";
+import { placeOf } from "../drafts";
 import { IDraftsService } from "../drafts-service";
-import { ago, splitLabel } from "../review";
+import { splitLabel } from "../review";
 import { AgentOutcome, AgentThread } from "./AgentThread";
-import { Mark, Message, MessageCard, MessageLine, ReplyFrame } from "./Message";
 import { Confidence, hasFacts, ProposalFacts } from "./ProposalFacts";
-import { SuggestionDiff } from "./SuggestionDiff";
 
-/** Pierre mounts what it draws a frame or two late: focusing it is tried this many frames. */
-export const FOCUS_TRIES = 20;
-
-const labelTone: Record<string, string> = {
+export const LABEL_TONE: Record<string, string> = {
   blocking: "text-red-ink inset-ring inset-ring-red/45",
   issue: "text-red-ink inset-ring inset-ring-red/45",
   question: "text-accent-ink inset-ring inset-ring-accent/45",
@@ -34,8 +34,7 @@ const labelTone: Record<string, string> = {
   thought: "bg-selected text-ink-2",
 };
 
-export const where = (d: Draft) =>
-  d.replyTo ? "Reply" : d.start === 0 ? "File" : d.start === d.end ? `Line ${d.end}` : `Lines ${d.start}–${d.end}`;
+export const where = (d: Draft) => (d.replyTo ? "Reply" : placeOf(d));
 
 /** How long the cards around one that was gone to take to find their heights. */
 const SETTLES_MS = 80;
@@ -138,7 +137,7 @@ function Said({ draft }: { draft: Draft }) {
           {/* The comment's kind opens its first line, as it does where it is written. */}
           {label ? (
             <span
-              className={`float-left mt-0.5 mr-1.5 flex h-5 items-center rounded-chip px-1.5 text-micro font-medium ${labelTone[label]}`}
+              className={`float-left mt-0.5 mr-1.5 flex h-5 items-center rounded-chip px-1.5 text-micro font-medium ${LABEL_TONE[label]}`}
             >
               {label}
             </span>
@@ -166,14 +165,19 @@ function DraftActions({ draft }: { draft: Draft }) {
   return (
     <span className="flex items-center gap-0.5 [&_button:not(:hover)]:text-ink-3">
       {draft.suggestion !== null ? (
-        <IconButton label="Apply suggestion" keys="a" size="sm" onClick={() => draftsService.applySuggestion(draft.id)}>
+        <IconButton
+          label="Apply suggestion"
+          action="apply-suggestion"
+          size="sm"
+          onClick={() => draftsService.applySuggestion(draft.id)}
+        >
           <CheckCircle />
         </IconButton>
       ) : null}
       {canPostNow ? (
         <IconButton
           label={posting ? "Another post is on its way" : "Comment now, on its own"}
-          keys="Alt+Mod+Enter"
+          action="comment-now"
           size="sm"
           disabled={posting}
           explained
@@ -182,12 +186,12 @@ function DraftActions({ draft }: { draft: Draft }) {
           <Send />
         </IconButton>
       ) : null}
-      <IconButton label="Edit" keys="e" size="sm" onClick={() => draftsService.editDraft(draft.id)}>
+      <IconButton label="Edit" action="edit-comment" size="sm" onClick={() => draftsService.editDraft(draft.id)}>
         <EditPencil />
       </IconButton>
       <IconButton
         label="Delete"
-        keys="Backspace"
+        action="delete-comment"
         tone="danger"
         size="sm"
         onClick={() => draftsService.removeDraft(draft.id)}
@@ -236,7 +240,7 @@ function Finding({
           ) : null}
           <IconButton
             label="Edit: changed, it becomes your comment"
-            keys="e"
+            action="edit-comment"
             size="sm"
             onClick={() => draftsService.editDraft(draft.id)}
           >
@@ -251,12 +255,12 @@ function Finding({
       <div className="mt-3 flex items-center gap-1.5">
         <Confidence verdict={proposal.verdict} />
         <span className="flex-1" />
-        <Tooltip label="Dismiss: it stays here, folded" keys="Backspace">
+        <Tooltip label="Dismiss: it stays here, folded" action="delete-comment">
           <Button tone="ghost" size="sm" onClick={() => draftsService.dismissFinding(draft.id)}>
             Dismiss
           </Button>
         </Tooltip>
-        <Tooltip label="Accept: it becomes your comment" keys="y">
+        <Tooltip label="Accept: it becomes your comment" action="accept-proposal">
           <Button tone="secondary" size="sm" onClick={() => jobs.accept(draft.id)}>
             Accept
           </Button>
@@ -313,12 +317,7 @@ export function NotPosted({ id, reason }: { id: string; reason: Reason }) {
         <span className="font-medium text-ink">{reason.said}</span> {reason.why}
       </span>
       {signedOut ? (
-        <Button
-          tone="ghost"
-          size="sm"
-          className="-my-0.5"
-          onClick={() => setState({ settingsOpen: true, settingsSection: "github" })}
-        >
+        <Button tone="ghost" size="sm" className="-my-0.5" onClick={() => openSettings("connections")}>
           Sign in
         </Button>
       ) : (

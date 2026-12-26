@@ -6,14 +6,14 @@ import { diffLineAt, textOfLines } from "~/modules/review/lines";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { ILookupService } from "~/modules/symbols/lookup-service";
+import { basename } from "~/shared/lib/words";
 import { fileQuery, queryClient } from "~/shared/server/query";
-import type { Side } from "~/shared/server/types";
+import type { Side } from "~/shared/server/wire";
 import { IActionRegistry } from "~/shared/services/action-registry";
 import { diffLink, fileLink, hostName } from "~/shared/services/host-links";
 import { IClipboardService, INotificationService } from "~/shared/services/notification-service";
 import type { ServiceAccessor } from "~/shared/state/service";
-import { getState, setState } from "~/shared/state/state";
-import { basename } from "~/ui/files";
+import { getState, readyGitHub, setState } from "~/shared/state/state";
 import { Copy, Link, More, OpenNewWindow, Page } from "~/ui/icons";
 import { type MenuItem, selectionOf } from "~/ui/Menu";
 
@@ -25,13 +25,11 @@ import { type MenuItem, selectionOf } from "~/ui/Menu";
  * branch's last pushed commit (the new side only: the host has no page for a removed line).
  */
 function hostLinks(file: FileDiffMetadata, side: Side, start: number, end: number) {
-  const { github: gh, data } = getState();
-  const host = data?.web;
+  const s = getState();
+  const host = s.data?.web;
   if (!host) return null;
   const permalink =
-    side === "additions"
-      ? fileLink(host, file.name, { start, end }, gh?.status === "ready" ? gh.pr.headSha : host.commit)
-      : null;
+    side === "additions" ? fileLink(host, file.name, { start, end }, readyGitHub(s)?.pr.headSha ?? host.commit) : null;
   const from = diffLineAt(file, { side, line: start });
   const to = diffLineAt(file, { side, line: end });
   const inDiff = !!host.pr && !!from && !!to && (host.kind === "github" || host.kind === "gitlab");
@@ -99,7 +97,7 @@ function actionRow(
     {
       label: row.label ?? action.label,
       icon: action.icon,
-      keys: row.keyless ? undefined : action.keys[0],
+      action: row.keyless ? undefined : action.id,
       run: row.run ?? (() => action.run(services)),
     },
   ];
@@ -206,7 +204,7 @@ export function lineMenu(target: Element, services: ServiceAccessor): MenuItem[]
       },
     },
     {
-      what: `${path.split("/").pop()}:${where}`,
+      what: `${basename(path)}:${where}`,
       icon: <Page />,
       run: () => services.get(IClipboardService).copy(`${path}:${where}`, "the location"),
     },

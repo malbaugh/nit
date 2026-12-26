@@ -2,19 +2,20 @@ import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import { useQuery } from "@tanstack/react-query";
 import { type ComponentProps, useMemo, useState } from "react";
 import { Virtuoso } from "react-virtuoso";
-import { ago } from "~/modules/comments/review";
 import { PlainDiff } from "~/modules/diff/ui/pool";
 import { Markdown } from "~/modules/markdown/ui/Markdown";
 import { INavigationService } from "~/modules/review/navigation-service";
-import { dayAndTime, isoOf } from "~/shared/lib/date";
+import { fileIndexOf } from "~/modules/review/patch-files";
+import { ago, dayAndTime, isoOf } from "~/shared/lib/date";
+import { basename, count, folderOf, shortSha } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
 import { commitPatchQuery } from "~/shared/server/query";
-import type { CommitFile, SizedCommit } from "~/shared/server/types";
+import type { CommitFile } from "~/shared/server/repo";
+import type { SizedCommit } from "~/shared/server/types";
 import { IClipboardService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { Button, ButtonKey, IconButton } from "~/ui/Button";
-import { basename, count, dirname } from "~/ui/files";
 import { ArrowRight, CompressLines, Copy, ExpandLines } from "~/ui/icons";
 import { Disclosure } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
@@ -50,7 +51,7 @@ export function CommitDetail({
         </IconButton>
         <span className="flex-1" />
         <Button tone="secondary" size="sm" loading={isOpening} onClick={onOpen}>
-          Review it alone <ButtonKey>↵</ButtonKey>
+          Review it alone <ButtonKey k="Enter" />
         </Button>
       </header>
       <div ref={setScroller} className="min-h-0 flex-1 scrolls">
@@ -114,7 +115,7 @@ export function CommitDetail({
 
 /** A commit this one was made on: listed here, a click shows it. */
 function Parent({ sha, said }: { sha: string; said?: string }) {
-  if (said === undefined) return <span className="font-mono">{sha.slice(0, 7)}</span>;
+  if (said === undefined) return <span className="font-mono">{shortSha(sha)}</span>;
   return (
     <button
       type="button"
@@ -122,7 +123,7 @@ function Parent({ sha, said }: { sha: string; said?: string }) {
       onClick={() => setState({ pickedCommit: sha })}
       className="font-mono text-accent-ink hover:underline"
     >
-      {sha.slice(0, 7)}
+      {shortSha(sha)}
     </button>
   );
 }
@@ -215,7 +216,7 @@ function FileChange({
   onToggle: () => void;
 }) {
   const navigation = useService(INavigationService);
-  const index = useStore((s) => s.files.findIndex((r) => r.name === file.path));
+  const index = useStore((s) => fileIndexOf(s.files, file.path));
   return (
     <>
       <div className="group/file sticky top-0 z-10 flex h-7 items-center bg-page pr-1.5 shadow-hairline-b has-[button:hover]:wash-hover">
@@ -228,9 +229,7 @@ function FileChange({
         >
           <Disclosure open={isOpen} className="text-ink-3" />
           <span className="min-w-0 truncate text-ink">{basename(file.path)}</span>
-          <span className="min-w-0 flex-1 shrink-[999] truncate text-caption text-ink-3">
-            {dirname(file.path).replace(/\/$/, "")}
-          </span>
+          <span className="min-w-0 flex-1 shrink-[999] truncate text-caption text-ink-3">{folderOf(file.path)}</span>
           {isChangedAgain ? (
             <Tooltip label="A later commit changes this file again">
               <span className="shrink-0 text-caption text-ink-3">changed again</span>

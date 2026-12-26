@@ -54,25 +54,3 @@ export function keyLabelFor(k: string, onMac: boolean) {
     .map((step) => (/^[a-z]$/.test(step) ? step : step === "Space" ? step : formatForDisplay(toChord(step), options)))
     .join(" ");
 }
-
-/**
- * Whether a keydown is the key `k`, as nit writes one ("y", "C" for ⇧C, "Mod+Enter", "Backspace").
- * For a screen that takes an action's key itself while the review's own keys are off: it reads
- * the key the action has now, so a key you changed is the one that works there too. A sequence
- * ("g d") is never one keydown.
- */
-export function isKey(
-  e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean },
-  k: string,
-) {
-  if (k.includes(" ")) return false;
-  const parts = k.split("+");
-  const key = parts.pop() ?? "";
-  const letter = /^[A-Za-z]$/.test(key);
-  const shift = parts.includes("Shift") || (parts.length === 0 && /^[A-Z]$/.test(key));
-  if ((e.metaKey || e.ctrlKey) !== parts.includes("Mod") || e.altKey !== parts.includes("Alt")) return false;
-  // A symbol's own Shift is part of typing it ("?" is ⇧/): only letters and named keys check it.
-  if ((letter || key.length > 1) && e.shiftKey !== shift) return false;
-  const name = key === "Esc" ? "Escape" : key;
-  return letter ? e.key.toLowerCase() === name.toLowerCase() : e.key === name;
-}

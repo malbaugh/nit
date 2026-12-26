@@ -9,13 +9,13 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::api::{fail, ok, ApiError, ApiResult};
-use super::state::{AppState, Shared};
+use super::api::{fail, ok, ApiResult};
+use super::state::Shared;
 use nit_app::types::{LiveEvent, PluginRun};
-use nit_plugins::{Plugins, Publish};
+use nit_plugins::Publish;
 
 pub(super) fn routes() -> Router<Shared> {
     Router::new()
@@ -26,21 +26,21 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/plugins/{name}/on", post(turn_on))
 }
 
-fn plugins(s: &AppState) -> Result<Arc<Plugins>, ApiError> {
-    s.plugins
-        .get()
-        .cloned()
-        .ok_or_else(|| fail(503, "plugins aren't loaded yet"))
-}
-
 /// Each plugin with its commands. A changed spec is read again, which runs Lua: off the
 /// request's thread.
 async fn list(State(s): State<Shared>) -> ApiResult {
-    let plugins = plugins(&s)?;
+    let plugins = Arc::clone(&s.plugins);
     let list = tokio::task::spawn_blocking(move || plugins.list())
         .await
         .map_err(|e| fail(500, e.to_string()))?;
-    ok(json!({ "plugins": list }))
+    ok(PluginList { plugins: list })
+}
+
+/// `/api/plugins`: your plugins and their commands.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct PluginList {
+    plugins: Vec<nit_plugins::PluginInfo>,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +52,7 @@ struct Run {
 
 /// Starts a command: the run at once, how it goes and ends on the live connection.
 async fn run(State(s): State<Shared>, headers: HeaderMap, Json(body): Json<Run>) -> ApiResult {
-    let plugins = plugins(&s)?;
+    let plugins = Arc::clone(&s.plugins);
     // The header, as tracing tools send it; the body, as the page does.
     let traceparent = headers
         .get("traceparent")
@@ -72,15 +72,23 @@ async fn run(State(s): State<Shared>, headers: HeaderMap, Json(body): Json<Run>)
 }
 
 async fn log(State(s): State<Shared>, Path(name): Path<String>) -> ApiResult {
-    let lines = plugins(&s)?
+    let lines = s
+        .plugins
         .log_of(&name)
         .ok_or_else(|| fail(404, format!("there's no plugin \"{name}\"")))?;
-    ok(json!({ "lines": lines }))
+    ok(PluginLog { lines })
+}
+
+/// `/api/plugins/{name}/log`: what a plugin wrote, the oldest first.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct PluginLog {
+    lines: Vec<nit_plugins::LogLine>,
 }
 
 /// Turns a plugin that crashed too often back on.
 async fn turn_on(State(s): State<Shared>, Path(name): Path<String>) -> ApiResult {
-    ok(json!({ "on": plugins(&s)?.turn_on(&name) }))
+    ok(json!({ "on": s.plugins.turn_on(&name) }))
 }
 
 /// A span the page's Effect code finished, as `web/modules/plugins/plugins-service.ts` reports it.
@@ -106,7 +114,7 @@ struct Spans {
 /// The page's spans, printed for `nit --debug` beside the lines of the runs they started; dropped
 /// when nobody watches. Says whether anyone does.
 async fn spans(State(s): State<Shared>, Json(body): Json<Spans>) -> ApiResult {
-    let plugins = plugins(&s)?;
+    let plugins = Arc::clone(&s.plugins);
     for span in body.spans.iter().take(SPANS_AT_ONCE) {
         plugins.debug_line(&said(span));
     }
@@ -135,4 +143,40 @@ fn said(span: &PageSpan) -> String {
     }
     // One line each, whatever the page sent.
     line.replace(['\n', '\r'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nit_plugins::{Command, PluginInfo, PluginState, When};
+
+    /// `/api/plugins`, as the command palette reads it.
+    #[test]
+    fn plugins_are_listed_with_their_state_and_commands() {
+        let plugin = PluginInfo {
+            name: "linear".into(),
+            label: "Linear".into(),
+            version: "1.0.0".into(),
+            description: String::new(),
+            state: PluginState::Off,
+            error: None,
+            problems: Vec::new(),
+            commands: vec![Command {
+                id: "linear.open".into(),
+                title: "Open the issue".into(),
+                keys: vec!["g l".into()],
+                when: When::Review,
+            }],
+        };
+        assert_eq!(
+            json!(PluginList {
+                plugins: vec![plugin]
+            }),
+            json!({"plugins": [{
+                "name": "linear", "label": "Linear", "version": "1.0.0", "description": "",
+                "state": "off", "error": null, "problems": [],
+                "commands": [{"id": "linear.open", "title": "Open the issue", "keys": ["g l"], "when": "review"}],
+            }]})
+        );
+    }
 }

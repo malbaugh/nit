@@ -9,13 +9,12 @@ const threeAbove = lines(43, (n) => (n <= 3 ? `added ${n}` : n === 23 ? "line 20
 test("a GitHub comment moves down with its line when commits here add lines above it", async ({
   shop,
   github,
-  screen,
-  browser,
+  page,
 }) => {
   const repo = shop.repo({ "total.ts": total }, { "total.ts": changed });
   github.threads.push({ id: "t1", path: "total.ts", line: 20, body: "Round this to cents" });
   await shop.review(repo);
-  const thread = screen.getByRole("region", { name: "Review thread by ann" });
+  const thread = page.getByRole("region", { name: "Review thread by ann" });
   await expect(thread).toBeVisible();
 
   repo.commit({ "total.ts": threeAbove }, "Three lines above");
@@ -24,8 +23,8 @@ test("a GitHub comment moves down with its line when commits here add lines abov
   await expect(async () => {
     const [box, line, next] = await Promise.all([
       thread.boundingBox(),
-      newLine(browser, 23).boundingBox(),
-      newLine(browser, 24).boundingBox(),
+      newLine(page, 23).boundingBox(),
+      newLine(page, 24).boundingBox(),
     ]);
     expect(box!.y).toBeGreaterThanOrEqual(line!.y + line!.height);
     expect(box!.y + box!.height).toBeLessThanOrEqual(next!.y);
@@ -35,28 +34,27 @@ test("a GitHub comment moves down with its line when commits here add lines abov
 test("a comment on a line the pull request also has is posted on the pull request's line", async ({
   shop,
   github,
-  screen,
-  browser,
+  page,
 }) => {
   const repo = await shop.open({ "total.ts": total }, { "total.ts": changed });
   repo.commit({ "total.ts": threeAbove }, "Three lines above");
   await shop.refresh();
-  await expect(newLine(browser, 23)).toContainText("line 20 rounds to cents");
+  await expect(newLine(page, 23)).toContainText("line 20 rounds to cents");
 
-  await newLine(browser, 23, "number").click();
-  await browser.keyboard.press("c");
-  await screen.getByRole("textbox", { name: "Comment" }).fill("Use cents here");
-  await screen.getByRole("button", { name: /Comment now/ }).click();
+  await newLine(page, 23, "number").click();
+  await page.keyboard.press("c");
+  await page.getByRole("textbox", { name: "Comment" }).fill("Use cents here");
+  await page.getByRole("button", { name: /Comment now/ }).click();
 
-  await expect(screen.getByRole("heading", { name: "Comment posted" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Comment posted" })).toBeVisible();
   const posted = github.threads.find((t) => t.body === "Use cents here");
   expect(posted).toMatchObject({ path: "total.ts", line: 20, side: "RIGHT" });
 });
 
-test("a file with a comment asks for no frames once nothing on it moves", async ({ shop, github, screen, browser }) => {
+test("a file with a comment asks for no frames once nothing on it moves", async ({ shop, github, page }) => {
   const repo = shop.repo({ "total.ts": total }, { "total.ts": changed });
   github.threads.push({ id: "t1", path: "total.ts", line: 20, body: "Round this to cents" });
-  await browser.addInitScript(() => {
+  await page.addInitScript(() => {
     const ask = window.requestAnimationFrame.bind(window);
     Object.assign(window, { asked: 0 });
     window.requestAnimationFrame = (run) => {
@@ -65,10 +63,10 @@ test("a file with a comment asks for no frames once nothing on it moves", async 
     };
   });
   await shop.review(repo);
-  await expect(screen.getByRole("region", { name: "Review thread by ann" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Review thread by ann" })).toBeVisible();
   /** How many frames the page asks for in 400ms. */
   const asked = () =>
-    browser.evaluate(async () => {
+    page.evaluate(async () => {
       const page = window as unknown as { asked: number };
       const before = page.asked;
       await new Promise((done) => setTimeout(done, 400));

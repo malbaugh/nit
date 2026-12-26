@@ -1,4 +1,4 @@
-import { DEFAULT_PREFS, type Prefs } from "~/shared/server/types";
+import { DEFAULT_PREFS, type Prefs } from "~/shared/server/wire";
 import { ILayoutService } from "~/shared/services/layout-service";
 import { IPreferencesService } from "~/shared/services/preferences-service";
 import type { ServiceAccessor } from "~/shared/state/service";
@@ -7,8 +7,7 @@ import type { Option } from "~/ui/Select";
 
 /**
  * Settings as data. A row in Settings is drawn from one of these: its name, what to say about it,
- * its control, its default, and how it reads and writes. A list from the server's description of
- * the config file can replace the table below.
+ * its control, its default, and how it reads and writes.
  */
 
 export type Value = string | number | boolean;
@@ -25,11 +24,11 @@ export type Def = {
   doc?: string;
   /** What is too long for that line: said in a popover by the name. */
   more?: string;
-  /** The key that changes it in a review. */
-  keys?: string;
+  /** The action that changes it in a review, by id: the row shows its key. */
+  action?: string;
   /**
-   * The setting's key in `~/.config/nit/config.toml`, once the server names them. "Changed" and
-   * "reset" will then mean the key being in the file; until then they compare with `default`.
+   * The setting's key in `~/.config/nit/config.toml`. Where the server lists it, "changed" and
+   * "reset" mean the key being in the file; elsewhere they compare with `default`.
    */
   configKey?: string;
   /** Kept in your preferences: a save the server refuses is said by this name. */
@@ -53,7 +52,7 @@ const savePreferences = (services: ServiceAccessor, patch: Partial<Prefs>) =>
 const pref = <K extends keyof Prefs>(
   k: K,
   configKey: string,
-  d: Pick<Def, "label" | "doc" | "more" | "keys" | "find" | "control">,
+  d: Pick<Def, "label" | "doc" | "more" | "action" | "find" | "control">,
 ): Def => ({
   ...d,
   configKey,
@@ -65,6 +64,17 @@ const pref = <K extends keyof Prefs>(
 
 const options = (...pairs: [value: string, label: string][]) => pairs.map(([value, label]) => ({ value, label }));
 const SWITCH = { type: "switch" } as const;
+
+/** The efforts a model can be asked for. Codex has no "max". */
+const EFFORTS = options(
+  ["default", "Default"],
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High"],
+  ["xhigh", "Extra high"],
+  ["max", "Max"],
+);
+const CODEX_EFFORTS = EFFORTS.filter((e) => e.value !== "max");
 
 /** How often GitHub can be asked, in seconds; 0 is never. The file takes any number up to 600. */
 const POLL = [0, 15, 30, 60, 120, 300, 600];
@@ -80,7 +90,7 @@ export const SETTINGS = {
   leftPane: {
     label: "Left pane",
     doc: "The files, and search.",
-    keys: "Mod+\\",
+    action: "sidebar",
     find: "sidebar file tree panel show hide",
     control: SWITCH,
     default: true,
@@ -90,7 +100,7 @@ export const SETTINGS = {
   rightPane: {
     label: "Right pane",
     doc: "The open file's outline.",
-    keys: "O",
+    action: "outline",
     find: "sidebar outline panel show hide",
     control: SWITCH,
     default: true,
@@ -100,7 +110,7 @@ export const SETTINGS = {
   focus: pref("focus", "appearance.focus", {
     label: "Open in focus mode",
     doc: "The code alone, with the panes and bars put away.",
-    keys: "z",
+    action: "focus",
     find: "minimal zen distraction free full screen",
     control: SWITCH,
   }),
@@ -122,7 +132,7 @@ export const SETTINGS = {
   layout: {
     label: "Layout",
     configKey: "diff.layout",
-    keys: "s",
+    action: "style",
     find: "split unified side by side",
     control: { type: "segmented", options: options(["split", "Split"], ["unified", "Unified"]) },
     default: "split",
@@ -172,20 +182,6 @@ export const SETTINGS = {
       ),
     },
   }),
-  nitProvider: pref("nitProvider", "ai.nit.provider", {
-    label: "Provider",
-    doc: "Whose API nit calls, on the key saved here. Automatic is the first saved: Anthropic, then OpenAI, then a model server.",
-    find: "anthropic openai openrouter ollama lm studio compatible api",
-    control: {
-      type: "select",
-      options: options(
-        ["auto", "Automatic"],
-        ["anthropic", "Anthropic"],
-        ["openai", "OpenAI"],
-        ["compatible", "A model server"],
-      ),
-    },
-  }),
   nitModel: pref("nitModel", "ai.nit.model", {
     label: "Model",
     doc: "As the provider names it. Empty is the provider's default on Anthropic; OpenAI and another server need one named.",
@@ -203,17 +199,7 @@ export const SETTINGS = {
     label: "Effort",
     doc: "Where the provider has a say. Default is the provider's own.",
     find: "thinking reasoning",
-    control: {
-      type: "select",
-      options: options(
-        ["default", "Default"],
-        ["low", "Low"],
-        ["medium", "Medium"],
-        ["high", "High"],
-        ["xhigh", "Extra high"],
-        ["max", "Max"],
-      ),
-    },
+    control: { type: "select", options: EFFORTS },
   }),
   nits: pref("nits", "ai.nits", {
     label: "Nitpicks in co-review",
@@ -226,11 +212,6 @@ export const SETTINGS = {
     find: "guide reading order files list sort",
     control: SWITCH,
   }),
-  auth: pref("auth", "ai.claude.sign-in", {
-    label: "Sign in with",
-    find: "login account api key",
-    control: { type: "segmented", options: options(["login", "Account"], ["apiKey", "API key"]) },
-  }),
   model: pref("model", "ai.claude.model", {
     label: "Model",
     doc: "As Claude Code names it. Default is its own choice.",
@@ -239,28 +220,13 @@ export const SETTINGS = {
   effort: pref("effort", "ai.claude.effort", {
     label: "Effort",
     find: "thinking reasoning",
-    control: {
-      type: "select",
-      options: options(
-        ["default", "Default"],
-        ["low", "Low"],
-        ["medium", "Medium"],
-        ["high", "High"],
-        ["xhigh", "Extra high"],
-        ["max", "Max"],
-      ),
-    },
+    control: { type: "select", options: EFFORTS },
   }),
   acpCommand: pref("acpCommand", "ai.acp.command", {
     label: "Command",
     doc: "What starts your agent in ACP mode, for one nit doesn't list by name.",
     find: "acp agent client protocol custom",
     control: { type: "text", placeholder: "my-agent --acp" },
-  }),
-  codexAuth: pref("codexAuth", "ai.codex.sign-in", {
-    label: "Sign in with",
-    find: "login chatgpt api key",
-    control: { type: "segmented", options: options(["login", "ChatGPT"], ["apiKey", "API key"]) },
   }),
   codexModel: pref("codexModel", "ai.codex.model", {
     label: "Model",
@@ -270,16 +236,7 @@ export const SETTINGS = {
   codexEffort: pref("codexEffort", "ai.codex.effort", {
     label: "Reasoning",
     find: "effort thinking",
-    control: {
-      type: "select",
-      options: options(
-        ["default", "Default"],
-        ["low", "Low"],
-        ["medium", "Medium"],
-        ["high", "High"],
-        ["xhigh", "Extra high"],
-      ),
-    },
+    control: { type: "select", options: CODEX_EFFORTS },
   }),
   pollSeconds: {
     ...pref("pollSeconds", "github.poll-seconds", {
@@ -354,16 +311,20 @@ export const NOISE = [
   },
 ] as const;
 
-/** Kinds of file the file list sets aside. */
-const ASIDE = [
+/**
+ * Kinds of file the file list sets aside (Settings → Diff, and the file list's Hide menu).
+ * `category` is the server's name for the files of that kind; viewed files are yours, not a kind.
+ */
+export const ASIDE = [
   {
     key: "hideGenerated",
     config: "generated",
+    category: "generated",
     label: "Generated files",
     doc: "Lock files, builds and code marked as generated.",
   },
-  { key: "hideTests", config: "tests", label: "Tests" },
-  { key: "hideDocs", config: "docs", label: "Docs" },
+  { key: "hideTests", config: "tests", category: "test", label: "Tests" },
+  { key: "hideDocs", config: "docs", category: "docs", label: "Docs" },
   {
     key: "hideViewed",
     config: "viewed",
@@ -375,7 +336,7 @@ const ASIDE = [
 const hide = (n: { key: keyof Prefs; config: string; label: string; doc?: string }) =>
   pref(n.key, `diff.hide.${n.config}`, { label: n.label, doc: n.doc, find: "hide leave out noise", control: SWITCH });
 export const LEAVE_OUT: { id: string; def: Def }[] = NOISE.map((n) => ({ id: n.id, def: hide(n) }));
-export const SET_ASIDE: Def[] = ASIDE.map(hide);
+export const SET_ASIDE: { config: string; def: Def }[] = ASIDE.map((a) => ({ config: a.config, def: hide(a) }));
 
 type ReadingPreset = Pick<Prefs, "inlineChanges" | (typeof NOISE)[number]["key"]>;
 const hideAll = (on: boolean) =>

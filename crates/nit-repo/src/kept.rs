@@ -21,8 +21,6 @@ use std::time::Duration;
 
 use redb::{Database, ReadableDatabase, TableDefinition};
 
-use crate::review_patch::Row;
-
 const ROWS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("rows");
 /// Each repository's checkout, by its folder.
 const CHECKOUTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("checkouts");
@@ -189,8 +187,8 @@ pub fn keep(path: &Path, build: &str) {
     });
 }
 
-/// The kept rows of these keys, by key: those found. Blocking.
-pub(crate) fn rows<'k>(keys: impl IntoIterator<Item = &'k String>) -> HashMap<String, Row> {
+/// The kept rows of these keys, as [`keep_rows`] was given them, by key: those found. Blocking.
+pub(crate) fn rows<'k>(keys: impl IntoIterator<Item = &'k String>) -> HashMap<String, Vec<u8>> {
     let Some(kept) = opened() else {
         return HashMap::new();
     };
@@ -201,7 +199,7 @@ pub(crate) fn rows<'k>(keys: impl IntoIterator<Item = &'k String>) -> HashMap<St
             keys.into_iter()
                 .filter_map(|key| {
                     let value = table.get(hashed(key).as_slice()).ok()??;
-                    Some((key.clone(), Row::decode(value.value())?))
+                    Some((key.clone(), value.value().to_vec()))
                 })
                 .collect(),
         )
@@ -210,10 +208,10 @@ pub(crate) fn rows<'k>(keys: impl IntoIterator<Item = &'k String>) -> HashMap<St
 }
 
 /// Keeps these rows, written in a moment.
-pub(crate) fn keep_rows<'r>(rows: impl IntoIterator<Item = (&'r String, &'r Row)>) {
+pub(crate) fn keep_rows<'r>(rows: impl IntoIterator<Item = (&'r String, Vec<u8>)>) {
     let rows: Vec<_> = rows
         .into_iter()
-        .map(|(key, row)| (hashed(key), row.encode()))
+        .map(|(key, row)| (hashed(key), row))
         .collect();
     if !rows.is_empty() {
         add(|pending| pending.rows.extend(rows));
@@ -280,19 +278,12 @@ mod tests {
     fn rows_are_found_by_key_after_reopening_and_dropped_by_another_build() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("parts.redb");
-        let row = Row::new(
-            crate::review_patch::ReviewPatch::listed(
-                b"diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n",
-            ),
-            Some(("a".to_owned(), b"y\n".to_vec())),
-        );
-        let git_writes = Row::new(None, None);
         {
             let db = open(&path, "1").unwrap();
             let pending = Pending {
                 rows: vec![
-                    (hashed("one"), row.encode()),
-                    (hashed("two"), git_writes.encode()),
+                    (hashed("one"), b"first".to_vec()),
+                    (hashed("two"), Vec::new()),
                 ],
                 checkouts: Vec::new(),
             };
@@ -300,38 +291,14 @@ mod tests {
         }
         let db = open(&path, "1").unwrap();
         let table = db.begin_read().unwrap().open_table(ROWS).unwrap();
-        let found = |key: &str| {
-            let value = table.get(hashed(key).as_slice()).unwrap()?;
-            Row::decode(value.value())
-        };
-        let one = found("one").unwrap();
-        let piece = one.piece().unwrap();
-        assert_eq!(
-            (piece.head(), piece.add(), piece.del(), piece.spacing_only()),
-            (
-                "diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n",
-                1,
-                1,
-                false
-            )
-        );
-        assert_eq!(one.start().unwrap().1.as_ref(), b"y\n");
-        let two = found("two").unwrap();
-        assert!(two.piece().is_none() && two.start().is_none());
-        assert!(found("three").is_none());
+        let found = |key: &str| Some(table.get(hashed(key).as_slice()).unwrap()?.value().to_vec());
+        assert_eq!(found("one").as_deref(), Some(&b"first"[..]));
+        assert_eq!(found("two").as_deref(), Some(&b""[..]));
+        assert_eq!(found("three"), None);
         drop((table, db));
         // Another build starts again.
         let db = open(&path, "2").unwrap();
         let table = db.begin_read().unwrap().open_table(ROWS).unwrap();
         assert!(table.get(hashed("one").as_slice()).unwrap().is_none());
-    }
-
-    #[test]
-    fn bytes_not_a_row_are_none() {
-        assert!(Row::decode(b"").is_none());
-        assert!(Row::decode(&[1, 0, 0]).is_none());
-        let mut extra = Row::new(None, None).encode();
-        extra.push(9);
-        assert!(Row::decode(&extra).is_none());
     }
 }

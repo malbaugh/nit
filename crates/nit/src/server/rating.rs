@@ -9,11 +9,10 @@ use serde_json::{json, Value};
 
 use super::api::{ok, ApiResult};
 use super::state::{AppState, Shared};
-use nit_ai::guidelines::changed_paths;
 use nit_app::types::{Draft, FileCategory, Severity, Verdict};
-use nit_code::patch::{self, FileDiff, Kind, Part};
+use nit_code::patch::{self, changed_paths, FileDiff, Kind, Part};
 use nit_code::rating::{rate, FileLines, FileRisk, Rating, Risk};
-use nit_code::tokendiff::NOISE;
+use nit_code::tokendiff::Noise;
 use nit_repo::git;
 
 /// The most files compared by syntax for blocks that only moved: each is two parses. Past it,
@@ -29,8 +28,8 @@ pub fn rating_key(review: &str) -> String {
 
 /// The rating as the Launchpad shows it: the last one kept for a review, whatever its patch.
 #[must_use]
-pub fn kept(store: &nit_app::store::Store, review: &str) -> Value {
-    store.setting(&rating_key(review))["rating"].clone()
+pub fn kept(store: &nit_app::store::Store, review: &str) -> Option<Rating> {
+    serde_json::from_value(store.setting(&rating_key(review))["rating"].clone()).ok()
 }
 
 pub(super) async fn rating(State(s): State<Shared>) -> ApiResult {
@@ -160,7 +159,7 @@ async fn lines_of(
         .copied()
         .zip(s.nav.moved_lines(&compared, text).await)
         .collect();
-    let noise = s.nav.noise_hunks(text, &NOISE).await;
+    let noise = s.nav.noise_hunks(text, &Noise::ALL).await;
     let mut out = Vec::with_capacity(files.len());
     for f in files {
         let lines: u32 = f.hunks.iter().map(hunk_lines).sum();
@@ -263,7 +262,7 @@ fn at_risk(
 
 async fn work_out(s: &AppState, text: &str) -> Rating {
     // The navigator's reading of the patch, shared: the impact below reads the same one.
-    let files = s.nav.diff_files(text);
+    let files = s.nav.diff_files(text).await;
     let paths = changed_paths(text);
     let categories = super::review::categorized(&s.root, &paths).await;
     let added: Vec<String> = files
@@ -315,37 +314,36 @@ async fn work_out(s: &AppState, text: &str) -> Rating {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nit_app::types::FindingKind;
 
-    fn proposal(id: &str, kind: Option<&str>, severity: Severity, dismissed: bool) -> Draft {
-        Draft {
-            replies: Vec::new(),
-            id: id.into(),
+    fn proposal(id: &str, kind: Option<FindingKind>, severity: Severity, dismissed: bool) -> Draft {
+        let at = nit_app::types::Place {
             path: "src/pay.ts".into(),
             side: nit_app::types::Side::Additions,
             start: 4,
             end: 5,
-            body: "`total` drops the cents. Round once, at the end.".into(),
-            suggestion: None,
-            anchor: vec![],
-            reply_to: None,
-            proposal: Some(nit_app::types::Proposal {
-                verdict: Verdict::Confirmed,
-                severity,
-                trigger: None,
-                evidence: vec![],
-                guideline: None,
-                kind: kind.map(Into::into),
-                dismissed,
-            }),
-            created_at: 0,
-            updated_at: 0,
+        };
+        let proposal = nit_app::types::Proposal {
+            kind,
+            dismissed,
+            ..nit_app::types::Proposal::new(Verdict::Confirmed, severity)
+        };
+        let body = "`total` drops the cents. Round once, at the end.";
+        Draft {
+            id: id.into(),
+            ..Draft::proposed(at, Vec::new(), body.into(), proposal)
         }
     }
 
     #[test]
     fn a_co_reviews_important_behaviour_findings_are_a_risk_and_the_rest_are_not() {
         let drafts = [
-            proposal("a", Some("structure"), Severity::Important, false),
+            proposal(
+                "a",
+                Some(FindingKind::Structure),
+                Severity::Important,
+                false,
+            ),
             proposal("b", None, Severity::Nit, false),
             proposal("c", None, Severity::Important, true),
             proposal("d", None, Severity::Important, false),

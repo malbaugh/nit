@@ -11,7 +11,7 @@ import { StartList } from "~/modules/launchpad/ui/StartList";
 import { IGitHubService } from "~/modules/pull-request/github-service";
 import { Overview } from "~/modules/pull-request/ui/PullRequest";
 import { ErrorScreen } from "~/modules/report/ui/ErrorScreen";
-import { tabTitle } from "~/modules/review/base-service";
+import { tabTitle } from "~/modules/review/base";
 import { ILiveService } from "~/modules/review/live-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { ChangesPane } from "~/modules/review/ui/ChangesPane";
@@ -24,16 +24,16 @@ import { IUpdateService } from "~/modules/updates/update-service";
 import { disposableInterval, runWhenIdle } from "~/shared/lib/async";
 import { onceShown } from "~/shared/lib/event";
 import { MutableDisposable } from "~/shared/lib/lifecycle";
+import { basename } from "~/shared/lib/words";
 import { pageReview } from "~/shared/server/api";
 import { allFilesQuery, askForSettings, queryClient, warmCommits } from "~/shared/server/query";
 import { IConnectionService } from "~/shared/services/connection-service";
 import { isFilesPanelShown } from "~/shared/services/layout-service";
-import { isRightPaneShown, pageOf } from "~/shared/sheets";
-import { lastSeen, openedWith } from "~/shared/state/last-seen";
+import { isRightPaneShown } from "~/shared/sheets";
+import { openedWith, useLastSeen } from "~/shared/state/last-seen";
 import { useService } from "~/shared/state/service";
-import { getState, useStore } from "~/shared/state/state";
+import { getState, readyGitHub, useStore } from "~/shared/state/state";
 import { AllReviews, Reload } from "~/ui/EmptyState";
-import { basename } from "~/ui/files";
 import { Loader } from "~/ui/Loader";
 import { LoadingFrame } from "./LoadingFrame";
 import { AllFiles, LeftPane, Overlay, RightPane } from "./SidePanes";
@@ -78,6 +78,7 @@ export function App() {
  * behind them. One you were in already comes back as its own window (LoadingFrame).
  */
 function Opening() {
+  const lastSeen = useLastSeen();
   const [isGone, setGone] = useState(lastSeen !== null);
   const steps = useStore((s) => s.loading);
   const isDone = useStore((s) => s.data !== null || s.error !== null);
@@ -153,7 +154,7 @@ function useWithinReach() {
 }
 
 function useTabTitle() {
-  const title = useStore((s) => tabTitle(s.data, s.github?.status === "ready" ? s.github.pr : null));
+  const title = useStore((s) => tabTitle(s.data, readyGitHub(s)?.pr ?? null));
   useEffect(() => {
     document.title = title;
   }, [title]);
@@ -164,6 +165,7 @@ function Review() {
   const hasData = useStore((s) => s.data !== null);
   const error = useStore((s) => s.error);
   const isConflicts = useStore((s) => s.view === "conflicts");
+  const lastSeen = useLastSeen();
   useFindMarks();
   useTabTitle();
   useUpToDate();
@@ -203,7 +205,7 @@ function ReviewWindow() {
   const right = useStore(isRightPaneShown);
   const focus = useStore((s) => s.focusMode);
   // What the pane draws: another file, or the same one read again, is tried afresh.
-  const pane = useStore((s) => `${s.rev}:${currentFileOf(s)?.name}:${s.view}:${s.browse?.path}:${pageOf(s)}`);
+  const pane = useStore((s) => `${s.rev}:${currentFileOf(s)?.name}:${s.view}:${s.browse?.path}:${s.page}`);
   return (
     <div className="flex h-full flex-col">
       {focus ? null : <TitleBar />}
@@ -238,7 +240,7 @@ function ReviewWindow() {
 
 /** The page you are on: the overview, the commits, or the file you are reading. */
 function MiddlePane() {
-  const page = useStore(pageOf);
+  const page = useStore((s) => s.page);
   const browsing = useStore((s) => s.browse !== null);
   const isEmpty = useStore((s) => !s.files.length);
   const view = useStore((s) => s.view);

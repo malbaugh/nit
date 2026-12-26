@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { noop } from "~/shared/lib/lifecycle";
-import type { ConflictFile, Conflicts } from "~/shared/server/types";
+import type { ConflictFile, Conflicts } from "~/shared/server/nit";
 
 // The page's address, the window's width and its storage, which the modules read as they load.
 Object.assign(globalThis, { location: { pathname: "/r/x/" }, matchMedia: () => ({ matches: false }) });
@@ -74,7 +74,7 @@ test("undo goes to the conflict it was made on", () => {
 test("a file with conflicts still open says how many, and goes to the first", async () => {
   session.openConflicts("b.ts", 1);
   session.take("ours");
-  expect(session.markResolved()).rejects.toThrow("Pick a side for 2 conflicts first.");
+  await expect(session.markResolved()).rejects.toThrow("Pick a side for 2 conflicts first.");
   expect(at()).toBe("b.ts:0");
   expect(written).toEqual([]);
 });
@@ -184,18 +184,23 @@ test("marking a file resolved that is resolved already says so", async () => {
 });
 
 test("what the merge view's keys can do changes, and is heard, when a conflict file is read", () => {
+  const keys = () => ({
+    file: session.canMoveFile(),
+    conflict: session.canMoveConflict(),
+    both: session.canTakeBoth(),
+  });
   queryClient.setQueryData(conflictsQuery.queryKey, {
     ...list(),
     files: [{ path: "a.ts", regions: 2, resolved: false }],
   } as unknown as Conflicts);
   queryClient.removeQueries({ queryKey: conflictFileQuery("a.ts").queryKey });
   // One file, not read yet: nothing to move to, no sides to keep both of.
-  expect(session.conflictKeysNow()).toBe("falsefalsefalse");
+  expect(keys()).toEqual({ file: false, conflict: false, both: false });
   let heard = 0;
   const listening = session.onDidChangeConflictData(() => heard++);
   queryClient.setQueryData(conflictFileQuery("a.ts").queryKey, file("a.ts", 2));
   expect(heard).toBeGreaterThan(0);
-  expect(session.conflictKeysNow()).toBe("falsetruetrue");
+  expect(keys()).toEqual({ file: false, conflict: true, both: true });
   listening.dispose();
   heard = 0;
   queryClient.setQueryData(conflictFileQuery("a.ts").queryKey, file("a.ts", 1));

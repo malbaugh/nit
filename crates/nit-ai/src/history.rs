@@ -7,12 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use nit_providers::Thread;
-use nit_repo::github::Merged;
-use serde::Deserialize;
+use nit_repo::github::read::Merged;
+use nit_repo::github::types::Thread;
 use serde_json::Value;
 
-use crate::coreview::{attr, xml};
+use crate::prompt::{attr, xml};
 
 pub const INSTRUCTIONS: &str = r#"You turn a repository's past code reviews into rules for its future ones. You are given review threads from its recently merged pull requests: each thread is on lines that changed after its first comment, most often because the author fixed what it raised. You are also given the repository's REVIEW.md as it is now.
 
@@ -50,14 +49,7 @@ pub const HEADING: &str = "## From past reviews";
 const INTRO: &str =
     "Problems reviewers raised in more than one merged pull request, gathered by nit. Edit or remove any.";
 
-/// A rule as the agent gives it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Rule {
-    pub rule: String,
-    pub why: String,
-    pub area: String,
-    pub prs: Vec<i64>,
-}
+pub use crate::schema::Rule;
 
 #[must_use]
 pub fn schema() -> Value {
@@ -290,7 +282,8 @@ fn with_section(now: &str, bullets: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nit_providers::{Side, ThreadComment, ThreadSubject};
+    use nit_app::types::Side;
+    use nit_repo::github::types::{ThreadComment, ThreadSubject};
 
     fn comment(author: &str, body: &str) -> ThreadComment {
         ThreadComment {

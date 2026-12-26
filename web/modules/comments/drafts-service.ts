@@ -1,14 +1,20 @@
+import { Data } from "effect";
 import { nanoid } from "nanoid";
 import { isCommentPosting } from "~/modules/pull-request/review-post-machine";
 import { uncovering } from "~/modules/review/navigation-service";
+import { fileIndexOf } from "~/modules/review/patch-files";
 import { currentFileOf, type DraftsInFlight, type IReviewService } from "~/modules/review/review-service";
 import { Disposable, type IDisposable } from "~/shared/lib/lifecycle";
+import type { Kept } from "~/shared/lib/storage";
+import { basename, counted, roundFrom } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
 import type { api } from "~/shared/server/api";
-import type { Draft } from "~/shared/server/types";
+import type { Draft } from "~/shared/server/wire";
 import type { INotificationService } from "~/shared/services/notification-service";
 import { createServiceId, type IStore } from "~/shared/state/service";
-import type { State } from "~/shared/state/state";
-import { type DraftBackups, DraftSaver } from "./draft-saver";
+import { type State, threadOf } from "~/shared/state/state";
+import { DraftSaver } from "./draft-saver";
+import { hasContent, isGoneTo, isYours, orderDrafts, orderFindings } from "./drafts";
 
 /** The store's fields this service owns (drafts, the one being edited, saving marks), and what it reads. */
 export type DraftsSlice = Pick<
@@ -27,59 +33,12 @@ export type DraftsSlice = Pick<
   | "files"
   | "current"
   | "settingsOpen"
-  | "reviewOpen"
-  | "prOpen"
-  | "agentOpen"
-  | "commitsOpen"
+  | "beside"
+  | "page"
   | "narrow"
   | "data"
   | "github"
 >;
-
-const countsFor = new WeakMap<State["drafts"], Map<string, number>>();
-/**
- * How many drafts each file has, worked out once per list of drafts: a row's selector asks on
- * every change of state, and a list of rows asking would count every draft for each.
- */
-export function draftCountsOf(drafts: State["drafts"]) {
-  let counts = countsFor.get(drafts);
-  if (!counts) {
-    counts = new Map();
-    for (const d of drafts) counts.set(d.path, (counts.get(d.path) ?? 0) + 1);
-    countsFor.set(drafts, counts);
-  }
-  return counts;
-}
-
-/** Drafts in review order: by file position, then line. */
-export function orderDrafts(s: Pick<State, "drafts" | "files">) {
-  const indexByPath = new Map(s.files.map((f, i) => [f.name, i]));
-  return [...s.drafts].sort(
-    (a, b) => (indexByPath.get(a.path) ?? 1e9) - (indexByPath.get(b.path) ?? 1e9) || a.start - b.start,
-  );
-}
-
-/** The comments ] and [ go through: a dismissed finding is folded away, and the walk passes it. */
-const isGoneTo = (d: Draft) => !d.proposal?.dismissed;
-
-/** Whether ] and [ have a comment to go to (they are off without one). */
-export const hasDraftToGoTo = (s: Pick<State, "drafts">) => s.drafts.some(isGoneTo);
-
-/** A finding the co-review proposed that still waits for your answer: not accepted, not dismissed. */
-export const isWaiting = (d: Draft) => !!d.proposal && !d.proposal.dismissed;
-
-/**
- * The findings that wait for your answer, in the order to go through them: what matters most
- * first, the confirmed before the unverified, then as the files and their lines run.
- */
-export function orderFindings(s: Pick<State, "drafts" | "files">) {
-  const rank = (d: Draft) =>
-    (d.proposal?.severity === "important" ? 0 : 2) + (d.proposal?.verdict === "PLAUSIBLE" ? 1 : 0);
-  // The sort is stable: within a rank, the order of the files stays.
-  return orderDrafts(s)
-    .filter(isWaiting)
-    .sort((a, b) => rank(a) - rank(b));
-}
 
 /**
  * Your comments before they're posted. Each is saved a moment after its last edit, kept in
@@ -142,9 +101,11 @@ export interface IDraftsService {
 
 export const IDraftsService = createServiceId<IDraftsService>("draftsService");
 
+/** The comments on screen couldn't be saved (`readyToPost`), so nothing was done with them. */
+export class NotSaved extends Data.TaggedError("NotSaved") {}
+
 /** What the service asks of nit's server. */
 export type DraftsApi = Pick<typeof api, "saveDraft" | "deleteDraft" | "applySuggestion" | "answerAgent">;
-const hasContent = (d: Draft) => d.body.trim() !== "" || d.suggestion !== null;
 const sameWords = (a: Draft, b: Draft) => a.body === b.body && a.suggestion === b.suggestion;
 
 export class DraftsService extends Disposable implements IDraftsService {
@@ -161,7 +122,7 @@ export class DraftsService extends Disposable implements IDraftsService {
     private readonly _review: Pick<IReviewService, "getSelection" | "getFileContents" | "loadReview" | "openFile">,
     private readonly _notifications: INotificationService,
     private readonly _inFlight: { unsaved: Set<string>; deleted: Set<string> } & DraftsInFlight,
-    backups: DraftBackups,
+    backups: Kept,
   ) {
     super();
     this._saver = this._register(new DraftSaver(_state, _api.saveDraft, _inFlight, backups));
@@ -239,7 +200,7 @@ export class DraftsService extends Disposable implements IDraftsService {
 
   startReply(threadId: string) {
     const s = this._state.get();
-    const thread = s.github?.status === "ready" ? s.github.threads.find((t) => t.id === threadId) : undefined;
+    const thread = threadOf(s, threadId);
     if (!thread) return;
     const existing = s.drafts.find((d) => d.replyTo === threadId);
     if (existing) return this._state.set({ editing: existing.id, focused: existing.id });
@@ -282,9 +243,7 @@ export class DraftsService extends Disposable implements IDraftsService {
       ],
     }));
     if (!arrived.length) return;
-    this._notifications.info(
-      arrived.length === 1 ? "1 comment from your agent" : `${arrived.length} comments from your agent`,
-    );
+    this._notifications.info(`${counted(arrived.length, "comment")} from your agent`);
   }
 
   async answerAgent(id: string, body: string) {
@@ -314,8 +273,7 @@ export class DraftsService extends Disposable implements IDraftsService {
   private _isGoing(id: string) {
     const s = this._state.get();
     const draft = this._find(id);
-    const isGoing =
-      isCommentPosting(s, id) || (s.post.sending === "review" && !!draft && !draft.proposal && hasContent(draft));
+    const isGoing = isCommentPosting(s, id) || (s.post.sending === "review" && !!draft && isYours(draft));
     if (isGoing) this._notifications.notify("This comment is posting.");
     return isGoing;
   }
@@ -376,10 +334,7 @@ export class DraftsService extends Disposable implements IDraftsService {
     if (!waiting.length) return;
     const at = waiting.findIndex((d) => d.id === s.focused);
     // From anywhere else, forward starts at the first and back at the last.
-    const next =
-      waiting[
-        at === -1 ? (direction === 1 ? 0 : waiting.length - 1) : (at + direction + waiting.length) % waiting.length
-      ];
+    const next = waiting[roundFrom(waiting.length, at, direction)];
     this.focusDraft(next.id);
   }
 
@@ -432,10 +387,10 @@ export class DraftsService extends Disposable implements IDraftsService {
         focused: s.focused === id ? null : s.focused,
         editing: s.editing === id ? null : s.editing,
       }));
-      this._notifications.info(`Suggestion applied to ${draft.path.split("/").pop()}`);
+      this._notifications.info(`Suggestion applied to ${basename(draft.path)}`);
       await this._review.loadReview();
     } catch (error) {
-      this._notifications.error(error instanceof Error ? error.message : "Couldn't apply the suggestion.");
+      this._notifications.error("Couldn't apply the suggestion", { why: reasonOf(error) });
     }
   }
 
@@ -450,14 +405,12 @@ export class DraftsService extends Disposable implements IDraftsService {
     if (!ordered.length) return;
     const at = ordered.findIndex((d) => d.id === s.focused);
     // From anywhere else, forward starts at the first and back at the last; at the ends, it goes round.
-    const next =
-      at === -1 ? (direction === 1 ? 0 : ordered.length - 1) : (at + direction + ordered.length) % ordered.length;
-    this._show(ordered[next]);
+    this._show(ordered[roundFrom(ordered.length, at, direction)]);
   }
 
   /** Brings a comment up in its file, from wherever you are: another file, the search, a file outside the review. */
   private _show(draft: Draft) {
-    const index = this._state.get().files.findIndex((f) => f.name === draft.path);
+    const index = fileIndexOf(this._state.get().files, draft.path);
     if (index === -1) return this._notifications.error(`${draft.path} isn't in this review any more.`);
     this._state.set((s) => uncovering(s));
     const focus = () =>
@@ -494,22 +447,28 @@ export class DraftsService extends Disposable implements IDraftsService {
   }
 
   async readyToPost(only?: string[]) {
-    const posting = this._state
-      .get()
-      .drafts.filter((d) => !d.proposal && hasContent(d) && (!only || only.includes(d.id)));
+    const posting = this._state.get().drafts.filter((d) => isYours(d) && (!only || only.includes(d.id)));
     await Promise.all(posting.filter((d) => this._inFlight.unsaved.has(d.id)).map((d) => this._saver.saveNow(d)));
     return posting.map((d) => d.id);
   }
 
   private _newDraft(at: Pick<Draft, "path" | "side" | "start" | "end">): Draft {
     const now = Date.now();
-    return { id: createId(), ...at, body: "", suggestion: null, anchor: [], createdAt: now, updatedAt: now };
+    return {
+      id: nanoid(),
+      ...at,
+      body: "",
+      suggestion: null,
+      anchor: [],
+      replyTo: null,
+      proposal: null,
+      replies: [],
+      createdAt: now,
+      updatedAt: now,
+    };
   }
 
   private _find(id: string) {
     return this._state.get().drafts.find((d) => d.id === id);
   }
 }
-
-/** A new id for something the page makes (a draft): 21 URL-safe characters, as random as a UUID's 122 bits. */
-export const createId = () => nanoid();

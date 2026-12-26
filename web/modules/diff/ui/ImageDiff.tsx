@@ -1,6 +1,7 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query";
 import { type CSSProperties, type ReactNode, useState } from "react";
+import { counted } from "~/shared/lib/words";
 import { base } from "~/shared/server/api";
 import { FIXED, LIVE } from "~/shared/server/query";
 import { Switch } from "~/ui/Field";
@@ -297,9 +298,7 @@ function Outcome({ compared, name }: { compared: Compared | "failed" | null; nam
   return (
     <span className="text-ink">
       {percent(compared.percentage)} of pixels changed
-      <span className="ml-2 text-ink-3">
-        {compared.count.toLocaleString("en")} {compared.count === 1 ? "pixel" : "pixels"}
-      </span>
+      <span className="ml-2 text-ink-3">{counted(compared.count, "pixel")}</span>
     </span>
   );
 }

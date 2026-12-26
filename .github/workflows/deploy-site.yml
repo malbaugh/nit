@@ -1,7 +1,7 @@
 name: Deploy the site
 
-# nit.sidwebworks.com (docs/site/): nit's page and its docs. The docs pages are written from
-# web/modules/docs/pages at build time, and the keys they show come from web/modules/commands/actions.tsx.
+# nit.sidwebworks.com (docs/): nit's page and its docs. The docs pages are written from docs/pages
+# at build time, and the keys they show come from web/modules/commands/actions.json.
 
 permissions:
   contents: read
@@ -10,9 +10,8 @@ on:
   push:
     branches: [main]
     paths:
-      - docs/site/**
-      - web/modules/docs/**
-      - web/modules/commands/actions.tsx
+      - docs/**
+      - web/modules/commands/actions.json
       - web/ui/keys.ts
       - scripts/docs.ts
       - .github/workflows/deploy-site.yml
@@ -36,9 +35,9 @@ jobs:
       # The docs script reads key names through the page's own dependencies.
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile && bun run build
-        working-directory: docs/site
+        working-directory: docs
       # Only the upload is given the token.
       - run: bunx wrangler deploy
-        working-directory: docs/site
+        working-directory: docs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

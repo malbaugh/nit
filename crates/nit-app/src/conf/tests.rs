@@ -1,4 +1,16 @@
-use super::*;
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use super::file::{read, ConfigFile, Loaded};
+use super::migrate;
+use super::page::{
+    entries, prefs, prefs_over, prefs_patch, set_all, theme, Source, ValueType, PREFS,
+};
+use super::schema::{dotted, extra, fixed_leaves, is_key, schema, schema_at, undotted, ACTIONS};
+use super::settings::{Config, Inline, Layout, Mode, SignIn};
+use crate::store::Store;
+use crate::types::Auth;
 
 fn store(dir: &Path) -> Store {
     Store::at(&dir.join("nit.db"), "p:a").unwrap()
@@ -22,25 +34,49 @@ fn every_setting_has_a_description_and_a_kind_the_page_can_show() {
         .config
         .keys
         .insert("next-file".into(), vec!["h".into()]);
+    for path in &paths {
+        let node = schema_at(schema(), path).unwrap();
+        assert!(ValueType::of(node).is_some(), "{path:?}: {node}");
+    }
     for e in entries(&with_keys, Some("github.com/a/b")) {
-        let key = e["key"].as_str().unwrap();
+        let key = e.key.as_str();
         assert!(
-            e["doc"]
-                .as_str()
-                .is_some_and(|d| !d.is_empty() && !d.contains('\n')),
+            !e.doc.is_empty() && !e.doc.contains('\n'),
             "{key} has no one-line description"
         );
-        assert!(
-            ["boolean", "number", "integer", "string", "enum", "array"]
-                .contains(&e["type"].as_str().unwrap()),
-            "{key}: {}",
-            e["type"]
-        );
         if key != "keys.next-file" {
-            assert_eq!(e["changed"], false, "{key}");
-            assert_eq!(e["from"], "default");
+            assert!(!e.changed, "{key}");
+            assert_eq!(e.from, Source::Default);
         }
     }
+}
+
+/// GET /api/config's entry for a setting, as the page reads it.
+#[test]
+fn a_setting_is_listed_with_its_bounds_and_where_its_value_is_from() {
+    let mut loaded = Loaded::default();
+    loaded.config.github.poll_seconds = 90;
+    loaded.present.insert("github.poll-seconds".into());
+    let listed = entries(&loaded, None);
+    let poll = listed
+        .iter()
+        .find(|e| e.key == "github.poll-seconds")
+        .unwrap();
+    let mut json = serde_json::to_value(poll).unwrap();
+    json["doc"] = json!("");
+    assert_eq!(
+        json,
+        json!({
+            "key": "github.poll-seconds", "group": "github", "type": "integer", "minimum": 0, "maximum": 600,
+            "default": 30, "doc": "", "value": 90, "changed": true, "from": "user",
+        })
+    );
+    let inline = listed
+        .iter()
+        .find(|e| e.key == "diff.inline-changes")
+        .unwrap();
+    assert_eq!(inline.value_type, ValueType::Enum);
+    assert!(inline.values.as_ref().is_some_and(|v| !v.is_empty()));
 }
 
 #[test]
@@ -266,12 +302,66 @@ fn the_pages_prefs_are_a_view_of_the_config() {
     let p = prefs(&c);
     assert_eq!(p.inline_changes, "word");
     assert!(!p.minimap && !p.sticky_scroll);
-    assert_eq!(p.auth, "apiKey");
+    assert_eq!(p.auth, Auth::ApiKey);
     assert_eq!(p.codex_model, "gpt-5");
     assert_eq!(prefs(&Config::default()), crate::types::Prefs::default());
     let t = theme(json!({"mode": "dark", "vars": {"a": 1}}), &c);
     assert_eq!(t["mode"], "system", "the config wins");
     assert_eq!(t["vars"]["a"], 1, "the colours stay");
+}
+
+/// A value the page can't take falls back to its default alone: the other settings keep theirs.
+#[test]
+fn a_pref_that_cant_be_read_falls_back_alone() {
+    let file = json!({
+        "appearance": {"wrap": true, "code-size": 15.0},
+        "diff": {"minimap": "yes"},
+        "github": {"poll-seconds": 5},
+    });
+    let p = prefs_over(crate::types::Prefs::default(), &file);
+    assert!(p.wrap);
+    assert!((p.font_size - 15.0).abs() < f64::EPSILON);
+    assert_eq!(p.poll_seconds, 5);
+    assert_eq!(p.minimap, crate::types::Prefs::default().minimap);
+}
+
+/// The AI choices a config.toml holds today read as the page's typed prefs, go out on the wire
+/// in the words the page has always had, and are saved back as the same values.
+#[test]
+fn the_ai_choices_saved_today_keep_their_words_on_the_wire_and_in_the_file() {
+    let saved = [
+        ("auto", "auto", "account", "account"),
+        ("nit", "openai", "api-key", "account"),
+        ("claude", "anthropic", "account", "api-key"),
+        ("codex", "compatible", "api-key", "api-key"),
+        ("acp", "auto", "account", "account"),
+    ];
+    for (reviewer, provider, claude, codex) in saved {
+        let toml = format!(
+            "[ai]\nreviewer = \"{reviewer}\"\n[ai.nit]\nprovider = \"{provider}\"\n[ai.claude]\nsign-in = \"{claude}\"\n[ai.codex]\nsign-in = \"{codex}\"\n"
+        );
+        let loaded = read(&toml, &Loaded::default());
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        let p = prefs(&loaded.config);
+        assert_eq!(p.auth == Auth::ApiKey, claude == "api-key", "{toml}");
+        assert_eq!(p.nit_provider.is_none(), provider == "auto", "{toml}");
+        let page = |file: &str| if file == "api-key" { "apiKey" } else { "login" };
+        let wire = serde_json::to_value(&p).unwrap();
+        assert_eq!(wire["reviewer"], reviewer);
+        assert_eq!(wire["nitProvider"], provider);
+        assert_eq!(wire["auth"], page(claude));
+        assert_eq!(wire["codexAuth"], page(codex));
+
+        let dir = tempfile::tempdir().unwrap();
+        let (st, f) = (store(dir.path()), file(dir.path()));
+        set_all(&f, &st, &prefs_patch(&wire)).unwrap();
+        assert_eq!(
+            f.get().config,
+            loaded.config,
+            "{toml} came back as\n{}",
+            text(&f)
+        );
+    }
 }
 
 #[test]
@@ -292,11 +382,11 @@ fn the_databases_settings_move_into_the_file_once() {
         .unwrap();
     st.set_setting("intel:abc", &json!(["rust"])).unwrap();
     std::fs::write(f.path(), "[appearance]\nwrap = false\n").unwrap();
-    migrate(&f, &st);
-    migrate_repo(&f, &st, "intel:abc", "github.com/a/b");
+    migrate::once(&f, &st);
+    migrate::repo(&f, &st, "intel:abc", "github.com/a/b");
     let c = f.get().config.clone();
     assert!(!c.appearance.wrap, "what the file says wins");
-    assert_eq!(c.ai.claude.model, ClaudeModel::Opus);
+    assert_eq!(c.ai.claude.model, "opus");
     assert_eq!(c.appearance.theme, Mode::Dark);
     assert_eq!(c.diff.layout, Layout::Unified);
     assert_eq!(c.repo["github.com/a/b"].language_servers, ["rust"]);
@@ -307,8 +397,8 @@ fn the_databases_settings_move_into_the_file_once() {
     );
     // Once: a later change in the database isn't moved again.
     st.set_setting("prefs", &json!({"model": "haiku"})).unwrap();
-    migrate(&f, &st);
-    assert_eq!(f.get().config.ai.claude.model, ClaudeModel::Opus);
+    migrate::once(&f, &st);
+    assert_eq!(f.get().config.ai.claude.model, "opus");
 }
 
 #[test]
@@ -354,6 +444,22 @@ fn saving_the_whole_prefs_object_writes_only_what_changed() {
     assert!(f.get().present.is_empty(), "{}", text(&f));
 }
 
+/// A field `PREFS` doesn't list would never be saved: `prefs_patch` drops what it doesn't know.
+#[test]
+fn every_pref_is_saved_under_a_config_key() {
+    let all = serde_json::to_value(crate::types::Prefs::default()).unwrap();
+    let mut fields: Vec<&str> = all
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut keyed: Vec<&str> = PREFS.iter().map(|(field, _)| *field).collect();
+    fields.sort_unstable();
+    keyed.sort_unstable();
+    assert_eq!(fields, keyed);
+}
+
 /// A config.toml kept in a dotfiles folder and linked into place stays a link: nit writes the
 /// file it names, where the dotfiles folder's own history sees the change.
 #[test]
@@ -392,6 +498,16 @@ fn a_file_that_cant_be_read_keeps_the_last_settings_and_isnt_written_over() {
     assert_eq!(std::fs::read(f.path()).unwrap(), bytes);
 }
 
+/// Settings offers every model Claude Code lists, and a field to type another in.
+#[test]
+fn any_model_claude_code_lists_can_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (st, f) = (store(dir.path()), file(dir.path()));
+    f.set(&st, "ai.claude.model", &json!("claude-opus-5-5[1m]"))
+        .unwrap();
+    assert_eq!(prefs(&f.get().config).model, "claude-opus-5-5[1m]");
+}
+
 #[test]
 fn a_move_into_the_file_that_fails_is_tried_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -399,13 +515,13 @@ fn a_move_into_the_file_that_fails_is_tried_again() {
     st.set_setting("prefs", &json!({"model": "opus"})).unwrap();
     st.set_setting("intel:abc", &json!(["rust"])).unwrap();
     std::fs::write(f.path(), "[diff\n").unwrap();
-    migrate(&f, &st);
-    migrate_repo(&f, &st, "intel:abc", "github.com/a/b");
+    migrate::once(&f, &st);
+    migrate::repo(&f, &st, "intel:abc", "github.com/a/b");
     std::fs::write(f.path(), "").unwrap();
-    migrate(&f, &st);
-    migrate_repo(&f, &st, "intel:abc", "github.com/a/b");
+    migrate::once(&f, &st);
+    migrate::repo(&f, &st, "intel:abc", "github.com/a/b");
     let c = f.get().config.clone();
-    assert_eq!(c.ai.claude.model, ClaudeModel::Opus);
+    assert_eq!(c.ai.claude.model, "opus");
     assert_eq!(c.repo["github.com/a/b"].language_servers, ["rust"]);
 }
 
@@ -446,5 +562,10 @@ fn a_key_can_bind_a_plugin_command_but_not_a_missing_action() {
     assert_eq!(
         keys("no-such-action"),
         Err("there's no action \"no-such-action\"".into())
+    );
+    assert_eq!(
+        keys("coreview-security"),
+        Ok(()),
+        "an action the page makes from a list, as the Shortcuts sheet lists it"
     );
 }

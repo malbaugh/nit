@@ -33,8 +33,8 @@ export function useRefresh(reviews: string[]) {
     await queryClient.cancelQueries({ queryKey: waitingQuery.queryKey });
     const found = await api.waiting(true);
     await setWaiting(found);
-    for (const { host, why } of found.failed ?? []) notifications.error(`${host} didn't answer: ${why}`);
-    const [out] = found.signedOut ?? [];
+    for (const { host, why } of found.failed) notifications.error(`${host} didn't answer: ${why}`);
+    const [out] = found.signedOut;
     if (out)
       notifications.notify(`Not signed in to ${out}`, {
         label: "Sign in",

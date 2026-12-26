@@ -8,7 +8,7 @@
 // as the C compiler and linker; mise.toml's release:local task brings both). The Intel build uses
 // x86-64-v3 (.cargo/config.toml), which Rosetta can't run, so on a Mac it is checked by its format
 // only. On Linux, Linux builds in a container, as it always has.
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { $ } from "bun";
@@ -19,17 +19,46 @@ import { notices } from "./notices";
 export const TARGETS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"] as const;
 export type Target = (typeof TARGETS)[number];
 
+// install.sh and `nit update` (crates/nit/src/app/release.rs) spell these by hand; a test there
+// reads this file to keep them in step.
+/** Where releases are published, on GitHub. */
+export const REPO = "sidwebworks/nit";
+/** A target's archive on a release. */
+export const assetName = (target: Target) => `nit-${target}.tar.gz`;
+
 const root = join(import.meta.dir, "..");
 const crates = join(root, "crates");
 export const out = join(root, "dist/release");
-const host = `${process.platform}-${process.arch}`;
+export const host = `${process.platform}-${process.arch}`;
 
-const TRIPLES: Record<Target, string> = {
+export const TRIPLES: Record<Target, string> = {
   "darwin-arm64": "aarch64-apple-darwin",
   "darwin-x64": "x86_64-apple-darwin",
   "linux-arm64": "aarch64-unknown-linux-musl",
   "linux-x64": "x86_64-unknown-linux-musl",
 };
+
+/** nit Pro's build-time settings (crates/nit-app/src/license.rs), passed on to every build. */
+export const LICENCE_ENV = [
+  "NIT_DODO_MODE",
+  "NIT_DODO_PRODUCT_YEAR",
+  "NIT_DODO_PRODUCT_LIFETIME",
+  "NIT_DODO_PRODUCT_SHARED",
+  "NIT_RELEASED_AT",
+  "NIT_LICENSE_SEAL",
+  "NIT_BUY_URL",
+] as const;
+export type LicenceVar = (typeof LICENCE_ENV)[number];
+
+/** The Rust version rust-toolchain.toml pins, which the Linux builds' container image matches. */
+export function rustVersion() {
+  const toolchain = Bun.TOML.parse(readFileSync(join(root, "rust-toolchain.toml"), "utf8")) as {
+    toolchain?: { channel?: string };
+  };
+  const channel = toolchain.toolchain?.channel;
+  if (!channel) throw new Error("rust-toolchain.toml names no [toolchain] channel");
+  return channel;
+}
 
 /** The page, into dist/ui, where cargo embeds it from. */
 export async function buildUi(logLevel: "warn" | "error" = "warn") {
@@ -120,13 +149,11 @@ async function linuxInContainer(target: Target, onLine?: (line: string) => void)
   const registry = join(process.env.CARGO_HOME ?? join(homedir(), ".cargo"), "registry");
   mkdirSync(registry, { recursive: true });
   // nit Pro's build-time settings go into the container as they are set here (license.rs).
-  const licence = ["NIT_DODO_MODE", "NIT_DODO_PRODUCT_YEAR", "NIT_DODO_PRODUCT_LIFETIME", "NIT_DODO_PRODUCT_SHARED", "NIT_RELEASED_AT", "NIT_LICENSE_SEAL", "NIT_BUY_URL"]
-    .filter((v) => process.env[v])
-    .flatMap((v) => ["-e", v]);
+  const licence = LICENCE_ENV.filter((v) => process.env[v]).flatMap((v) => ["-e", v]);
   await run(
     ["docker", "run", "--rm", "-v", `${root}:/src`, "-v", `${registry}:/usr/local/cargo/registry`, "-w", "/src/crates",
       "-e", "CARGO_TARGET_DIR=/src/crates/target/linux", "-e", "RUSTC_WRAPPER=/src/scripts/host-rustc.sh",
-      "-e", "CFLAGS_aarch64_unknown_linux_musl=-mno-outline-atomics", ...licence, "rust:1.100-alpine", "sh", "-c", build],
+      "-e", "CFLAGS_aarch64_unknown_linux_musl=-mno-outline-atomics", ...licence, `rust:${rustVersion()}-alpine`, "sh", "-c", build],
     root,
     onLine,
   );
@@ -145,7 +172,7 @@ export async function pack(target: Target, bin: string, stage = "pkg") {
   // nit's licence and those of the third-party software in it travel beside the binary.
   await $`cp ${join(root, "LICENSE")} ${pkgDir}`;
   await Bun.write(join(pkgDir, "THIRD-PARTY-NOTICES.txt"), await notices());
-  const name = `nit-${target}.tar.gz`;
+  const name = assetName(target);
   await $`tar -czf ${join(out, name)} -C ${pkgDir} nit LICENSE THIRD-PARTY-NOTICES.txt`;
   const sum = (await $`shasum -a 256 ${name}`.cwd(out).text()).trim();
   await Bun.write(join(out, `${name}.sha256`), `${sum}\n`);

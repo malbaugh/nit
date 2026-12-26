@@ -8,16 +8,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::io::AsyncWriteExt;
 
 use crate::git;
 
 /// Where GitHub looks for the file, in its order: the first one there is the one that counts.
-pub const CODEOWNERS_PLACES: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+const CODEOWNERS_PLACES: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 
 /// The lines of one file blamed at most: past this, the first ranges are read and the answer says so.
 const MOST_LINES: u32 = 2_000;
@@ -87,10 +85,11 @@ impl Codeowners {
     /// Who owns `path`, by the last rule that matches it; `None` when no rule does.
     #[must_use]
     pub fn of(&self, path: &str) -> Option<Owned<'_>> {
+        let parts: Vec<&str> = path.split('/').collect();
         self.rules
             .iter()
             .rev()
-            .find(|r| r.glob.matches(path))
+            .find(|r| r.glob.matches(&parts))
             .map(|r| Owned {
                 rule: &r.pattern,
                 owners: &r.owners,
@@ -142,8 +141,17 @@ fn words(line: &str) -> Vec<String> {
 /// path's part, and `**` stands for any number of parts.
 #[derive(Debug)]
 struct Glob {
-    parts: Vec<String>,
+    parts: Vec<Part>,
     folders_only: bool,
+}
+
+/// One part of a pattern, between slashes.
+#[derive(Debug, PartialEq, Eq)]
+enum Part {
+    /// `**`: any number of a path's parts.
+    Any,
+    /// Matched against one part of a path by [`glob_part`].
+    Name(Vec<char>),
 }
 
 impl Glob {
@@ -156,16 +164,19 @@ impl Glob {
         let folders_only = pattern.ends_with('/');
         let trimmed = pattern.trim_end_matches('/');
         let anchored = trimmed.contains('/');
-        let mut parts: Vec<String> = trimmed
+        let mut parts: Vec<Part> = trimmed
             .split('/')
             .filter(|p| !p.is_empty())
-            .map(str::to_owned)
+            .map(|p| match p {
+                "**" => Part::Any,
+                p => Part::Name(p.chars().collect()),
+            })
             .collect();
         if parts.is_empty() {
             return None;
         }
         if !anchored {
-            parts.insert(0, "**".to_owned());
+            parts.insert(0, Part::Any);
         }
         Some(Glob {
             parts,
@@ -173,23 +184,23 @@ impl Glob {
         })
     }
 
-    fn matches(&self, path: &str) -> bool {
-        let path: Vec<&str> = path.split('/').collect();
-        self.walk(&self.parts, &path)
+    /// Whether it matches the path cut at its slashes.
+    fn matches(&self, path: &[&str]) -> bool {
+        self.walk(&self.parts, path)
     }
 
     /// Whether `parts` match the start of `path`, and what is left of it is allowed to be.
-    fn walk(&self, parts: &[String], path: &[&str]) -> bool {
+    fn walk(&self, parts: &[Part], path: &[&str]) -> bool {
         match parts.split_first() {
             None => self.ends_well(path.len()),
-            Some((first, rest)) if first == "**" => {
+            Some((Part::Any, rest)) => {
                 if rest.is_empty() {
                     // At the end, "**" is everything inside the folder before it.
                     return !path.is_empty();
                 }
                 (0..=path.len()).any(|skip| self.walk(rest, &path[skip..]))
             }
-            Some((first, rest)) => path
+            Some((Part::Name(first), rest)) => path
                 .split_first()
                 .is_some_and(|(name, left)| glob_part(first, name) && self.walk(rest, left)),
         }
@@ -201,20 +212,20 @@ impl Glob {
         if left == 0 {
             return !self.folders_only;
         }
-        self.folders_only || self.parts.last().is_none_or(|last| last != "*")
+        self.folders_only || self.parts.last() != Some(&Part::Name(vec!['*']))
     }
 }
 
 /// Whether one part of a path matches one part of a pattern: `*` is any run of characters, `?`
-/// any one, and a backslash takes the next character as it is.
-fn glob_part(pattern: &str, name: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let name: Vec<char> = name.chars().collect();
+/// any one, and a backslash takes the next character as it is. In one pass with one step back
+/// (to the last `*`), so time is at most the product of the two lengths, and nothing is allocated.
+fn glob_part(pattern: &[char], name: &str) -> bool {
+    // `n` is a byte offset into the name, at a character's start.
     let (mut p, mut n) = (0, 0);
     // Where the last `*` was, and where in the name it was tried from: a mismatch goes back to it
     // and lets the star take one more character.
     let mut star: Option<(usize, usize)> = None;
-    while n < name.len() {
+    while let Some(c) = name[n..].chars().next() {
         match pattern.get(p) {
             Some('*') => {
                 star = Some((p, n));
@@ -223,17 +234,17 @@ fn glob_part(pattern: &str, name: &str) -> bool {
             }
             Some('?') => {
                 p += 1;
-                n += 1;
+                n += c.len_utf8();
                 continue;
             }
-            Some('\\') if pattern.get(p + 1) == Some(&name[n]) => {
+            Some('\\') if pattern.get(p + 1) == Some(&c) => {
                 p += 2;
-                n += 1;
+                n += c.len_utf8();
                 continue;
             }
-            Some(&c) if c != '\\' && c == name[n] => {
+            Some(&want) if want != '\\' && want == c => {
                 p += 1;
-                n += 1;
+                n += c.len_utf8();
                 continue;
             }
             _ => {}
@@ -241,9 +252,10 @@ fn glob_part(pattern: &str, name: &str) -> bool {
         let Some((at, from)) = star else {
             return false;
         };
+        let next = from + name[from..].chars().next().map_or(1, char::len_utf8);
         p = at + 1;
-        n = from + 1;
-        star = Some((at, from + 1));
+        n = next;
+        star = Some((at, next));
     }
     pattern[p..].iter().all(|&c| c == '*')
 }
@@ -258,6 +270,7 @@ pub struct Known {
 
 /// How a person stands to the review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     You,
@@ -314,24 +327,62 @@ fn login_of(email: &str) -> Option<String> {
 /// Someone who knows a file: how many of the lines the review touches they wrote last, and how
 /// many of its recent commits they made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Expert {
-    pub name: String,
+    #[serde(flatten)]
+    pub who: Identity,
     pub email: String,
-    /// Their GitHub login, with its `@`, where their email says it.
-    pub handle: Option<String>,
     pub lines: u32,
     pub commits: u32,
     /// Why they are listed, in a few words.
     pub why: String,
     /// They are you, or an author of the change.
     pub role: Option<Role>,
-    /// Every email they were seen with: one person may commit from more than one.
+}
+
+/// One person as a list puts them together, from every commit of theirs it read.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct Identity {
+    pub name: String,
+    /// Their GitHub login, with its `@`, where one of their emails says it.
+    pub handle: Option<String>,
+    /// Every email they were seen with, lowercased: one person may commit from more than one.
     #[serde(skip)]
     emails: Vec<String>,
 }
 
+impl Identity {
+    fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// Another commit of theirs: its email, and the first GitHub login an email says.
+    fn add(&mut self, person: &Person) {
+        let email = person.email.to_lowercase();
+        if !self.emails.contains(&email) {
+            self.emails.push(email);
+        }
+        if self.handle.is_none() {
+            self.handle = login_of(&person.email);
+        }
+    }
+
+    /// What [`Known::role`] knows them by.
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        self.emails
+            .iter()
+            .map(String::as_str)
+            .chain(self.handle.as_deref())
+    }
+}
+
 /// Who knows one file of the review.
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct FileExperts {
     pub people: Vec<Expert>,
     /// The lines blamed: those the review touches, at the base, up to [`MOST_LINES`].
@@ -387,26 +438,27 @@ pub async fn file_experts(
     };
     let (blamed, (commits, log_slow)) = tokio::join!(blamed, recent);
     let mut people: Vec<Expert> = Vec::new();
+    let mut seen = Seen::default();
     let mut add = |person: &Person, lines: u32, commits: u32| {
-        let found = people
-            .iter_mut()
-            .find(|e| person.is(&e.name, e.emails.iter().map(String::as_str)));
-        match found {
-            Some(e) => {
-                e.lines += lines;
-                e.commits += commits;
-                e.seen_as(person);
-            }
-            None => people.push(Expert {
-                name: person.name.clone(),
+        if let Some(at) = seen.find(person) {
+            let e: &mut Expert = &mut people[at];
+            e.lines += lines;
+            e.commits += commits;
+            e.who.add(person);
+            seen.add(at, &e.who);
+        } else {
+            let at = people.len();
+            let mut who = Identity::named(&person.name);
+            who.add(person);
+            seen.add(at, &who);
+            people.push(Expert {
+                who,
                 email: person.email.clone(),
-                handle: login_of(&person.email),
                 lines,
                 commits,
                 why: String::new(),
                 role: None,
-                emails: vec![person.email.to_lowercase()],
-            }),
+            });
         }
     };
     for (person, lines) in &blamed.lines {
@@ -426,17 +478,12 @@ pub async fn file_experts(
         score(b)
             .cmp(&score(a))
             .then_with(|| b.lines.cmp(&a.lines))
-            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.who.name.cmp(&b.who.name))
     });
     people.truncate(FILE_PEOPLE);
     for e in &mut people {
         e.why = expert_why(e, total_lines, total_commits, folder.as_deref());
-        let keys = e
-            .emails
-            .iter()
-            .map(String::as_str)
-            .chain(e.handle.as_deref());
-        e.role = known.role(keys);
+        e.role = known.role(e.who.keys());
     }
     FileExperts {
         people,
@@ -445,19 +492,6 @@ pub async fn file_experts(
         folder,
         cut: blamed.cut,
         slow: blamed.slow || log_slow,
-    }
-}
-
-impl Expert {
-    /// Another of their emails: the first with a GitHub login says who they are there.
-    fn seen_as(&mut self, person: &Person) {
-        let email = person.email.to_lowercase();
-        if !self.emails.contains(&email) {
-            self.emails.push(email);
-        }
-        if self.handle.is_none() {
-            self.handle = login_of(&person.email);
-        }
     }
 }
 
@@ -496,14 +530,38 @@ struct Person {
     email: String,
 }
 
-impl Person {
-    /// Whether this is the person named `name` or seen with one of `emails`: git's own lists of
-    /// authors count one name as one person, whatever email each commit has.
-    fn is<'a>(&self, name: &str, mut emails: impl Iterator<Item = &'a str>) -> bool {
-        let email = self.email.to_lowercase();
-        (!name.trim().is_empty() && self.name.trim().eq_ignore_ascii_case(name.trim()))
-            || emails.any(|e| e == email)
+/// Where each of a list's people is, by their name (trimmed, in any ASCII case) and their emails:
+/// git's own lists of authors count one name as one person, whatever email each commit has. The
+/// first listed of a name or an email is the one.
+#[derive(Default)]
+struct Seen<K> {
+    names: HashMap<String, K>,
+    emails: HashMap<String, K>,
+}
+
+impl<K: Copy + Ord> Seen<K> {
+    /// The first listed that is `person`.
+    fn find(&self, person: &Person) -> Option<K> {
+        let by_name = name_key(&person.name).and_then(|n| self.names.get(&n));
+        let by_email = self.emails.get(&person.email.to_lowercase());
+        by_name.into_iter().chain(by_email).min().copied()
     }
+
+    /// Lists `at` under its name and emails, where none listed before has them.
+    fn add(&mut self, at: K, who: &Identity) {
+        if let Some(name) = name_key(&who.name) {
+            self.names.entry(name).or_insert(at);
+        }
+        for email in &who.emails {
+            self.emails.entry(email.clone()).or_insert(at);
+        }
+    }
+}
+
+/// A name as [`Seen`] compares it: trimmed, in any ASCII case. None for no name.
+fn name_key(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_ascii_lowercase())
 }
 
 /// What blame said of a file's lines.
@@ -609,18 +667,18 @@ fn blamed_people(said: &str) -> Vec<(Person, u32)> {
         }
     }
     let mut by_person: Vec<(Person, u32)> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
     for (sha, count) in counts {
         // Lines not committed at the base can't be: a base is a commit. Anyone nameless is skipped.
         let Some(person) = commits.get(sha).filter(|p| !p.email.is_empty()) else {
             continue;
         };
-        let key = person.email.to_lowercase();
-        match by_person
-            .iter_mut()
-            .find(|(p, _)| p.email.to_lowercase() == key)
-        {
-            Some((_, n)) => *n += count,
-            None => by_person.push((person.clone(), count)),
+        match at.entry(person.email.to_lowercase()) {
+            std::collections::hash_map::Entry::Occupied(i) => by_person[*i.get()].1 += count,
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(by_person.len());
+                by_person.push((person.clone(), count));
+            }
         }
     }
     by_person
@@ -628,20 +686,16 @@ fn blamed_people(said: &str) -> Vec<(Person, u32)> {
 
 /// The author of each commit of a `--format=%x1e%aN%x1f%aE` log, newest first.
 fn commit_people(said: &str) -> Vec<Person> {
-    said.split('\u{1e}')
-        .filter_map(|c| {
-            let (name, email) = c.split_once('\u{1f}')?;
-            let email = email.split('\0').next()?.trim();
-            (!email.is_empty()).then(|| Person {
-                name: name.to_owned(),
-                email: email.to_owned(),
-            })
-        })
-        .collect()
+    changes_of(said).into_iter().map(|(p, _)| p).collect()
 }
 
 /// A reviewer to ask, and why: a person, or a team CODEOWNERS names.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "SuggestedReviewer")
+)]
 pub struct Suggestion {
     /// Their name as git has it, or the owner as CODEOWNERS writes it.
     pub name: String,
@@ -655,6 +709,7 @@ pub struct Suggestion {
 
 /// The reviewers to suggest for a review.
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Suggestions {
     pub people: Vec<Suggestion>,
     /// Where the owners were read from; none without a CODEOWNERS file.
@@ -670,11 +725,8 @@ pub struct Suggestions {
 /// Someone who could review, as [`rank`] weighs them.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Candidate {
-    name: String,
-    handle: Option<String>,
+    who: Identity,
     email: Option<String>,
-    /// Every email their commits have, lowercased.
-    emails: Vec<String>,
     team: bool,
     /// The review's files CODEOWNERS gives them, and by which rules.
     owns: usize,
@@ -713,6 +765,15 @@ pub async fn suggest(
     }
     let (history, slow) = recent_changes(root, commit, paths).await;
     let changed: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    // The candidates with emails, by name and email ([`Seen`]), each by its place in `keys`.
+    let mut keys: Vec<String> = Vec::new();
+    let mut place: HashMap<String, usize> = HashMap::new();
+    let mut by = Seen::default();
+    for (key, c) in candidates.iter().filter(|(_, c)| !c.who.emails.is_empty()) {
+        by.add(keys.len(), &c.who);
+        place.insert(key.clone(), keys.len());
+        keys.push(key.clone());
+    }
     let mut seen: HashMap<String, HashSet<&str>> = HashMap::new();
     for (person, files) in &history {
         let hit: Vec<&str> = files
@@ -723,34 +784,28 @@ pub async fn suggest(
         if hit.is_empty() {
             continue;
         }
-        let handle = login_of(&person.email);
         // Known by their GitHub login, they are the owner of that name; else the person of the
         // same name or email already met.
-        let key = handle
-            .clone()
+        let key = login_of(&person.email)
             .filter(|h| candidates.contains_key(h))
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .find(|(_, c)| {
-                        !c.emails.is_empty()
-                            && person.is(&c.name, c.emails.iter().map(String::as_str))
-                    })
-                    .map(|(k, _)| k.clone())
-            })
+            .or_else(|| by.find(person).map(|at| keys[at].clone()))
             .unwrap_or_else(|| person.email.to_lowercase());
         let c = candidates.entry(key.clone()).or_default();
+        let at = place.get(&key).copied().unwrap_or(keys.len());
         // The first commit names them: an owner's `@login` becomes the person's name.
         if c.commits == 0 {
-            c.name.clone_from(&person.name);
+            if let Some(old) = name_key(&c.who.name).filter(|old| by.names.get(old) == Some(&at)) {
+                by.names.remove(&old);
+            }
+            c.who.name.clone_from(&person.name);
             c.email.get_or_insert_with(|| person.email.clone());
         }
-        if !c.emails.contains(&person.email.to_lowercase()) {
-            c.emails.push(person.email.to_lowercase());
+        c.who.add(person);
+        if at == keys.len() {
+            place.insert(key.clone(), at);
+            keys.push(key.clone());
         }
-        if c.handle.is_none() {
-            c.handle = handle;
-        }
+        by.add(at, &c.who);
         c.commits += 1;
         seen.entry(key).or_default().extend(hit);
     }
@@ -761,12 +816,7 @@ pub async fn suggest(
     }
     let left: Vec<Candidate> = candidates
         .into_values()
-        .filter(|c| {
-            let keys = c.emails.iter().map(String::as_str);
-            known
-                .role(keys.chain(c.email.as_deref()).chain(c.handle.as_deref()))
-                .is_none()
-        })
+        .filter(|c| known.role(c.who.keys().chain(c.email.as_deref())).is_none())
         .collect();
     Suggestions {
         people: rank(left, paths.len()),
@@ -785,9 +835,11 @@ fn owner_candidate(owner: &str) -> Candidate {
         (login_of(owner), Some(owner.to_owned()))
     };
     Candidate {
-        name: owner.to_owned(),
-        handle,
-        emails: email.iter().map(|e| e.to_lowercase()).collect(),
+        who: Identity {
+            name: owner.to_owned(),
+            handle,
+            emails: email.iter().map(|e| e.to_lowercase()).collect(),
+        },
         email,
         team,
         ..Candidate::default()
@@ -807,7 +859,7 @@ fn rank(mut candidates: Vec<Candidate>, files: usize) -> Vec<Suggestion> {
             .cmp(&score(a))
             .then_with(|| b.owns.cmp(&a.owns))
             .then_with(|| b.commits.cmp(&a.commits))
-            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.who.name.cmp(&b.who.name))
     });
     let wrote = candidates.iter().position(|c| c.touched > 0);
     if let Some(at) = wrote.filter(|&at| at >= SUGGESTED) {
@@ -836,8 +888,8 @@ fn rank(mut candidates: Vec<Candidate>, files: usize) -> Vec<Suggestion> {
                 });
             }
             Suggestion {
-                name: c.name,
-                handle: c.handle,
+                name: c.who.name,
+                handle: c.who.handle,
                 email: c.email,
                 team: c.team,
                 why,
@@ -914,8 +966,8 @@ fn pathspecs(paths: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
-/// The commits of a `--format=%x1e%aN%x1f%aE --name-only -z` log: each one's author, and the
-/// files it changed of those the log was asked about.
+/// The commits of a `--format=%x1e%aN%x1f%aE` log: each one's author, and with `--name-only -z`
+/// the files it changed of those the log was asked about.
 fn changes_of(said: &str) -> Vec<(Person, Vec<String>)> {
     said.split('\u{1e}')
         .filter_map(|c| {
@@ -941,40 +993,19 @@ struct Said {
 
 /// git in `root` with `args`, and `input` on its input; stopped after [`GIT_LIMIT`].
 async fn git_said(root: &Path, args: &[&str], input: Option<String>) -> Said {
-    let failed = Said {
-        text: None,
-        slow: false,
-    };
     let mut cmd = git::command(root);
     cmd.args(args)
-        .env(git::LITERAL_PATHS.0, git::LITERAL_PATHS.1)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    if input.is_some() {
-        cmd.stdin(Stdio::piped());
-    }
-    let Ok(mut child) = cmd.spawn() else {
-        return failed;
-    };
-    let stdin = child.stdin.take();
-    // Written while its output is read: many paths would fill both pipes and stall git.
-    let write = async move {
-        if let (Some(mut stdin), Some(input)) = (stdin, input) {
-            let _ = stdin.write_all(input.as_bytes()).await;
-        }
-    };
-    let run = async { tokio::join!(write, child.wait_with_output()).1 };
-    match tokio::time::timeout(GIT_LIMIT, run).await {
+        .env(git::LITERAL_PATHS.0, git::LITERAL_PATHS.1);
+    let input = input.unwrap_or_default();
+    match tokio::time::timeout(GIT_LIMIT, git::fed(cmd, input.as_bytes())).await {
         Err(_) => Said {
             text: None,
             slow: true,
         },
-        Ok(Ok(out)) if out.status.success() => Said {
-            text: Some(String::from_utf8_lossy(&out.stdout).into_owned()),
+        Ok(out) => Said {
+            text: out.map(|o| String::from_utf8_lossy(&o).into_owned()),
             slow: false,
         },
-        Ok(_) => failed,
     }
 }
 
@@ -1136,7 +1167,7 @@ mod tests {
         let who: Vec<(&str, u32, u32, &str)> = experts
             .people
             .iter()
-            .map(|e| (e.name.as_str(), e.lines, e.commits, e.why.as_str()))
+            .map(|e| (e.who.name.as_str(), e.lines, e.commits, e.why.as_str()))
             .collect();
         assert_eq!(
             who,
@@ -1145,7 +1176,7 @@ mod tests {
                 ("Bob", 1, 1, "wrote 1 of these lines")
             ]
         );
-        assert_eq!(experts.people[1].handle.as_deref(), Some("@bob"));
+        assert_eq!(experts.people[1].who.handle.as_deref(), Some("@bob"));
         assert_eq!((experts.lines, experts.commits, experts.cut), (4, 2, false));
         // Past the file's end, the ranges stop at its last line.
         let past = file_experts(
@@ -1227,7 +1258,7 @@ mod tests {
     #[test]
     fn the_most_files_owned_and_changed_come_first_and_a_tie_goes_to_the_owner() {
         let candidate = |name: &str, owns, touched, commits| Candidate {
-            name: name.to_owned(),
+            who: Identity::named(name),
             owns,
             touched,
             commits,
@@ -1299,15 +1330,34 @@ mod tests {
         assert_eq!(pathspecs(&wide), Vec::<String>::new());
     }
 
+    fn identity(name: &str, email: &str) -> Identity {
+        Identity {
+            name: name.to_owned(),
+            handle: None,
+            emails: vec![email.to_owned()],
+        }
+    }
+
     #[test]
     fn one_name_is_one_person_whatever_email_each_commit_has() {
         let bea = |email: &str| Person {
             name: "Bea".to_owned(),
             email: email.to_owned(),
         };
-        assert!(bea("bea@home.io").is("bea", ["bea@work.io"].into_iter()));
-        assert!(bea("Bea@Work.io").is("Someone", ["bea@work.io"].into_iter()));
-        assert!(!bea("bea@home.io").is("Bo", ["bo@work.io"].into_iter()));
+        let listed = |name: &str, email: &str| {
+            let mut seen = Seen::default();
+            seen.add(0, &identity(name, email));
+            seen
+        };
+        assert_eq!(
+            listed("bea", "bea@work.io").find(&bea("bea@home.io")),
+            Some(0)
+        );
+        assert_eq!(
+            listed("Someone", "bea@work.io").find(&bea("Bea@Work.io")),
+            Some(0)
+        );
+        assert_eq!(listed("Bo", "bo@work.io").find(&bea("bea@home.io")), None);
     }
 
     #[test]
@@ -1318,5 +1368,79 @@ mod tests {
             .map(|(p, n)| (p.name, n))
             .collect();
         assert_eq!(people, [("Ada".to_owned(), 6), ("Bob".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn a_long_name_against_many_stars_is_decided_without_backtracking_far() {
+        let name = "a".repeat(20_000);
+        let stars: Vec<char> = "*a*a*a*a*a*a*b".chars().collect();
+        assert!(!glob_part(&stars, &name));
+        let ends: Vec<char> = "*a*a*a*a*a*a".chars().collect();
+        assert!(glob_part(&ends, &name));
+        let wide: Vec<char> = "é?*\\*x".chars().collect();
+        assert!(glob_part(&wide, "éü-long-*x"));
+        assert!(!glob_part(&wide, "éü-long-x"));
+    }
+
+    #[test]
+    fn many_rules_decide_many_paths_by_the_last_that_matches() {
+        let rules: String = (0..2_000)
+            .map(|i| format!("/src/m{i}/ @team{i}\n"))
+            .chain(["*.lock @locks\n".to_owned()])
+            .collect();
+        let owners = Codeowners::parse("CODEOWNERS", &rules);
+        for i in (0..20_000).step_by(37) {
+            let path = format!("src/m{}/deep/f{i}.rs", i % 2_000);
+            let owned = owners.of(&path).unwrap();
+            assert_eq!(owned.owners, [format!("@team{}", i % 2_000)]);
+        }
+        assert_eq!(owners.of("src/m3/Cargo.lock").unwrap().rule, "*.lock");
+        assert_eq!(owners.of("lib/x.rs"), None);
+    }
+
+    #[test]
+    fn blame_of_many_authors_counts_each_once() {
+        let mut said = String::new();
+        for i in 0..20_000 {
+            let sha = format!("{i:040x}");
+            let _ = std::fmt::Write::write_fmt(
+                &mut said,
+                format_args!(
+                    "{sha} {i} {i} 2\nauthor P{}\nauthor-mail <P{}@x.org>\nfilename f\n",
+                    i % 5_000,
+                    i % 5_000
+                ),
+            );
+            // The same commit again: what is known of it isn't repeated.
+            let _ =
+                std::fmt::Write::write_fmt(&mut said, format_args!("{sha} 0 0 1\nfilename f\n"));
+        }
+        let people = blamed_people(&said);
+        assert_eq!(people.len(), 5_000);
+        assert!(people.iter().all(|(_, n)| *n == 12));
+        assert_eq!(people[7].0.email, "P7@x.org");
+    }
+
+    #[test]
+    fn the_first_listed_of_a_name_or_an_email_is_found() {
+        let mut seen = Seen::default();
+        for i in 0..50_000usize {
+            seen.add(
+                i,
+                &identity(&format!(" Person {i} "), &format!("p{i}@x.org")),
+            );
+        }
+        seen.add(50_000, &identity("person 3", "late@x.org"));
+        let ask = |name: &str, email: &str| {
+            seen.find(&Person {
+                name: name.to_owned(),
+                email: email.to_owned(),
+            })
+        };
+        assert_eq!(ask("PERSON 3", "nobody@x.org"), Some(3));
+        assert_eq!(ask("someone", "P40000@X.org"), Some(40_000));
+        assert_eq!(ask("person 9", "p2@x.org"), Some(2));
+        assert_eq!(ask("", "late@x.org"), Some(50_000));
+        assert_eq!(ask("  ", "none@x.org"), None);
     }
 }

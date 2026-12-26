@@ -1,9 +1,11 @@
 import { parseDiffFromFile } from "@pierre/diffs";
 import { type CSSProperties, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useCodeMetrics } from "~/modules/diff/code-view";
-import { CodeBlock, langFor } from "~/modules/diff/ui/Code";
 import { PlainDiff } from "~/modules/diff/ui/pool";
-import type { ConflictFile, ConflictSide } from "~/shared/server/types";
+import { CodeBlock, langFor } from "~/modules/highlight/ui/CodeBlock";
+import { counted } from "~/shared/lib/words";
+import type { ConflictFile } from "~/shared/server/nit";
+import type { ConflictSide } from "~/shared/server/repo";
 import { type ConflictPick, setState, useStore } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { Check, MagicWand, NavArrowDown } from "~/ui/icons";
@@ -126,7 +128,7 @@ function Same({
         className="flex h-7 w-full items-center gap-2 bg-canvas px-3 text-left font-sans text-caption text-ink-3 hover:text-ink"
       >
         <NavArrowDown width={12} height={12} />
-        {folded.toLocaleString("en")} unchanged {folded === 1 ? "line" : "lines"}
+        {counted(folded, "unchanged line")}
       </button>
       {tail ? (
         <CodeBlock source={lines.slice(-tail).join("\n")} lang={lang} startLine={start + lines.length - tail} />
@@ -256,12 +258,12 @@ function Current({
         <span className="ml-auto flex items-center gap-1">
           <Tooltip label={`Keep both: ${nameOf(op.ours)}'s lines, then ${nameOf(op.theirs)}'s`}>
             <Button tone="ghost" size="sm" onClick={() => take("ours-theirs")}>
-              Both <Kbd k="3" quiet />
+              Both <Kbd action="conflict-both" quiet />
             </Button>
           </Tooltip>
           <Tooltip label={`Keep both: ${nameOf(op.theirs)}'s lines, then ${nameOf(op.ours)}'s`}>
             <Button tone="ghost" size="sm" onClick={() => take("theirs-ours")}>
-              {nameOf(op.theirs)} first <Kbd k="4" quiet />
+              {nameOf(op.theirs)} first <Kbd action="conflict-both-reversed" quiet />
             </Button>
           </Tooltip>
         </span>
@@ -331,7 +333,7 @@ function Side(props: {
       <LaneHead side={side} op={op} last={last}>
         <Button tone="ghost" size="sm" className={taken ? "text-green!" : ""} onClick={() => take(side)}>
           {taken ? <Check width={14} height={14} weight="bold" /> : null}
-          {taken ? "Taken" : "Take"} <Kbd k={side === "ours" ? "1" : "2"} quiet />
+          {taken ? "Taken" : "Take"} <Kbd action={side === "ours" ? "conflict-ours" : "conflict-theirs"} quiet />
         </Button>
       </LaneHead>
       {diff ? (

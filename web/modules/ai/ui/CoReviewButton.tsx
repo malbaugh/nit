@@ -1,8 +1,9 @@
 import { Menu } from "@base-ui/react/menu";
 import { useState } from "react";
-import { LENSES, type Lens } from "~/shared/server/types";
+import { LENSES } from "~/shared/server/types";
+import type { Lens } from "~/shared/server/wire";
 import { useService } from "~/shared/state/service";
-import { useStore } from "~/shared/state/state";
+import { isAiBusy, useStore } from "~/shared/state/state";
 import { Button, EXPLAINED_OFF } from "~/ui/Button";
 import { NavArrowDown, Sparks } from "~/ui/icons";
 import { MENU_ITEM, POPUP } from "~/ui/Menu";
@@ -20,7 +21,7 @@ const CARET = "flex size-6 items-center justify-center rounded-r-control bg-surf
  */
 export function CoReviewButton() {
   const jobs = useService(IJobService);
-  const busy = useStore((s) => s.agent?.state === "running" || s.job?.state === "running");
+  const busy = useStore(isAiBusy);
   const reviewing = useStore((s) => s.job?.kind === "review" && s.job.state === "running");
   const reviewedBefore = useStore((s) => !!s.data?.coreview?.head);
   const gate = useProGate();

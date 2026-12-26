@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { CancellationTokenSource, disposableTimeout, RunOnceScheduler, retryEachFrame, whenPainted } from "./async";
-import { Emitter, Event, onDom } from "./event";
+import { disposableTimeout, RunOnceScheduler, retryEachFrame, whenPainted } from "./async";
+import { Emitter, onDom } from "./event";
 import { DisposableStore, MutableDisposable, toDisposable } from "./lifecycle";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -45,38 +45,6 @@ test("an emitter tells listeners in order, and one that leaves mid-fire is not t
   expect(emitter.hasListeners).toBe(true);
 });
 
-test("once, map, filter and any", () => {
-  const numbers = new Emitter<number>();
-  const others = new Emitter<number>();
-  const heard: (number | string)[] = [];
-  Event.once(numbers.event)((n) => heard.push(`once${n}`));
-  Event.map(
-    Event.filter(numbers.event, (n) => n % 2 === 0),
-    (n) => n * 10,
-  )((n) => heard.push(n));
-  const both = Event.any(numbers.event, others.event)((n) => heard.push(`any${n}`));
-  numbers.fire(1);
-  numbers.fire(2);
-  others.fire(3);
-  both.dispose();
-  others.fire(4);
-  expect(heard).toEqual(["once1", "any1", 20, "any2", "any3"]);
-});
-
-test("a debounced event fires once with the last value, and not at all once disposed", async () => {
-  const typed = new Emitter<string>();
-  const heard: string[] = [];
-  const subscription = Event.debounced(typed.event, 10)((text) => heard.push(text));
-  typed.fire("a");
-  typed.fire("ab");
-  await wait(30);
-  expect(heard).toEqual(["ab"]);
-  typed.fire("abc");
-  subscription.dispose();
-  await wait(30);
-  expect(heard).toEqual(["ab"]);
-});
-
 test("a timeout disposed first never runs; a scheduler asked twice runs once", async () => {
   let ran = 0;
   disposableTimeout(() => ran++, 5).dispose();
@@ -93,17 +61,13 @@ test("a timeout disposed first never runs; a scheduler asked twice runs once", a
   expect(ran).toBe(1);
 });
 
-test("cancelling aborts the signal; a DOM listener is removed with its disposable", () => {
-  const source = new CancellationTokenSource();
-  expect(source.isCancelled).toBe(false);
-  source.dispose();
-  expect(source.signal.aborted).toBe(true);
+test("a DOM listener is removed with its disposable", () => {
   const target = new EventTarget();
   let heard = 0;
   const listener = onDom(target, "ping", () => heard++);
-  target.dispatchEvent(new globalThis.Event("ping"));
+  target.dispatchEvent(new Event("ping"));
   listener.dispose();
-  target.dispatchEvent(new globalThis.Event("ping"));
+  target.dispatchEvent(new Event("ping"));
   expect(heard).toBe(1);
 });
 

@@ -1,15 +1,18 @@
+import { Effect } from "effect";
 import { createActor, createAsyncLogic, setup, types, waitFor } from "xstate";
-import type { IDraftsService } from "~/modules/comments/drafts-service";
-import type { AgentEventHandler } from "~/modules/review/live-service";
+import { type IDraftsService, NotSaved } from "~/modules/comments/drafts-service";
 import type { IReviewService } from "~/modules/review/review-service";
 import { Emitter, type Event } from "~/shared/lib/event";
 import { Disposable, noop, toDisposable } from "~/shared/lib/lifecycle";
-import type { api as Api } from "~/shared/server/api";
-import { type AgentEvent, type AgentRun, type Draft, SIGN_IN_ERROR } from "~/shared/server/types";
+import { counted } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
+import type { api as Api, NotStarted } from "~/shared/server/api";
+import type { AgentRun, Draft, LiveEvent } from "~/shared/server/wire";
 import type { INotificationService } from "~/shared/services/notification-service";
+import { paneShown } from "~/shared/sheets";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
-import type { State } from "~/shared/state/state";
+import { runningIdOf, type State } from "~/shared/state/state";
 import { type AgentNews, type AnswerAt, afterLooking, answersOf, isWriting, newAnswers } from "./agent-news";
 import type { ILicenseService } from "./license-service";
 import { sayAiNotStarted } from "./license-service";
@@ -21,7 +24,10 @@ export type AgentSlice = State;
  * The agent pass that applies drafts: start it, follow its live stream, and when it ends reload
  * the review (the files changed) and say what it did. Claude's other jobs are the job service's.
  */
-export interface IAgentService extends AgentEventHandler {
+export interface IAgentService {
+  /** The connection is (back) up: pick its state up again, so nothing said while away is missed. */
+  catchUp(): void;
+  handleEvent(event: LiveEvent): void;
   /** Starts a pass that applies these drafts (all of them without `ids`). */
   apply(ids?: string[]): Promise<void>;
   /**
@@ -54,10 +60,6 @@ export type AgentApi = Pick<typeof Api, "agent" | "applyAgent" | "stopAgent" | "
 
 /** The agent's live activity is kept to its last lines. */
 const MAX_ACTIVITY = 300;
-
-/** What AI is doing now, a pass or a job, by its id. */
-export const runningIdOf = (s: Pick<State, "agent" | "job">) =>
-  s.agent?.state === "running" ? s.agent.id : s.job?.state === "running" ? s.job.id : null;
 
 /** Stopping what AI does: asked for once for each pass or job, and forgotten where nit didn't take it. */
 const stopMachine = setup({
@@ -220,7 +222,7 @@ export class AgentService extends Disposable implements IAgentService {
     void this._api.desk().then((desk) => this._state.set({ desk }), noop);
   }
 
-  handleEvent(event: AgentEvent) {
+  handleEvent(event: LiveEvent) {
     if (event.type === "run") return this._onRun(event.run);
     if (event.type === "desk") return this._state.set({ desk: { listening: event.listening, working: event.working } });
     if (event.type === "drafts") return this._onAnswers(event.drafts);
@@ -232,22 +234,32 @@ export class AgentService extends Disposable implements IAgentService {
     this._state.set((s) => ({ agentActivity: [...s.agentActivity, item].slice(-MAX_ACTIVITY) }));
   }
 
-  async apply(ids?: string[]) {
-    try {
+  apply(ids?: string[]) {
+    const say = (failure: NotStarted) =>
+      Effect.sync(() => sayAiNotStarted(failure, "Couldn't start AI.", this._notifications, this._license));
+    return Effect.runPromise(
       // The comments on screen, saved as they stand: nit applies those (or the ones named), not
       // whatever it still holds from before.
-      const onScreen = await this._drafts.readyToPost();
-      const { run } = await this._api.applyAgent(ids ?? onScreen);
-      // The live stream may have brought this pass, and maybe its end, before the answer did.
-      this._state.set((s) => ({
-        ...(s.agent?.id === run.id ? {} : { agent: run, agentActivity: [] }),
-        agentOpen: true,
-        reviewOpen: false,
-        peopleOpen: false,
-      }));
-    } catch (error) {
-      this._sayNotStarted(error, "Couldn't start AI.");
-    }
+      Effect.tryPromise({ try: () => this._drafts.readyToPost(), catch: () => new NotSaved() }).pipe(
+        Effect.andThen((onScreen) => this._api.applyAgent(ids ?? onScreen)),
+        // The live stream may have brought this pass, and maybe its end, before the answer did.
+        Effect.map(({ run }) =>
+          this._state.set((s) => ({
+            ...(s.agent?.id === run.id ? {} : { agent: run, agentActivity: [] }),
+            ...paneShown(s, "ai"),
+          })),
+        ),
+        Effect.catchTags({
+          NotSaved: () =>
+            Effect.sync(() =>
+              this._notifications.error("nit couldn't save your comments, so AI wasn't started. Is nit still running?"),
+            ),
+          Locked: say,
+          Refused: say,
+          Unsure: say,
+        }),
+      ),
+    );
   }
 
   async undo() {
@@ -258,10 +270,10 @@ export class AgentService extends Disposable implements IAgentService {
       this._notifications.info(
         result.kept.length
           ? `Undid ${result.restored.length} files; kept ${result.kept.join(", ")} (edited since)`
-          : `Undid AI's changes to ${result.restored.length} ${result.restored.length === 1 ? "file" : "files"}`,
+          : `Undid AI's changes to ${counted(result.restored.length, "file")}`,
       );
     } catch (error) {
-      this._notifications.error(error instanceof Error ? error.message : "Couldn't undo.");
+      this._notifications.error("Couldn't undo", { why: reasonOf(error) });
     }
   }
 
@@ -279,7 +291,7 @@ export class AgentService extends Disposable implements IAgentService {
 
   private async _runFinished(run: AgentRun) {
     await this._review.loadReview(); // the agent's edits are in the review's diff now
-    if (run.error === SIGN_IN_ERROR) return this._askToSignIn(() => void this.apply(run.drafts));
+    if (run.needs === "claude-sign-in") return this._askToSignIn(() => void this.apply(run.drafts));
     if (run.state === "failed")
       return this._notifications.error(run.error ? `AI couldn't finish: ${run.error}` : "AI couldn't finish.");
     if (run.state === "stopped")
@@ -287,12 +299,8 @@ export class AgentService extends Disposable implements IAgentService {
     const done = run.outcomes.filter((o) => o.status === "done").length;
     const files = run.files.length;
     this._notifications.notify(
-      `AI applied ${done} of ${run.drafts.length} comments · ${files} ${files === 1 ? "file" : "files"} changed`,
+      `AI applied ${done} of ${run.drafts.length} comments · ${counted(files, "file")} changed`,
       files ? { label: "Show changes", run: this.showChanges } : undefined,
     );
-  }
-
-  private _sayNotStarted(error: unknown, fallback: string) {
-    sayAiNotStarted(error, fallback, this._notifications, this._license);
   }
 }

@@ -9,6 +9,7 @@ use std::time::Duration;
 /// Events past this many after a mark aren't read back: reading them would take longer than
 /// git's own look at the checkout (a million take 150 ms; the whole system's events count, about
 /// 120,000 an hour on a quiet machine).
+#[cfg(target_os = "macos")]
 const MOST_BEHIND: u64 = 600_000;
 
 /// A moment in a volume's file events: an event's number, and which record of the volume's it is

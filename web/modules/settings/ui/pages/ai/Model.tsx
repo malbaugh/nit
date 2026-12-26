@@ -1,20 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { ILicenseService } from "~/modules/ai/license-service";
 import { ProChip } from "~/modules/ai/ui/CoReviewButton";
-import { Locked } from "~/shared/server/api";
+import { Locked } from "~/shared/server/answers";
 import { agentChoicesQuery, modelsQuery } from "~/shared/server/query";
+import type { KeyProvider } from "~/shared/server/wire";
 import { IPreferencesService } from "~/shared/services/preferences-service";
 import { useService, useServices } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { Select } from "~/ui/Select";
-import type { Provider } from "../../../engine";
 import type { Def } from "../../../settings-defs";
 import { Status } from "../../controls/CheckAgain";
 import { Row } from "../../controls/layout";
 import { Setting } from "../../controls/Setting";
 
-type ModelSource = Provider | "claude" | "codex";
+type ModelSource = KeyProvider | "claude" | "codex";
 
 const SOURCE_NAME: Record<ModelSource, string> = {
   anthropic: "Anthropic",
@@ -45,7 +45,6 @@ export function ModelRow({
   asked: string;
 }) {
   const services = useServices();
-  const license = useService(ILicenseService);
   const value = String(useStore(def.get));
   const q = useQuery({ ...modelsQuery(source, asked), enabled: ready });
   const from = SOURCE_NAME[source];
@@ -56,20 +55,10 @@ export function ModelRow({
         <Status tone="bg-ink-3" text={`Asking ${from}…`} />
       </Row>
     );
-  // Community: asking an agent starts it, which is AI. The way to nit Pro, as other AI features give.
-  if (q.error instanceof Locked)
-    return (
-      <Row label={def.label} find={def.find} doc={q.error.message}>
-        <span className="flex min-w-0 items-center gap-2">
-          <ProChip />
-          <Button tone="ghost" className="-mr-1.5" onClick={() => license.openProSettings()}>
-            nit Pro
-          </Button>
-        </span>
-      </Row>
-    );
-  const error = q.data?.error ?? (q.isError ? `nit couldn't ask ${from} for its models.` : undefined);
-  const listed = q.data?.models ?? [];
+  if (q.error instanceof Locked) return <LockedRow label={def.label} find={def.find} said={q.error.message} />;
+  const failed = q.data && "error" in q.data ? q.data.error : undefined;
+  const error = failed ?? (q.isError ? `nit couldn't ask ${from} for its models.` : undefined);
+  const listed = q.data && "models" in q.data ? q.data.models : [];
   if (error || !listed.length)
     return (
       <>
@@ -106,6 +95,24 @@ export function ModelRow({
 }
 
 /**
+ * Community: asking an agent or a provider starts it, which is AI. The way to nit Pro, as other AI
+ * features give.
+ */
+function LockedRow({ label, find, said }: { label: string; find?: string; said: string }) {
+  const license = useService(ILicenseService);
+  return (
+    <Row label={label} find={find} doc={said}>
+      <span className="flex min-w-0 items-center gap-2">
+        <ProChip />
+        <Button tone="ghost" className="-mr-1.5" onClick={() => license.openProSettings()}>
+          nit Pro
+        </Button>
+      </span>
+    </Row>
+  );
+}
+
+/**
  * The value that leaves a choice at the agent's own. Not a word an agent could list: OpenCode
  * has an effort it calls `default`.
  */
@@ -118,7 +125,6 @@ const OWN = "\u0000own";
 export function AgentChoices({ agent, command }: { agent: string; command: string }) {
   const p = useStore((s) => s.prefs);
   const preferences = useService(IPreferencesService);
-  const license = useService(ILicenseService);
   const q = useQuery(agentChoicesQuery(agent, command));
   const ask = () => void q.refetch();
   if (q.isPending)
@@ -127,19 +133,11 @@ export function AgentChoices({ agent, command }: { agent: string; command: strin
         <Status tone="bg-ink-3" text="Asking the agent…" />
       </Row>
     );
-  // Community: asking starts the agent, which is AI. The way to nit Pro, as other AI features give.
   if (q.error instanceof Locked)
-    return (
-      <Row label="Model" find="effort thinking reasoning" doc={q.error.message}>
-        <span className="flex min-w-0 items-center gap-2">
-          <ProChip />
-          <Button tone="ghost" className="-mr-1.5" onClick={() => license.openProSettings()}>
-            nit Pro
-          </Button>
-        </span>
-      </Row>
-    );
-  const error = q.data?.error ?? (q.isError ? "nit couldn't ask the agent." : undefined);
+    return <LockedRow label="Model" find="effort thinking reasoning" said={q.error.message} />;
+  const answered = q.data && "choices" in q.data ? q.data.choices : [];
+  const failed = q.data && "error" in q.data ? q.data.error : undefined;
+  const error = failed ?? (q.isError ? "nit couldn't ask the agent." : undefined);
   if (error)
     return (
       // The agent's own words can be long: whole behind the mark, not cut off on the row.
@@ -153,7 +151,7 @@ export function AgentChoices({ agent, command }: { agent: string; command: strin
       ["Effort", "thought_level", "acpEffort", "thinking reasoning effort"],
     ] as const
   ).flatMap(([label, category, pref, find]) => {
-    const choice = q.data?.choices?.find((c) => c.category === category);
+    const choice = answered.find((c) => c.category === category);
     return choice ? [{ label, pref, find, choice }] : [];
   });
   if (!rows.length)

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import type { FileDiffEditCompleteEvent, FileDiffMetadata } from "@pierre/diffs";
-import type { Draft } from "~/shared/server/types";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import type { Draft } from "~/shared/server/wire";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import { Store } from "~/shared/state/service";
 import type { SuggestionSlice } from "./suggestion-service";
 import { SuggestionService } from "./suggestion-service";
@@ -10,8 +11,7 @@ const FILE = "one\ntwo\nthree\nfour";
 const draft = { id: "d1", path: "a.ts", side: "additions", start: 2, end: 3, suggestion: null } as Draft;
 
 function setUp() {
-  const toasts: string[] = [];
-  const manager = { add: (t: { title: string }) => void toasts.push(t.title) } as unknown as ToastManager;
+  const { manager, titles: toasts } = fakeToasts();
   const store = new Store<SuggestionSlice>({
     suggesting: null,
     drafts: [draft],

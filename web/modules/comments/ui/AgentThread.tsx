@@ -1,20 +1,21 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { IAgentService } from "~/modules/ai/agent-service";
-import { Note, OutcomeChip } from "~/modules/ai/ui/AgentPanel";
+import { Note, OutcomeChip } from "~/modules/ai/ui/agent-parts";
 import { Markdown } from "~/modules/markdown/ui/Markdown";
+import { ago } from "~/shared/lib/date";
+import { basename } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
-import type { Draft, Reply } from "~/shared/server/types";
+import type { Draft, Reply } from "~/shared/server/wire";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { Button, ButtonKey } from "~/ui/Button";
-import { basename } from "~/ui/files";
 import { ChatBubble, CheckCircle, Page } from "~/ui/icons";
+import { Mark, Message, MessageFoot } from "~/ui/Message";
 import { Chip, Disclosure, Waiting } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 import { useWork } from "~/ui/use-work";
 import { IDraftsService } from "../drafts-service";
-import { ago, earlierOf, gist } from "../review";
-import { Mark, Message, MessageFoot } from "./Message";
+import { earlierOf, gist } from "../review";
 
 /**
  * Your coding agent's side of a comment (`nit mcp`'s comments and reply): its answers and yours,
@@ -51,13 +52,13 @@ export function AgentThread({ draft }: { draft: Draft }) {
       ) : (
         // Resolve is here even mid-work: an agent that stopped never leaves a comment stuck.
         <MessageFoot>
-          <Tooltip label="Resolve: the comment goes" keys="x">
+          <Tooltip label="Resolve: the comment goes" action="resolve-agent">
             <Button tone="ghost" size="sm" onClick={() => draftsService.removeDraft(draft.id, true)}>
               <CheckCircle width={14} height={14} /> Resolve
             </Button>
           </Tooltip>
           {answered ? (
-            <Tooltip label="Reply: it goes back to your agent" keys="r">
+            <Tooltip label="Reply: it goes back to your agent" action="reply-agent">
               <Button tone="ghost" size="sm" onClick={() => setState({ answering: draft.id, focused: draft.id })}>
                 <ChatBubble width={14} height={14} /> Reply
               </Button>
@@ -150,7 +151,7 @@ export function AgentOutcome({ id }: { id: string }) {
 }
 
 /** Your answer to your agent, in the comment's foot: ⌘Enter sends it, Esc puts it away. */
-export function AnswerBox({ id }: { id: string }) {
+function AnswerBox({ id }: { id: string }) {
   const draftsService = useService(IDraftsService);
   const [text, setText] = useState("");
   const { isWorking: sending, error, start } = useWork();
@@ -185,10 +186,10 @@ export function AnswerBox({ id }: { id: string }) {
         ) : null}
         <span className="ml-auto flex items-center gap-1">
           <Button tone="ghost" size="sm" onClick={close}>
-            Cancel <ButtonKey>Esc</ButtonKey>
+            Cancel <ButtonKey k="Esc" />
           </Button>
           <Button tone="primary" size="sm" disabled={!text.trim() || sending} onClick={() => send()}>
-            Send <ButtonKey tone="primary">⌘↵</ButtonKey>
+            Send <ButtonKey tone="primary" k="Mod+Enter" />
           </Button>
         </span>
       </div>

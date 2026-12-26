@@ -1,5 +1,6 @@
 import { type FileDiffMetadata, INDEX_LINE_METADATA, processFile } from "@pierre/diffs";
-import type { PatchFile } from "~/shared/server/types";
+import { indexBy, oncePer } from "~/shared/lib/memo";
+import type { PatchFile } from "~/shared/server/wire";
 
 /** What parsing a file's hunks fills in; everything else comes from its header. */
 const LINES = [
@@ -211,3 +212,13 @@ export function plainHeader(header: string, cacheKey: string): FileDiffMetadata 
     ...(index[3] || at === 2 ? { mode: index[3] ?? lines[1].slice(added ? 13 : 17).trim() } : {}),
   };
 }
+
+const indexesOf = oncePer((files: readonly FileDiffMetadata[]) => indexBy(files.keys(), (i) => files[i].name));
+
+/** Where the file at `path` is in `files`, -1 when it isn't. */
+export const fileIndexOf = (files: readonly FileDiffMetadata[], path: string | undefined): number =>
+  path === undefined ? -1 : (indexesOf(files).get(path) ?? -1);
+
+/** The file at `path`, if the review has it. */
+export const fileAt = (files: readonly FileDiffMetadata[], path: string | undefined): FileDiffMetadata | undefined =>
+  files[fileIndexOf(files, path)];

@@ -1,17 +1,18 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { noop } from "../lib/lifecycle";
-import { DEFAULT_PREFS, type Prefs } from "../server/types";
+import { onTestClock, wait } from "../lib/test-clock";
+import { DEFAULT_PREFS, type Prefs } from "../server/wire";
 import { Store } from "../state/service";
-import { NotificationService, type ToastManager } from "./notification-service";
+import { fakeToasts } from "./fake-toasts";
+import { NotificationService } from "./notification-service";
 import { PreferencesService, type PreferencesSlice } from "./preferences-service";
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+onTestClock();
+/** The server answering a save `ms` later, on the test's clock. */
+const answerIn = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function setUp(answer: (patch: Partial<Prefs>) => Promise<unknown>) {
-  type Added = { title: string; description?: string; actionProps?: { onClick: () => void } };
-  const toasts: Added[] = [];
-  const manager = { add: (t: Added) => String(toasts.push(t)), close: noop } as unknown as ToastManager;
+  const { manager, toasts } = fakeToasts();
   const store = new Store<PreferencesSlice>({ prefs: { ...DEFAULT_PREFS, wrap: false } });
   const sent: Partial<Prefs>[] = [];
   const preferences = new PreferencesService(
@@ -64,14 +65,14 @@ test("a refused save puts back the value nit last took and says why, and Try aga
   await wait(350);
   expect(store.get().prefs.wrap).toBe(false);
   expect(toasts.map((t) => [t.title, t.description])).toEqual([["Couldn't save that setting", "not a number"]]);
-  toasts[0].actionProps?.onClick();
+  toasts[0].actionProps?.onClick?.();
   await wait(350);
   expect(sent).toEqual([{ wrap: true }, { wrap: true }]);
   preferences.dispose();
 });
 
 test("an edit made just before the last save is answered is saved too", async () => {
-  const { preferences, sent } = setUp(() => wait(300));
+  const { preferences, sent } = setUp(() => answerIn(300));
   preferences.updatePreferences({ wrap: true }); // sent at 300, answered at 600
   await wait(500);
   preferences.updatePreferences({ wrap: false }); // its pause ends at 800, after that answer
@@ -81,7 +82,7 @@ test("an edit made just before the last save is answered is saved too", async ()
 });
 
 test("preferences from elsewhere wait for a save still on its way, and a change to what is hidden says so", async () => {
-  const { preferences, store } = setUp(() => wait(100));
+  const { preferences, store } = setUp(() => answerIn(100));
   let reloads = 0;
   preferences.onDidChangeHiddenChanges(() => reloads++);
   preferences.updatePreferences({ wrap: true });

@@ -7,6 +7,11 @@ use std::process::Stdio;
 
 /// Why a checkout's packages make types poor, and the command that installs its own.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "PackagesProblem")
+)]
 pub struct Problem {
     pub warning: &'static str,
     pub install: String,
@@ -17,24 +22,12 @@ pub struct Problem {
 /// One install at a time, in any checkout: a second waits for the first.
 static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// The lockfiles nit knows, and the install from each that leaves it as it is (the checkout is
-/// the branch's) and runs no install scripts (types need none, and they are the branch's to run).
-const LOCKFILES: &[(&str, &str)] = &[
-    (
-        "pnpm-lock.yaml",
-        "pnpm install --frozen-lockfile --ignore-scripts",
-    ),
-    (
-        "yarn.lock",
-        "yarn install --frozen-lockfile --ignore-scripts",
-    ),
-    ("bun.lock", "bun install --frozen-lockfile --ignore-scripts"),
-    (
-        "bun.lockb",
-        "bun install --frozen-lockfile --ignore-scripts",
-    ),
-    ("package-lock.json", "npm ci --ignore-scripts"),
-];
+/// The lockfiles packages are installed from, in the order they are tried, with their install.
+fn installs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::lockfile::LOCKFILES
+        .iter()
+        .filter_map(|l| Some((l.name, l.install?)))
+}
 
 /// What is wrong with the packages at `root`, if anything: none installed, or the main clone's
 /// borrowed while the review (`changed`, its paths) changes a manifest or a lockfile.
@@ -51,7 +44,7 @@ pub fn problem(root: &Path, changed: &[String]) -> Option<Problem> {
     let borrowed = modules.is_symlink();
     let changes_packages = changed.iter().any(|p| {
         let name = Path::new(p).file_name().and_then(|n| n.to_str());
-        name.is_some_and(|n| n == "package.json" || LOCKFILES.iter().any(|(f, _)| *f == n))
+        name.is_some_and(|n| n == "package.json" || installs().any(|(f, _)| f == n))
     });
     let warning = if !installed {
         "Packages aren't installed here, so their types read as any."
@@ -60,8 +53,7 @@ pub fn problem(root: &Path, changed: &[String]) -> Option<Problem> {
     } else {
         return None;
     };
-    let install = LOCKFILES
-        .iter()
+    let install = installs()
         .find(|(f, _)| root.join(f).is_file())
         .map_or("npm install --no-package-lock --ignore-scripts", |(_, i)| i);
     Some(Problem {
@@ -126,16 +118,16 @@ pub async fn link(main: &Path, worktree: &Path) {
     if wanted.is_empty() {
         return;
     }
-    // Not git::out: check-ignore refuses the literal pathspecs it sets.
-    let Ok(ignored) = crate::git::command(worktree)
-        .args(["check-ignore", "--"])
-        .args(&wanted)
-        .output()
-        .await
-    else {
+    // Not git::out: check-ignore refuses the literal pathspecs it sets. Fails when none is ignored.
+    let input = wanted.join("\0") + "\0";
+    let args = ["check-ignore", "-z", "--stdin"];
+    let Some(ignored) = crate::git::with_input(worktree, args, input.as_bytes()).await else {
         return;
     };
-    for rel in String::from_utf8_lossy(&ignored.stdout).lines() {
+    for rel in String::from_utf8_lossy(&ignored)
+        .split('\0')
+        .filter(|r| !r.is_empty())
+    {
         #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(main.join(rel), worktree.join(rel));
     }
@@ -143,9 +135,9 @@ pub async fn link(main: &Path, worktree: &Path) {
 
 /// The folders (from `root`, the root as "") with a tracked `package.json`.
 async fn manifest_dirs(root: &Path) -> Vec<String> {
-    crate::git::out(root, ["ls-files"])
+    crate::git::out(root, ["ls-files", "-z"])
         .await
-        .lines()
+        .split('\0')
         .map(Path::new)
         .filter(|f| f.file_name().is_some_and(|n| n == "package.json"))
         .filter_map(|f| Some(f.parent()?.display().to_string()))
@@ -197,20 +189,30 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (main, tree) = (dir.path().join("main"), dir.path().join("tree"));
-        for f in ["package.json", "app/package.json", "lib/package.json"] {
+        for f in [
+            "package.json",
+            "app/package.json",
+            "café/package.json",
+            "lib/package.json",
+        ] {
             std::fs::create_dir_all(main.join(f).parent().unwrap()).unwrap();
             std::fs::write(main.join(f), "{}").unwrap();
         }
         // The root's and app's are ignored as files and folders, lib's only as a folder.
         std::fs::write(
             main.join(".gitignore"),
-            "/node_modules\napp/node_modules\nlib/node_modules/\n",
+            "/node_modules\napp/node_modules\ncafé/node_modules\nlib/node_modules/\n",
         )
         .unwrap();
         git(&main, &["init", "-q", "-b", "main"]);
         git(&main, &["add", "."]);
         git(&main, &["commit", "-qm", "base"]);
-        for d in ["node_modules/react", "app/node_modules", "lib/node_modules"] {
+        for d in [
+            "node_modules/react",
+            "app/node_modules",
+            "café/node_modules",
+            "lib/node_modules",
+        ] {
             std::fs::create_dir_all(main.join(d)).unwrap();
         }
         git(&main, &["worktree", "add", "-q", tree.to_str().unwrap()]);
@@ -218,6 +220,7 @@ mod tests {
         link(&main, &tree).await;
         assert!(tree.join("node_modules/react").is_dir());
         assert!(tree.join("app/node_modules").is_symlink());
+        assert!(tree.join("café/node_modules").is_symlink());
         assert!(
             !tree.join("lib/node_modules").exists(),
             "a link git sees is never made"

@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::adapters::{adapters, command, runnable, uncommitted, Adapter, Command};
+use crate::adapters::{adapters, command, Adapter, Command};
 use crate::install;
+use crate::trust::{runnable, uncommitted};
 
 /// nit can't tell what a server it doesn't know runs, so turning one on always says so, and an
 /// agent's question never starts one.
@@ -153,11 +154,11 @@ impl Server {
         }
     }
 
-    /// The programs to try, in order, for a checkout.
-    pub(super) fn find(&self, root: &Path) -> Vec<Command> {
+    /// The program for a checkout, if there is one.
+    pub(super) fn find(&self, root: &Path) -> Option<Command> {
         match self {
             Self::Known(a) => (a.find)(root),
-            Self::Yours(d) => d.find(root).ok().into_iter().collect(),
+            Self::Yours(d) => d.find(root).ok(),
         }
     }
 
@@ -228,7 +229,7 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::tests::git;
+    use crate::trust::tests::git;
 
     fn declared(
         id: &str,

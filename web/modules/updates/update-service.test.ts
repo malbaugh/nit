@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
+import { Effect } from "effect";
 import { SimulatedClock } from "xstate";
-import type { AboutNit } from "~/shared/server/api";
+import { Refused, Unsure } from "~/shared/server/answers";
+import type { AboutNit } from "~/shared/server/nit";
 import { aboutQuery } from "~/shared/server/query";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import {
   knownOffer,
+  mayReload,
   stepLabel,
   type UpdateEnvironment,
   UpdateService,
@@ -13,14 +17,17 @@ import {
   type WhatsNew,
 } from "./update-service";
 
+/** A tab's session storage, held in memory. */
+function sessionKeeping(): Storage {
+  const kept = new Map<string, string>();
+  return {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+  } as Storage;
+}
+
 function setUp(overrides: Partial<UpdateEnvironment> = {}, { settingsOpen = false, known = true } = {}) {
-  const toasts: { title: string; data?: { notes?: () => void } }[] = [];
-  const manager = {
-    add: (t: (typeof toasts)[number]) => {
-      toasts.push(t);
-      return "";
-    },
-  } as unknown as ToastManager;
+  const { manager, toasts } = fakeToasts();
   const state = {
     updating: null as Updating | null,
     updateFailed: null as string | null,
@@ -31,18 +38,14 @@ function setUp(overrides: Partial<UpdateEnvironment> = {}, { settingsOpen = fals
   let seen = 0;
   let told: string | null = null;
   let reloads = 0;
-  let lastReloadMs = 0;
   let nowMs = 100_000;
+  const session = sessionKeeping();
   const clock = new SimulatedClock();
   const environment: UpdateEnvironment = {
-    readLastReloadMs: () => lastReloadMs,
-    writeLastReloadMs: (ms) => {
-      lastReloadMs = ms;
-    },
-    nowMs: () => nowMs,
+    mayReload: () => mayReload(nowMs, () => session),
     clock,
     reload: () => void reloads++,
-    postUpdate: async () => ({ ok: false, error: "No network" }),
+    postUpdate: () => Effect.fail(new Refused("No network", "POST /api/update", 502)),
     readTold: () => told,
     writeTold: (v) => {
       told = v;
@@ -103,33 +106,40 @@ test("an update that didn't start says why until the next try", async () => {
   expect(state.updateFailed).toBeNull();
 });
 
+test("an update nit didn't answer may have started: it isn't said to have failed", async () => {
+  const { service, state } = setUp({ postUpdate: () => Effect.fail(new Unsure({ asked: "", cause: null })) });
+  service.handleUpdateFound(found);
+  await service.startUpdate();
+  expect(state).toMatchObject({
+    updating: null,
+    updateFailed: "nit didn't answer, so the update may not have started.",
+  });
+});
+
 test("one press is enough: a status read before the server took the update doesn't undo it", async () => {
-  let answer = (_: { ok: boolean }) => {};
+  const answer = Promise.withResolvers<void>();
   const { service, state, later } = setUp({
-    postUpdate: () =>
-      new Promise((done) => {
-        answer = done;
-      }),
+    postUpdate: () => Effect.promise(() => answer.promise),
   });
   service.handleUpdateFound(found);
   const started = service.startUpdate();
   // The server is still asking GitHub: it says nothing runs, or the failure before this try.
   service.applyStatus(status(null));
-  service.applyStatus(status({ state: "failed", reason: "No network" }));
+  service.applyStatus(status({ state: "failed", reason: "No network", at: 0 }));
   expect(state).toMatchObject({ updating: { stage: "start" }, updateFailed: null });
-  answer({ ok: true });
+  answer.resolve();
   await started;
   // Asked for before the server's answer, and here after it.
   service.applyStatus(status(null));
   expect(state.updating?.stage).toBe("start");
   // From then on the server is believed.
   later(2_000);
-  service.applyStatus(status({ state: "failed", reason: "Checksum" }));
+  service.applyStatus(status({ state: "failed", reason: "Checksum", at: 0 }));
   expect(state).toMatchObject({ updating: null, updateFailed: "Checksum" });
 });
 
 test("an update started in Settings is said there, not in the badge under it", async () => {
-  const { service, state } = setUp({ postUpdate: async () => ({ ok: true }) }, { settingsOpen: true });
+  const { service, state } = setUp({ postUpdate: () => Effect.void }, { settingsOpen: true });
   service.handleUpdateFound(found);
   await service.startUpdate();
   expect(state).toMatchObject({ updateOpen: false, updating: { stage: "start" } });
@@ -138,10 +148,7 @@ test("an update started in Settings is said there, not in the badge under it", a
 test("nit built from source isn't updated: the badge opens on how to", async () => {
   let posts = 0;
   const { service, state } = setUp({
-    postUpdate: async () => {
-      posts++;
-      return { ok: true };
-    },
+    postUpdate: () => Effect.sync(() => posts++),
   });
   service.handleUpdateFound({ ...found, install: "source" });
   await service.startUpdate();
@@ -164,6 +171,21 @@ test("the page reloads once for a new build, not for the first hello or the same
   expect(reloads()).toBe(2);
 });
 
+test("a tab reloads itself once in ten seconds, whatever it reloads for", () => {
+  const session = sessionKeeping();
+  expect(mayReload(100_000, () => session)).toBe(true);
+  expect(mayReload(109_999, () => session)).toBe(false);
+  expect(mayReload(110_000, () => session)).toBe(true);
+});
+
+test("where storage is blocked, a tab never reloads itself, for it couldn't tell a second reload from the first", () => {
+  const blocked = () => {
+    throw new DOMException("The operation is insecure.", "SecurityError");
+  };
+  expect(mayReload(100_000, blocked)).toBe(false);
+  expect(mayReload(200_000, blocked)).toBe(false);
+});
+
 const status = (update: AboutNit["update"], latest: string | null = "1.3.0"): AboutNit => ({
   version: "1.2.0",
   build: "1.2.0+1",
@@ -172,6 +194,7 @@ const status = (update: AboutNit["update"], latest: string | null = "1.3.0"): Ab
   auto: false,
   checks: true,
   service: false,
+  canStartAtLogin: true,
   offerLogin: false,
   notesFrom: null,
   update,
@@ -188,18 +211,18 @@ test("a page that loads while nit updates shows the step, and stops when the ser
 test("a page with no live connection hears why an update failed, when it was showing it", () => {
   const { service, state } = setUp();
   service.applyStatus(status({ state: "running", stage: "brew", done: 0, total: 0, since: 5 }));
-  service.applyStatus(status({ state: "failed", reason: "Homebrew couldn't upgrade nit" }));
+  service.applyStatus(status({ state: "failed", reason: "Homebrew couldn't upgrade nit", at: 0 }));
   expect(state).toMatchObject({ updating: null, updateFailed: "Homebrew couldn't upgrade nit" });
   // A page that loads after it failed wasn't showing it: only the offer.
   const later = setUp();
-  later.service.applyStatus(status({ state: "failed", reason: "Homebrew couldn't upgrade nit" }));
+  later.service.applyStatus(status({ state: "failed", reason: "Homebrew couldn't upgrade nit", at: 0 }));
   expect(later.state.updateFailed).toBeNull();
 });
 
 test("an updated nit says so once, however it was updated, and shows what changed since the one you had", () => {
   const { service, toasts, state, seen } = setUp();
   // Already shown, on this page or another: nothing to say.
-  service.applyStatus(status({ state: "updated", to: "1.2.0" }, null));
+  service.applyStatus(status({ state: "updated", to: "1.2.0", at: 0 }, null));
   expect(toasts).toEqual([]);
   const updated = { ...status(null, null), notesFrom: "1.1.0" };
   service.applyStatus(updated);
@@ -224,10 +247,7 @@ test("Update pressed before this page heard the offer asks the server, and start
   let posts = 0;
   const early = setUp({
     getStatus: async () => status(null),
-    postUpdate: async () => {
-      posts++;
-      return { ok: true };
-    },
+    postUpdate: () => Effect.sync(() => posts++),
   });
   await early.service.startUpdate();
   expect(posts).toBe(1);
@@ -242,10 +262,7 @@ test("Update pressed before this page heard the offer asks the server, and start
 test("Update pressed twice asks the server once", async () => {
   let posts = 0;
   const { service } = setUp({
-    postUpdate: async () => {
-      posts++;
-      return { ok: true };
-    },
+    postUpdate: () => Effect.sync(() => posts++),
   });
   service.handleUpdateFound(found);
   await Promise.all([service.startUpdate(), service.startUpdate()]);
@@ -253,7 +270,7 @@ test("Update pressed twice asks the server once", async () => {
 });
 
 test("an update goes on with the browser's own clock, which gives none", async () => {
-  const { service, state } = setUp({ clock: undefined, postUpdate: async () => ({ ok: true }) });
+  const { service, state } = setUp({ clock: undefined, postUpdate: () => Effect.void });
   service.handleUpdateFound(found);
   await service.startUpdate();
   expect(state.updating?.stage).toBe("start");

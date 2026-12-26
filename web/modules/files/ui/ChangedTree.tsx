@@ -1,30 +1,31 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { type FileTreeRowDecoration, type GitStatus, preparePresortedFileTreeInput } from "@pierre/trees";
 import { FileTree, useFileTree, useFileTreeSearch } from "@pierre/trees/react";
-import { detectPlatform } from "@tanstack/react-hotkeys";
 import { useQueries } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
-import { newsPaths } from "~/modules/ai/agent-news";
-import { IDraftsService, isWaiting } from "~/modules/comments/drafts-service";
+import { hasNewsAt, newsPaths } from "~/modules/ai/agent-news";
+import { draftTallyAt } from "~/modules/comments/drafts";
 import { isLockfile, packageCounts } from "~/modules/diff/ui/LockfileChanges";
+import { mergeCheck, useMergeCheck } from "~/modules/pull-request/merge-steps";
 import { stats } from "~/modules/review/lines";
 import { INavigationService } from "~/modules/review/navigation-service";
+import { fileAt, fileIndexOf } from "~/modules/review/patch-files";
+import { ratingNow, useRating } from "~/modules/review/rated";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { IViewedService, listedOf } from "~/modules/review/viewed-service";
-import { scheduleAtNextFrame } from "~/shared/lib/async";
-import { api } from "~/shared/server/api";
-import { lockfileQuery, mergeCheck, queryClient, ratingNow, useMergeCheck, useRating } from "~/shared/server/query";
-import type { LockfileChanges } from "~/shared/server/types";
-import { fileLink, hostName } from "~/shared/services/host-links";
-import { IClipboardService, INotificationService } from "~/shared/services/notification-service";
+import { isIn, itemAt, oncePer } from "~/shared/lib/memo";
+import { count, counted, shortCount } from "~/shared/lib/words";
+import { lockfileQuery, queryClient } from "~/shared/server/query";
+import type { LockfileChanges } from "~/shared/server/repo";
+import { IClipboardService } from "~/shared/services/notification-service";
 import type { ServiceAccessor } from "~/shared/state/service";
 import { useService, useServices, useStoreSelector } from "~/shared/state/service";
 import { getState, type State, setState, store, useStore, useStoreList } from "~/shared/state/state";
-import { count, shortCount } from "~/ui/files";
-import { ChatPlusIn, CheckCircle, Copy, FolderOpen, Link, OpenNewWindow, Page } from "~/ui/icons";
+import { CheckCircle, Copy } from "~/ui/icons";
 import { type MenuItem, RightClick } from "~/ui/Menu";
-import { tree } from "../reveal";
-import { ROW, STATUS_NAMES, TREE_CSS, withTools } from "../tree-look";
+import { STATUS_NAMES, withTools } from "../tree-look";
+import { fileMenu, inFileManager } from "./file-menu";
+import { folderItem, foldersOf, letGoOfTree, pickOnly, TREE_OPTIONS, useTreeHandle } from "./tree-parts";
 
 const STATUS: Record<FileDiffMetadata["type"], GitStatus> = {
   new: "added",
@@ -34,39 +35,10 @@ const STATUS: Record<FileDiffMetadata["type"], GitStatus> = {
   "rename-changed": "renamed",
 };
 
-/** Every folder above these files, deepest first. */
-export function foldersOf(paths: readonly string[]) {
-  const folders = new Set<string>();
-  for (const path of paths) {
-    // From the file up: a folder that is in already has the ones above it in too.
-    for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
-      const folder = path.slice(0, at);
-      if (folders.has(folder)) break;
-      folders.add(folder);
-    }
-  }
-  return [...folders].sort((a, b) => b.length - a.length);
-}
-
-/** A folder's row, by its path with the slash or without (one flattened into its parent has none). */
-export function folderItem(model: ReturnType<typeof useFileTree>["model"], folder: string) {
-  const item = model.getItem(`${folder}/`) ?? model.getItem(folder);
-  return item && "expand" in item ? item : null;
-}
-
-/** Picks the file you are on, and only it: a click on a folder folds it, and picks it too. */
-export function pickOnly(model: ReturnType<typeof useFileTree>["model"], file: string | undefined) {
-  if (file) model.getItem(file)?.select();
-  for (const path of model.getSelectedPaths()) if (path !== file) model.getItem(path)?.deselect();
-}
-
 export const statusOf = (files: FileDiffMetadata[]) => files.map((f) => ({ path: f.name, status: STATUS[f.type] }));
 
-const widths = new WeakMap<FileDiffMetadata[], { add: number; del: number }>();
 /** How many characters the counts of these files take, so the rows' line up in two columns. */
-export function countWidths(files: FileDiffMetadata[]) {
-  const known = widths.get(files);
-  if (known) return known;
+export const countWidths = oncePer((files: FileDiffMetadata[]) => {
   // Each count once: thousands of files share a few hundred of them.
   const [adds, dels] = [new Set<number>(), new Set<number>()];
   for (const file of files) {
@@ -79,21 +51,8 @@ export function countWidths(files: FileDiffMetadata[]) {
     for (const n of counts) if (n) most = Math.max(most, shortCount(n).length + 1);
     return most;
   };
-  const width = { add: widest(adds), del: widest(dels) };
-  widths.set(files, width);
-  return width;
-}
-
-const byName = new WeakMap<FileDiffMetadata[], Map<string, FileDiffMetadata>>();
-/** The file at `path`, found by name: each row the tree draws asks for one. */
-function fileAt(files: FileDiffMetadata[], path: string) {
-  let named = byName.get(files);
-  if (!named) {
-    named = new Map(files.map((f) => [f.name, f]));
-    byName.set(files, named);
-  }
-  return named.get(path);
-}
+  return { add: widest(adds), del: widest(dels) };
+});
 
 /**
  * Whether the tree would draw these the same: a file whose text came in is a new object with the
@@ -123,76 +82,92 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
   const file = fileAt(s.files, item.path);
   if (!file) return null;
   const { add, del } = stats(file);
-  const viewed = s.viewed.has(item.path);
-  const here = s.drafts.filter((d) => d.path === item.path);
-  const drafts = here.filter((d) => !d.proposal).length;
-  // The co-review's findings that still wait for your answer, apart from your own comments.
-  const findings = here.filter(isWaiting).length;
-  const merge = mergeCheck(s);
-  const conflict = merge?.conflicts?.some((c) => c.path === item.path);
-  // What the rating found here: places outside the change it reaches, code no test uses, a
-  // migration dated too early. Orange, like the rating's risk row.
-  const rating = ratingNow(s);
-  const risk = rating?.atRisk?.find((r) => r.path === item.path);
-  // The last co-review read it: a small accent mark before the counts, what it checked in the
-  // title. One it should have read and didn't say it did gets a hollow mark instead.
-  const read = s.data?.coreview?.covered.find((c) => c.path === item.path);
-  const unread = !!s.data?.coreview?.unread.includes(item.path);
-  // Your coding agent changed it, and you haven't looked at that yet. It outranks AI's read mark.
-  const news = newsPaths(s).includes(item.path);
-  const changedByAgent = news ? "Your agent changed it · " : "";
   // Viewed is the one thing to see at a glance: a check replaces the counts, and the name steps back.
-  const aiRead = read ? ` · AI read it: ${read.note}` : "";
-  if (viewed)
-    return {
-      icon: { name: "nit-viewed", width: 14, height: 14 },
-      title: `${changedByAgent}Viewed · +${add} −${del}${aiRead}`,
-    };
-  // Viewed once, changed since: a hollow mark says "look again".
-  if (s.changedSinceViewed.has(item.path))
-    return {
-      icon: { name: "nit-changed", width: 14, height: 14 },
-      title: `${changedByAgent}Changed since you viewed it · +${add} −${del}${aiRead}`,
-    };
-  const width = countWidths(s.files);
-  const packages = packagesOf(s.rev, file);
-  const parts = [
-    ...(news ? [{ text: "●  ", color: "var(--accent)" }] : []),
-    ...(conflict ? [{ text: "!  ", color: "var(--red)" }] : []),
-    ...(findings
-      ? [{ text: `✦${findings}  `, color: "var(--accent-ink)" }]
-      : unread
-        ? [{ text: "○  ", color: "var(--orange)" }]
-        : read && !news
-          ? [{ text: "•  ", color: "var(--accent-ink)" }]
-          : []),
-    ...(drafts ? [{ text: `${drafts}  `, color: "var(--orange)" }] : []),
-    ...(risk?.backdated ? [{ text: "!  ", color: "var(--orange)" }] : []),
-    // One mark: what it reaches outside the change, else that no test covers it. The title says both.
-    ...(risk?.uses
-      ? [{ text: `↗${risk.uses}  `, color: "var(--orange)" }]
-      : risk?.untested
-        ? [{ text: "◌  ", color: "var(--orange)" }]
-        : []),
-    ...(packages ? packageParts(packages, width) : lineParts(add, del, width)),
-  ];
-  const title = [
-    news ? "Your agent changed it" : "",
-    conflict ? `Would conflict with ${merge?.base}` : "",
-    findings ? `${findings} ${findings === 1 ? "finding" : "findings"} to answer` : "",
-    drafts ? `${drafts} pending ${drafts === 1 ? "comment" : "comments"}` : "",
-    risk?.backdated ? "Migration dated before the base's newest" : "",
-    risk?.uses ? `Reaches ${risk.uses} ${risk.uses === 1 ? "place" : "places"} outside the change` : "",
-    risk?.untested
-      ? `${risk.untested} changed ${risk.untested === 1 ? "declaration" : "declarations"} no test uses`
-      : "",
-    packages ? `Packages: ${packageCounts(packages)}` : "",
-    add || del ? `+${count(add)} −${count(del)}${packages ? " lines" : ""}` : "",
-    read ? `AI read it: ${read.note}` : unread ? "AI didn't say it read it" : "",
-  ]
+  const seen = s.viewed.has(item.path)
+    ? { icon: "nit-viewed", said: "Viewed" }
+    : // Viewed once, changed since: a hollow mark says "look again".
+      s.changedSinceViewed.has(item.path)
+      ? { icon: "nit-changed", said: "Changed since you viewed it" }
+      : null;
+  if (seen) {
+    const read = itemAt(s.data?.coreview?.covered, item.path);
+    const said = [
+      hasNewsAt(s, item.path) ? "Your agent changed it" : "",
+      seen.said,
+      `+${add} −${del}`,
+      read ? `AI read it: ${read.note}` : "",
+    ];
+    return { icon: { name: seen.icon, width: 14, height: 14 }, title: said.filter(Boolean).join(" · ") };
+  }
+  const facts = factsAt(s, file);
+  const parts = facts.flatMap((f) => f.marks ?? []);
+  const title = facts
+    .map((f) => f.said)
     .filter(Boolean)
     .join(" · ");
   return { text: parts.map((p) => p.text).join(""), parts, title };
+}
+
+type Mark = { text: string; color?: string };
+/** One thing a row knows of its file: the words its title says, and the marks before its counts. */
+type Fact = { said?: string; marks?: Mark[] };
+
+/** What a row says of a changed file you haven't viewed, in the order its marks are drawn. */
+function factsAt(s: State, file: FileDiffMetadata): Fact[] {
+  const path = file.name;
+  const { add, del } = stats(file);
+  // The co-review's findings that still wait for your answer, apart from your own comments.
+  const { comments: drafts, findings } = draftTallyAt(s.drafts, path);
+  const merge = mergeCheck(s);
+  const conflict = !!itemAt(merge?.conflicts, path);
+  // What the rating found here: places outside the change it reaches, code no test uses, a
+  // migration dated too early. Orange, like the rating's risk row.
+  const risk = itemAt(ratingNow(s)?.atRisk, path);
+  // The last co-review read it: a small accent mark before the counts, what it checked last in the
+  // title. One it should have read and didn't say it did gets a hollow mark instead.
+  const read = itemAt(s.data?.coreview?.covered, path);
+  const unread = isIn(s.data?.coreview?.unread, path);
+  // Your coding agent changed it, and you haven't looked at that yet. It outranks AI's read mark.
+  const news = hasNewsAt(s, path);
+  const width = countWidths(s.files);
+  const packages = packagesOf(s.rev, file);
+  const facts: (Fact | false | undefined)[] = [
+    news && { said: "Your agent changed it", marks: [{ text: "●  ", color: "var(--accent)" }] },
+    conflict && { said: `Would conflict with ${merge?.base}`, marks: [{ text: "!  ", color: "var(--red)" }] },
+    findings
+      ? {
+          said: `${counted(findings, "finding")} to answer`,
+          marks: [{ text: `✦${findings}  `, color: "var(--accent-ink)" }],
+        }
+      : unread
+        ? { marks: [{ text: "○  ", color: "var(--orange)" }] }
+        : read && !news && { marks: [{ text: "•  ", color: "var(--accent-ink)" }] },
+    !!drafts && {
+      said: counted(drafts, "pending comment"),
+      marks: [{ text: `${drafts}  `, color: "var(--orange)" }],
+    },
+    risk?.backdated && {
+      said: "Migration dated before the base's newest",
+      marks: [{ text: "!  ", color: "var(--orange)" }],
+    },
+    // One mark: what it reaches outside the change, else that no test covers it. The title says both.
+    !!risk?.uses && {
+      said: `Reaches ${counted(risk.uses, "place")} outside the change`,
+      marks: [{ text: `↗${risk.uses}  `, color: "var(--orange)" }],
+    },
+    !!risk?.untested && {
+      said: `${counted(risk.untested, "changed declaration")} no test uses`,
+      marks: risk.uses ? [] : [{ text: "◌  ", color: "var(--orange)" }],
+    },
+    {
+      said: packages ? `Packages: ${packageCounts(packages)}` : undefined,
+      marks: packages ? packageParts(packages, width) : lineParts(add, del, width),
+    },
+    !!(add || del) && { said: `+${count(add)} −${count(del)}${packages ? " lines" : ""}` },
+    // What AI read is said last; its mark came before the comments'.
+    (read || unread) && { said: read ? `AI read it: ${read.note}` : "AI didn't say it read it" },
+  ];
+  return facts.filter((f): f is Fact => !!f);
 }
 
 /** A lockfile's packages, once read and if any changed; its rows show them in place of its line counts. */
@@ -254,20 +229,6 @@ const SPRITE = `<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" ari
 <circle cx="8" cy="8" r="2.4" fill="var(--orange)"/>
 </symbol></svg>`;
 
-/** Shows a row's file or folder in the system's file manager, named as that system names it. */
-export function inFileManager(path: string, services: ServiceAccessor): MenuItem {
-  return {
-    label: detectPlatform() === "mac" ? "Reveal in Finder" : "Open in file manager",
-    icon: <FolderOpen />,
-    run: () =>
-      void api
-        .reveal(path)
-        .catch((e: unknown) =>
-          services.get(INotificationService).error(e instanceof Error ? e.message : "Couldn't open the file manager."),
-        ),
-  };
-}
-
 /** Right-click on a row: a file's actions, or marking a whole folder viewed. */
 function treeMenu(target: Element, services: ServiceAccessor): MenuItem[] | null {
   const row = target.closest<HTMLElement>("[data-item-path]");
@@ -290,61 +251,12 @@ function treeMenu(target: Element, services: ServiceAccessor): MenuItem[] | null
   return fileMenu(path, services);
 }
 
-/** A changed file's actions, for its row in the tree or in the reading order. */
-export function fileMenu(path: string, services: ServiceAccessor): MenuItem[] | null {
-  const s = getState();
-  const index = s.files.findIndex((f) => f.name === path);
-  if (index === -1) return null;
-  const open = () => services.get(IReviewService).openFile(index);
-  const gh = s.github;
-  // By the origin's address, so it needs no sign-in: at the pull request's head when known.
-  const host = s.data?.web ?? null;
-  const link = host && fileLink(host, path, undefined, gh?.status === "ready" ? gh.pr.headSha : host.commit);
-  const on = host ? hostName(host) : "";
-  const viewed = s.viewed.has(path);
-  return [
-    { label: "Open", icon: <Page />, run: open },
-    {
-      label: viewed ? "Mark as not viewed" : "Mark as viewed",
-      icon: <CheckCircle />,
-      run: () => services.get(IViewedService).markViewed([path], !viewed),
-    },
-    {
-      label: "Comment on file",
-      icon: <ChatPlusIn />,
-      keys: "C",
-      run: () => {
-        open();
-        services.get(IDraftsService).startFileComment();
-      },
-    },
-    null,
-    { label: "Copy path", icon: <Copy />, run: () => services.get(IClipboardService).copy(path, "the path") },
-    inFileManager(path, services),
-    ...(link
-      ? [
-          {
-            label: `Copy ${on} link`,
-            icon: <Link />,
-            run: () => services.get(IClipboardService).copy(link, `the ${on} link`),
-          },
-          {
-            label: `Open on ${on}`,
-            icon: <OpenNewWindow />,
-            run: () => void window.open(link, "_blank", "noopener"),
-          },
-        ]
-      : []),
-  ];
-}
-
 /**
  * The changed file on screen, which is the row picked in the tree. None while a file outside the
  * review is open: a row picked then opens its diff in that file's place, whoever picked it.
  */
 const fileOnScreen = (s: State) => (s.browse ? undefined : currentFileOf(s)?.name);
 
-/** The review's changed files as a tree (Pierre Trees). Selecting a file opens it. */
 /** Reads the lockfiles' packages for their rows; a key that changes when any of them comes in. */
 function usePackageCounts(files: FileDiffMetadata[]) {
   const rev = useStore((s) => s.rev);
@@ -354,6 +266,7 @@ function usePackageCounts(files: FileDiffMetadata[]) {
   });
 }
 
+/** The review's changed files as a tree (Pierre Trees). Selecting a file opens it. */
 export function ChangedTree() {
   const navigation = useService(INavigationService);
   const review = useService(IReviewService);
@@ -381,37 +294,25 @@ export function ChangedTree() {
   }, [files, paths]);
   const hasStatuses = status.some((f) => f.status !== "modified");
   const { model } = useFileTree({
+    ...TREE_OPTIONS,
     preparedInput,
-    search: true, // the tree's own filter box: type, ↑↓ through matches, Enter opens, Esc clears
-    fileTreeSearchMode: "hide-non-matches",
     labels: {
       searchPlaceholder: "Filter files",
       gitStatusTitles: STATUS_NAMES,
       containsGitStatusTitle: "", // every folder here has changes
     },
     initialExpansion: "open",
-    flattenEmptyDirectories: true,
-    stickyFolders: true, // a long tree keeps the folders above the top row in view
-    itemHeight: ROW,
-    initialVisibleRowCount: Math.ceil(window.innerHeight / ROW), // the first render fills the window
     gitStatus: status,
     renderRowDecoration: decoration,
-    unsafeCSS: TREE_CSS,
-    icons: { set: "complete", colored: true, spriteSheet: SPRITE },
+    icons: { ...TREE_OPTIONS.icons, spriteSheet: SPRITE },
     onSelectionChange: (paths) => {
       const path = paths.at(-1);
       const s = getState();
       if (path && folderItem(model, path)) return pickOnly(model, fileOnScreen(s));
-      const index = path ? s.files.findIndex((f) => f.name === path) : -1;
+      const index = fileIndexOf(s.files, path);
       if (index === -1 || (index === s.current && !s.browse)) return;
       review.openFile(index);
-      // Hand the keyboard back to the review: nit's single-letter keys would otherwise go to
-      // the tree's type-to-find.
-      // Picking from the filter box: close it now (closing hands focus to the tree), then let go.
-      if (model.isSearchOpen()) model.closeSearch();
-      scheduleAtNextFrame(() => {
-        if (document.activeElement?.tagName === "FILE-TREE-CONTAINER") (document.activeElement as HTMLElement).blur();
-      });
+      letGoOfTree(model);
     },
   });
 
@@ -427,34 +328,8 @@ export function ChangedTree() {
     if (firstMatch && !(focused && names.has(focused) && search.matchingPaths.includes(focused)))
       model.focusPath(firstMatch);
   }, [model, firstMatch, names, search.matchingPaths]);
-  useEffect(() => {
-    tree.openSearch = () => model.openSearch();
-    tree.reveal = (path) => {
-      if (!model.getItem(path)) return false;
-      if (model.isSearchOpen() || model.getSearchValue()) model.closeSearch();
-      const parts = path.split("/");
-      for (let i = 1; i < parts.length; i++) {
-        const folder = parts.slice(0, i).join("/");
-        folderItem(model, folder)?.expand();
-      }
-      if (!getState().browse) pickOnly(model, path); // else it would open
-      model.focusPath(path);
-      model.scrollToPath(path, { focus: false, offset: "center" });
-      return true;
-    };
-    tree.fold = (open) => {
-      // Deepest first, so a folder closes (or opens) with the ones inside it already set.
-      for (const folder of foldersOf(paths)) {
-        const item = folderItem(model, folder);
-        if (item) open ? item.expand() : item.collapse();
-      }
-    };
-    return () => {
-      tree.openSearch = null;
-      tree.reveal = null;
-      tree.fold = null;
-    };
-  }, [model, paths]);
+  // While a file outside the review is open, picking a row would open its diff in that file's place.
+  useTreeHandle(model, paths, { canPick: () => !getState().browse });
   const searchRepo = () => {
     setState((s) => ({ search: { ...s.search, query: q } }));
     model.closeSearch();

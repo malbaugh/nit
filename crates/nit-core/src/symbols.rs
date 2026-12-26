@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use tree_sitter::{Node, QueryCursor, StreamingIterator};
 
-use crate::cols::{to_u32, utf16_col};
+use crate::cols::{to_u32, utf16_at, utf16_col, utf16_len};
 use crate::lang::{Exports, Role, Tags};
 use crate::Lang;
 
@@ -25,15 +25,48 @@ pub struct Symbol {
     pub exported: Option<bool>,
 }
 
-impl Symbol {
-    /// Whether another of `all` holds this one.
-    #[must_use]
-    pub fn is_nested(&self, all: &[Self]) -> bool {
-        let span = (self.line, self.end_line);
-        all.iter().any(|o| {
-            (o.line, o.end_line) != span && o.line <= self.line && self.end_line <= o.end_line
-        })
+/// For each of `all`, whether another of them, with other lines, holds it. Sorted by first line
+/// once, then one pass: a symbol is held when one that starts earlier ends no sooner, or one that
+/// starts on its line ends later.
+#[must_use]
+pub fn nested(all: &[Symbol]) -> Vec<bool> {
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_unstable_by_key(|&i| (all[i].line, std::cmp::Reverse(all[i].end_line)));
+    let mut out = vec![false; all.len()];
+    // The latest end among symbols starting before the current line.
+    let mut before: Option<u32> = None;
+    let mut at = 0;
+    while at < order.len() {
+        let line = all[order[at]].line;
+        let group = order[at..]
+            .iter()
+            .take_while(|&&i| all[i].line == line)
+            .count();
+        let widest = all[order[at]].end_line;
+        for &i in &order[at..at + group] {
+            let end = all[i].end_line;
+            out[i] = end < widest || before.is_some_and(|b| b >= end);
+        }
+        before = Some(before.map_or(widest, |b| b.max(widest)));
+        at += group;
     }
+    out
+}
+
+/// A file's definitions: the query's, and for SQL those only its text shows (the grammar drops
+/// many PL/pgSQL bodies).
+pub(crate) fn definitions(
+    tags: &Tags,
+    lang: Lang,
+    root: Node,
+    source: &str,
+    exported: Option<&Exported>,
+) -> Vec<Symbol> {
+    let mut found = collect(tags, root, source, exported);
+    if lang == Lang::Sql {
+        sql_by_text(source, &mut found);
+    }
+    found
 }
 
 /// The node's source text.
@@ -304,6 +337,7 @@ pub(crate) fn sql_by_text(source: &str, found: &mut Vec<Symbol>) {
         return;
     };
     let lines: Vec<&str> = source.split('\n').collect();
+    let started: HashSet<u32> = found.iter().map(|s| s.line).collect();
     let mut at = 0;
     while at < lines.len() {
         let Some(c) = create.captures(lines[at]) else {
@@ -317,15 +351,15 @@ pub(crate) fn sql_by_text(source: &str, found: &mut Vec<Symbol>) {
             (_, Some(_)) => "trigger",
             _ => "function",
         };
-        if let Some(name) = c.get(3).filter(|_| !found.iter().any(|s| s.line == line)) {
-            let col = |byte: usize| to_u32(lines[at][..byte].encode_utf16().count());
+        if let Some(name) = c.get(3).filter(|_| !started.contains(&line)) {
+            let col = |byte: usize| utf16_at(lines[at], byte);
             found.push(Symbol {
                 name: name.as_str().to_owned(),
                 kind,
                 line,
                 start_col: 0,
                 end_line: to_u32(end + 1),
-                end_col: to_u32(lines[end].encode_utf16().count()),
+                end_col: utf16_len(lines[end]),
                 name_line: line,
                 name_col: col(name.start()),
                 exported: None,
@@ -373,8 +407,85 @@ fn sql_statement_end(lines: &[&str], from: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::unquote;
+    use super::{nested, sql_by_text, to_u32, unquote, Symbol};
     use crate::{analyze, local_definition, Format, Lang};
+    use std::fmt::Write as _;
+
+    fn spanning(line: u32, end_line: u32) -> Symbol {
+        Symbol {
+            name: String::new(),
+            kind: "function",
+            line,
+            start_col: 0,
+            end_line,
+            end_col: 0,
+            name_line: line,
+            name_col: 0,
+            exported: None,
+        }
+    }
+
+    #[test]
+    fn a_symbol_is_nested_when_another_with_other_lines_holds_it() {
+        let all: Vec<Symbol> = [
+            (1, 10),
+            (2, 4),
+            (2, 4),
+            (3, 3),
+            (4, 8),
+            (10, 12),
+            (1, 10),
+            (11, 11),
+        ]
+        .into_iter()
+        .map(|(a, b)| spanning(a, b))
+        .collect();
+        let brute: Vec<bool> = all
+            .iter()
+            .map(|s| {
+                all.iter().any(|o| {
+                    (o.line, o.end_line) != (s.line, s.end_line)
+                        && o.line <= s.line
+                        && s.end_line <= o.end_line
+                })
+            })
+            .collect();
+        assert_eq!(nested(&all), brute);
+        assert_eq!(brute, [false, true, true, true, true, false, false, true]);
+    }
+
+    #[test]
+    fn a_file_of_many_symbols_is_told_apart_in_one_pass() {
+        // 200,000 one-line declarations side by side and one around them all: a scan of every
+        // other symbol for each would be 4e10 comparisons.
+        let mut all: Vec<Symbol> = (1..=200_000).map(|l| spanning(l, l)).collect();
+        all.push(spanning(1, 200_000));
+        let found = nested(&all);
+        assert!(found[..200_000].iter().all(|n| *n));
+        assert!(!found[200_000]);
+    }
+
+    #[test]
+    fn a_create_the_grammar_lost_is_added_once_in_one_pass() {
+        // 100,000 functions the grammar found and 100,000 it lost, side by side: a scan of what
+        // was found for each would be 1e10 comparisons.
+        let mut source = String::new();
+        for i in 0..200_000 {
+            let _ = writeln!(
+                source,
+                "create function f{i}() returns int as $$ select 1 $$;"
+            );
+        }
+        let mut found: Vec<Symbol> = (1..=200_000).step_by(2).map(|l| spanning(l, l)).collect();
+        sql_by_text(&source, &mut found);
+        assert_eq!(found.len(), 200_000);
+        assert!(found
+            .iter()
+            .enumerate()
+            .all(|(i, s)| s.line == to_u32(i + 1)));
+        assert_eq!(found[0].name, "", "a line the grammar had keeps its own");
+        assert_eq!(found[1].name, "f1");
+    }
 
     #[test]
     fn unquote_takes_one_quote_off_each_end() {

@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import { onTestClock, wait } from "~/shared/lib/test-clock";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import { Store } from "~/shared/state/service";
 import type { NavigationApi, NavigationEnvironment, NavigationSlice } from "./navigation-service";
 import { NavigationService } from "./navigation-service";
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+onTestClock();
 
 const file = (name: string) =>
   ({
@@ -59,14 +61,11 @@ function setUp(search = "") {
     overlay: null,
     settingsOpen: false,
     settingsPage: "appearance",
-    reviewOpen: false,
-    prOpen: false,
-    agentOpen: false,
-    peopleOpen: false,
+    beside: null,
+    page: "files",
     narrow: false,
     sidebar: true,
     focusMode: false,
-    commitsOpen: false,
   });
   const opened: number[] = [];
   /** What was asked of the review, in order. */
@@ -75,7 +74,7 @@ function setUp(search = "") {
     openFile: (index: number) => {
       opened.push(index);
       steps.push(`open ${store.get().files[index].name}`);
-      store.set({ current: index, prOpen: false, commitsOpen: false });
+      store.set({ current: index, page: "files" });
     },
     showWholeFile: async (path: string) => {
       steps.push(`whole ${path}`);
@@ -83,7 +82,7 @@ function setUp(search = "") {
     },
   };
   const browser = fakeBrowser(search);
-  const manager = { add: () => "" } as unknown as ToastManager;
+  const { manager } = fakeToasts();
   const navigation = new NavigationService(
     store,
     review,
@@ -177,9 +176,9 @@ test("an address with a panel opens it, and Back to one without closes it", asyn
   entries.length = 0;
   await land("?file=a.ts&panel=pr");
   expect(store.get().settingsOpen).toBe(false);
-  expect(store.get().prOpen).toBe(true);
+  expect(store.get().page).toBe("overview");
   await land("?file=a.ts");
-  expect(store.get().prOpen).toBe(false);
+  expect(store.get().page).toBe("files");
   // History moved the page: nothing is pushed or gone back to in answer.
   expect(entries.filter((e) => !e.url.startsWith("replace"))).toEqual([]);
   navigation.dispose();
@@ -188,39 +187,39 @@ test("an address with a panel opens it, and Back to one without closes it", asyn
 test("an address with a page over a file opens on the page, the file ready under it", async () => {
   const { navigation, store } = setUp("?file=b.ts&panel=pr");
   await navigation.applyUrl();
-  expect(store.get()).toMatchObject({ prOpen: true, current: 1 });
+  expect(store.get()).toMatchObject({ page: "overview", current: 1 });
   navigation.dispose();
 });
 
 test("a page picked while the review loads stays, over the one the address names", async () => {
   const picked = setUp("?file=b.ts");
-  picked.store.set({ commitsOpen: true });
+  picked.store.set({ page: "commits" });
   await picked.navigation.applyUrl();
-  expect(picked.store.get()).toMatchObject({ commitsOpen: true, current: 1 });
+  expect(picked.store.get()).toMatchObject({ page: "commits", current: 1 });
   picked.navigation.dispose();
 
   // From the page the address opened on, back to the code.
   const left = setUp("?file=b.ts&panel=pr");
-  left.store.set({ prOpen: true });
-  left.store.set({ prOpen: false });
+  left.store.set({ page: "overview" });
+  left.store.set({ page: "files" });
   await left.navigation.applyUrl();
-  expect(left.store.get()).toMatchObject({ prOpen: false, current: 1 });
+  expect(left.store.get()).toMatchObject({ page: "files", current: 1 });
   left.navigation.dispose();
 });
 
 test("a panel closed after you moved underneath leaves you where you are", async () => {
   const { navigation, store, entries } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ prOpen: true });
+  store.set({ page: "overview" });
   store.set({ current: 1 });
   entries.length = 0;
-  store.set({ prOpen: false });
+  store.set({ page: "files" });
   expect(entries.map((e) => e.url)).toEqual(["replace /r/abc/?file=b.ts"]);
   // Loaded straight onto a panel, there is no entry to go back to either.
   const direct = setUp("?file=a.ts&panel=pr");
   await direct.navigation.applyUrl();
   direct.entries.length = 0;
-  direct.store.set({ prOpen: false });
+  direct.store.set({ page: "files" });
   expect(direct.entries.map((e) => e.url)).toEqual(["replace /r/abc/?file=a.ts"]);
   navigation.dispose();
   direct.navigation.dispose();
@@ -229,10 +228,10 @@ test("a panel closed after you moved underneath leaves you where you are", async
 test("a jump made as a panel closes stays, and Back returns to where the panel opened", async () => {
   const { navigation, store, opened, environment, land, entries } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ prOpen: true });
+  store.set({ page: "overview" });
   entries.length = 0;
   // A comment picked on the overview: the page closes, then its file and line.
-  store.set({ prOpen: false });
+  store.set({ page: "files" });
   store.set({ current: 1, cursor: { side: "additions", line: 9 }, focused: "d" });
   expect(entries.map((e) => e.url)).toEqual(["go -1"]);
   opened.length = 0;
@@ -253,8 +252,8 @@ test("a panel closed with nothing picked adds no entry, and leaves the comment y
   const { navigation, store, opened, environment, land, entries } = setUp("?file=a.ts");
   await navigation.applyUrl();
   store.set({ focused: "d" });
-  store.set({ prOpen: true });
-  store.set({ prOpen: false });
+  store.set({ page: "overview" });
+  store.set({ page: "files" });
   entries.length = 0;
   opened.length = 0;
   Object.assign(environment.history, { state: { depth: 0 } });
@@ -268,9 +267,9 @@ test("a panel closed with nothing picked adds no entry, and leaves the comment y
 test("a jump from under a panel closes it, and its entry is made once the panel's is gone", async () => {
   const { navigation, store, environment, land, entries } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ prOpen: true });
+  store.set({ page: "overview" });
   entries.length = 0;
-  store.set({ prOpen: false });
+  store.set({ page: "files" });
   navigation.openLocation({ path: "elsewhere/c.ts", line: 2 });
   // Nothing is pushed on the entry about to be left.
   expect(entries.map((e) => e.url)).toEqual(["go -1"]);
@@ -279,7 +278,7 @@ test("a jump from under a panel closes it, and its entry is made once the panel'
   Object.assign(environment.history, { state: { depth: 0 } });
   await land("?file=a.ts");
   expect(store.get().browse?.path).toBe("elsewhere/c.ts");
-  expect(store.get().prOpen).toBe(false);
+  expect(store.get().page).toBe("files");
   expect(entries.at(-1)?.url).toBe("push /r/abc/?open=elsewhere/c.ts&line=2");
   navigation.dispose();
 });
@@ -289,7 +288,7 @@ test("a file, a line and a symbol go to the code, and the pane beside it stays u
     for (const jump of ["file", "line", "symbol"]) {
       const { navigation, store, opened } = setUp("?file=a.ts");
       await navigation.applyUrl();
-      store.set({ prOpen: true, reviewOpen: true, narrow });
+      store.set({ page: "overview", beside: "comments", narrow });
       opened.length = 0;
       if (jump === "file") navigation.goToFile(1);
       else if (jump === "line") await navigation.goToLine(1, "deletions", 3);
@@ -298,8 +297,8 @@ test("a file, a line and a symbol go to the code, and the pane beside it stays u
           { name: "f", kind: "function", line: 1, nameLine: 1, endLine: 2 } as never,
           "deletions",
         );
-      expect(store.get().prOpen).toBe(false);
-      expect(store.get().reviewOpen).toBe(!narrow);
+      expect(store.get().page).toBe("files");
+      expect(store.get().beside).toBe(narrow ? null : "comments");
       expect(opened.length).toBeGreaterThan(0);
       navigation.dispose();
     }
@@ -308,17 +307,17 @@ test("a file, a line and a symbol go to the code, and the pane beside it stays u
 test("search opens in the left pane, over nothing, and brings the pane back when it was away", async () => {
   const { navigation, store } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ sidebar: false, reviewOpen: true });
+  store.set({ sidebar: false, beside: "comments" });
   navigation.openSearch();
-  expect(store.get()).toMatchObject({ searchOpen: true, sidebar: true, reviewOpen: true });
+  expect(store.get()).toMatchObject({ searchOpen: true, sidebar: true, beside: "comments" });
   navigation.dispose();
 });
 
 test("a way back the browser dropped doesn't swallow your own Back", async () => {
   const { navigation, store, environment, land } = setUp("?file=a.ts");
   await navigation.applyUrl();
-  store.set({ prOpen: true });
-  store.set({ prOpen: false });
+  store.set({ page: "overview" });
+  store.set({ page: "files" });
   await wait(1050);
   store.set({ current: 1 });
   Object.assign(environment.history, { state: { depth: 0 } });

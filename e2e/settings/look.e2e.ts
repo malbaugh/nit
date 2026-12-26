@@ -21,23 +21,21 @@ function installTheme(home: string) {
 test("a theme your editor has installed is picked by its name, and colours the page and the code from the first frame", async ({
   nit,
   shop,
-  app,
-  screen,
-  browser,
+  page,
 }) => {
   installTheme(nit.home);
   const repo = await shop.open({ "a.ts": "const a = 1;\n" }, { "a.ts": "const a = 2;\n" });
-  await app.open(`${nit.url}/settings?page=appearance`);
-  await screen.getByRole("button", { name: "Dark", exact: true }).click();
-  await screen.getByRole("combobox", { name: "dark theme" }).click();
-  await screen.getByRole("option", { name: "Acme Dusk" }).click();
-  const page = () => browser.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--page"));
-  await expect.poll(page).toBe("#102030");
+  await page.goto(`${nit.url}/settings?page=appearance`);
+  await page.getByRole("button", { name: "Dark", exact: true }).click();
+  await page.getByRole("combobox", { name: "dark theme" }).click();
+  await page.getByRole("option", { name: "Acme Dusk" }).click();
+  const pageColour = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--page"));
+  await expect.poll(pageColour).toBe("#102030");
 
   await shop.review(repo);
-  expect(await page()).toBe("#102030");
+  expect(await pageColour()).toBe("#102030");
   const keyword = () =>
-    browser.evaluate(() => {
+    page.evaluate(() => {
       const root = document.querySelector("[data-diff-scroll] diffs-container")?.shadowRoot;
       const word = [...(root?.querySelectorAll("[data-line] span") ?? [])].find((el) => el.textContent === "const");
       return word ? getComputedStyle(word).color : "none";
@@ -48,21 +46,19 @@ test("a theme your editor has installed is picked by its name, and colours the p
 test("colour vision and reduced motion are on the page at once, and still after a reload", async ({
   nit,
   shop,
-  app,
-  screen,
-  browser,
+  page,
 }) => {
   await shop.open({ "a.ts": "a\n" }, { "a.ts": "b\n" });
-  await app.open(`${nit.url}/settings?page=appearance`);
+  await page.goto(`${nit.url}/settings?page=appearance`);
   const look = () =>
-    browser.evaluate(() => {
+    page.evaluate(() => {
       const { vision, motion } = document.documentElement.dataset;
       return `${vision} ${motion}`;
     });
-  await screen.getByRole("combobox", { name: "Colour vision" }).click();
-  await screen.getByRole("option", { name: "Red–green" }).click();
-  await screen.getByRole("switch", { name: "Reduce motion" }).click();
+  await page.getByRole("combobox", { name: "Colour vision" }).click();
+  await page.getByRole("option", { name: "Red–green" }).click();
+  await page.getByRole("switch", { name: "Reduce motion" }).click();
   await expect.poll(look).toBe("red-green less");
-  await browser.reload();
+  await page.reload();
   await expect.poll(look).toBe("red-green less");
 });

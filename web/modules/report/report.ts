@@ -14,7 +14,7 @@ const LONGEST_ADDRESS = 7_500;
 export type System = { version: string; os: string; arch: string };
 
 /** This nit and its machine, as the page came with them (`page.rs`): known with the server gone, too. */
-export const systemHere = (): System | null => (window as { nitSystem?: System }).nitSystem ?? null;
+export const systemHere = (): System | null => window.nitSystem ?? null;
 
 export type Problem = {
   said: string;
@@ -73,7 +73,7 @@ export function browserName(agent: string) {
 }
 
 const ARCHES: Record<string, string> = { aarch64: "arm64", x86_64: "x64" };
-export const systemName = (s: System) => `${s.os} (${ARCHES[s.arch] ?? s.arch})`;
+const systemName = (s: System) => `${s.os} (${ARCHES[s.arch] ?? s.arch})`;
 
 /** A reason as a sentence of its own. nit's name keeps its small letter. */
 export const asSentence = (reason: string) =>

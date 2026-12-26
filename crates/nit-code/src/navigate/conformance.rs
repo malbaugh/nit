@@ -19,9 +19,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use super::tests::git;
 use super::Navigator;
+use crate::tokendiff::Noise;
 use nit_app::types::Side;
 
 const SCENARIOS: [&str; 7] = [
@@ -35,29 +36,27 @@ const SCENARIOS: [&str; 7] = [
 ];
 const DEFINITIONS: [&str; 5] = ["imported", "alias", "reexport", "shadow", "method"];
 
-/// The language server each language's cells fall back to (`lsp::adapters`).
-const SERVERS: [(&str, &str); 12] = [
-    ("cpp", "clangd"),
-    ("csharp", "csharp-ls"),
-    ("go", "gopls"),
-    ("java", "jdtls"),
+const TS_SERVER: &str = "TypeScript's (tsc --lsp) or typescript-language-server";
+
+/// Each language's fixture, the language server its cells are asked of (`lsp::adapters`, by
+/// id; none for one the server column doesn't ask), and that server as the grid names it.
+const LANGUAGES: [(&str, Option<&str>, &str); 12] = [
+    ("cpp", Some("cpp"), "clangd"),
+    ("csharp", Some("csharp"), "csharp-ls"),
+    ("go", Some("go"), "gopls"),
+    ("java", Some("java"), "jdtls"),
+    ("javascript", Some("typescript"), TS_SERVER),
     (
-        "javascript",
-        "TypeScript's (tsc --lsp) or typescript-language-server",
+        "php",
+        Some("php"),
+        "Phpactor (or Intelephense, if installed)",
     ),
-    ("php", "Phpactor (or Intelephense, if installed)"),
-    ("python", "basedpyright or pyright"),
-    ("ruby", "Solargraph"),
-    ("rust", "rust-analyzer"),
-    (
-        "tsx",
-        "TypeScript's (tsc --lsp) or typescript-language-server",
-    ),
-    (
-        "typescript",
-        "TypeScript's (tsc --lsp) or typescript-language-server",
-    ),
-    ("zig", "zls"),
+    ("python", Some("python"), "basedpyright or pyright"),
+    ("ruby", Some("ruby"), "Solargraph"),
+    ("rust", Some("rust"), "rust-analyzer"),
+    ("tsx", Some("typescript"), TS_SERVER),
+    ("typescript", Some("typescript"), TS_SERVER),
+    ("zig", None, "zls"),
 ];
 
 #[derive(Default)]
@@ -69,24 +68,6 @@ struct Marks {
     /// (path, line, name, exported)
     visibility: Vec<(String, u32, String, bool)>,
     na: BTreeSet<String>,
-}
-
-fn git(root: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap()
 }
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -218,17 +199,7 @@ async fn row(lang_dir: &Path) -> BTreeMap<&'static str, String> {
             let got = nav
                 .definition(name, path, Side::Additions, *line, &patch)
                 .await;
-            let got: Vec<(String, u32)> = got
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|l| {
-                    (
-                        l["path"].as_str().unwrap_or_default().to_owned(),
-                        u32::try_from(l["line"].as_u64().unwrap_or(0)).unwrap(),
-                    )
-                })
-                .collect();
+            let got: Vec<(String, u32)> = got.into_iter().map(|l| (l.path, l.line)).collect();
             match got.first() {
                 None => "none".to_owned(),
                 Some(_) if got.iter().all(|g| want.contains(g)) => "ok".to_owned(),
@@ -270,7 +241,7 @@ async fn row(lang_dir: &Path) -> BTreeMap<&'static str, String> {
                 "ok".to_owned()
             }
         } else {
-            let noise = nav.noise_hunks(&patch, &["layout"]).await;
+            let noise = nav.noise_hunks(&patch, &[Noise::Layout]).await;
             let changed: Vec<&str> = patch
                 .lines()
                 .filter_map(|l| l.strip_prefix("+++ b/"))
@@ -305,7 +276,7 @@ async fn every_language_in_every_situation() {
         SCENARIOS.join(" | ")
     );
     let _ = writeln!(table, "|---|{}---|", "---|".repeat(SCENARIOS.len()));
-    for (lang, server) in SERVERS {
+    for (lang, _, server) in LANGUAGES {
         let dir = base.join(lang);
         assert!(dir.is_dir(), "no fixture for {lang}");
         let cells = row(&dir).await;
@@ -325,27 +296,17 @@ async fn every_language_in_every_situation() {
 
 /// The language-server column: each installed server asked the same definition questions as
 /// nit's own reading. Which servers are installed differs by machine, so it prints its grid
-/// rather than comparing one: `cargo test -p nit conformance -- --ignored --nocapture`.
+/// rather than comparing one: `cargo test -p nit-code conformance -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore = "starts the language servers installed here"]
 async fn every_language_server_in_every_situation() {
-    use nit_lsp::code_intel::{Answer, CodeIntel};
+    use nit_lsp::code_intel::Answer;
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance");
-    let by_lang = [
-        ("cpp", "cpp"),
-        ("csharp", "csharp"),
-        ("go", "go"),
-        ("java", "java"),
-        ("javascript", "typescript"),
-        ("php", "php"),
-        ("python", "python"),
-        ("ruby", "ruby"),
-        ("rust", "rust"),
-        ("tsx", "typescript"),
-        ("typescript", "typescript"),
-    ];
     println!("| language | {} |", DEFINITIONS.join(" | "));
-    for (lang, id) in by_lang {
+    for (lang, id) in LANGUAGES
+        .iter()
+        .filter_map(|&(lang, id, _)| Some((lang, id?)))
+    {
         let dir = base.join(lang);
         let (repo, _) = setup(&dir);
         let root = repo.path();
@@ -353,7 +314,7 @@ async fn every_language_server_in_every_situation() {
         let Some(adapter) = nit_lsp::adapters().into_iter().find(|a| a.id == id) else {
             continue;
         };
-        if (adapter.find)(root).is_empty() {
+        if (adapter.find)(root).is_none() {
             println!("| {lang} | not installed |");
             continue;
         }

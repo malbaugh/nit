@@ -5,9 +5,10 @@ import { FileCoReview, useFileCoReview } from "~/modules/ai/ui/FileCoReview";
 import { changedLines } from "~/modules/review/lines";
 import { enclosingSymbolsOf, INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf } from "~/modules/review/review-service";
-import { disposableTimeout, scheduleAtNextFrame } from "~/shared/lib/async";
-import { type Outline, useImpact, useOutline } from "~/shared/server/query";
-import type { ImpactSymbol, Side } from "~/shared/server/types";
+import { scheduleAtNextFrame } from "~/shared/lib/async";
+import { counted } from "~/shared/lib/words";
+import type { ImpactSymbol } from "~/shared/server/code";
+import type { Side } from "~/shared/server/wire";
 import { IClipboardService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
@@ -17,9 +18,10 @@ import { Field } from "~/ui/Field";
 import { fuzzyMatch, paintMatches } from "~/ui/fuzzy-match";
 import { ArrowRight, Copy, Funnel, List, Search } from "~/ui/icons";
 import { type MenuItem, RightClick } from "~/ui/Menu";
+import { useHeld } from "~/ui/marks";
 import { TextSegmented } from "~/ui/Segmented";
 import { ILookupService } from "../lookup-service";
-import { buildOutline, type Entry, jumpTarget } from "../outline-model";
+import { buildOutline, type Entry, jumpTarget, type Outline, useImpact, useOutline } from "../outline-model";
 
 /**
  * One letter per kind, on a chip of its colour as editors draw symbol icons: legible on the panel
@@ -64,7 +66,7 @@ function symbolMenu(target: Element, lookups: ILookupService, clipboard: IClipbo
         </>
       ),
       icon: <List />,
-      keys: "g r",
+      action: "references",
       run: () => {
         go();
         void lookups.lookUp("references", { name });
@@ -87,7 +89,7 @@ const HELD_MS = 200;
  * outside the review, its symbols alone. */
 function outlineOf(file: FileDiffMetadata | undefined, outline: Outline | undefined) {
   if (!outline) return null;
-  if (!file) return buildOutline(outline.new ?? [], null, new Set(), new Set());
+  if (!file) return buildOutline(outline.new ?? [], null, [], []);
   const { added, removed: gone } = changedLines(file);
   return buildOutline(outline.new ?? [], file.type === "new" ? [] : outline.old, added, gone);
 }
@@ -423,8 +425,8 @@ function SymbolList({
 
 /** Where a declaration is still used that this change doesn't touch, in words. */
 function usedBy(used: ImpactSymbol, removed: boolean) {
-  const lines = `${used.uses} ${used.uses === 1 ? "line" : "lines"}`;
-  const files = `${used.files} ${used.files === 1 ? "file" : "files"}`;
+  const lines = `${counted(used.uses, "line")}`;
+  const files = `${counted(used.files, "file")}`;
   const how = used.ambiguous ? " (by name)" : used.byString ? " (where SQL or a string names it)" : "";
   return `${removed ? "still used" : "used"} on ${lines} in ${files} this change doesn't touch${how}`;
 }
@@ -503,23 +505,3 @@ const Uses = ({ n, removed }: { n: number; removed: boolean }) => (
     <span className="sr-only"> uses outside this change</span>
   </span>
 );
-
-/**
- * `value`, or while it is null the last one that wasn't, for at most `ms`: what is on screen stays
- * through a short wait, and a long one is said. The caller tells the two apart by identity.
- */
-export function useHeld<T>(value: T | null, ms: number): T | null {
-  const [last, setLast] = useState(() => value);
-  if (value !== null && value !== last) setLast(() => value);
-  const [waited, setWaited] = useState(false);
-  const isWaiting = value === null;
-  useEffect(() => {
-    if (!isWaiting) return;
-    const wait = disposableTimeout(() => setWaited(true), ms);
-    return () => {
-      wait.dispose();
-      setWaited(false);
-    };
-  }, [isWaiting, ms]);
-  return value ?? (waited ? null : last);
-}

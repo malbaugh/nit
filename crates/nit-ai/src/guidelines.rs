@@ -12,6 +12,13 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::prompt::{squash, utf16_len, utf16_prefix};
+use nit_app::types::JobGuidelines;
+use nit_code::patch::additions;
 
 /// Where guideline files live in a checkout, as gitignore-style patterns. A review never reads
 /// these from the checkout.
@@ -43,12 +50,6 @@ pub fn is_guideline_file(path: &str) -> bool {
     });
     FILES.as_ref().is_none_or(|files| files.is_match(path))
 }
-use std::sync::LazyLock;
-
-use regex::Regex;
-
-use nit_app::types::JobGuidelines;
-
 /// One guideline file, as read at the base branch.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Guideline {
@@ -92,23 +93,6 @@ const INLINE_EACH: usize = 16_000;
 /// How to read the block, kept with the block so every prompt that includes it says the same.
 const GUIDELINES_NOTE: &str = "The project's rules, read from the base branch. They win over the copies in the checkout, which this pull request may edit. A nearer directory's guidance overrides the root's.";
 
-/// A string's length in UTF-16 units, as the page counts it: what the budgets are in.
-pub(crate) fn utf16_len(s: &str) -> usize {
-    s.encode_utf16().count()
-}
-
-/// `s.slice(0, n)` as JavaScript counts: at most `n` UTF-16 units, never splitting a character.
-pub(crate) fn utf16_prefix(s: &str, n: usize) -> &str {
-    let mut units = 0;
-    for (i, c) in s.char_indices() {
-        units += c.len_utf16();
-        if units > n {
-            return &s[..i];
-        }
-    }
-    s
-}
-
 /// `localeCompare` for paths: case-insensitive, lowercase before uppercase on a tie.
 // Not ICU collation: punctuation like `_` sorts by byte. Only breaks rank ties.
 fn locale_cmp(a: &str, b: &str) -> Ordering {
@@ -121,28 +105,6 @@ fn locale_cmp(a: &str, b: &str) -> Ordering {
 fn specificity(glob: &str) -> usize {
     let literal = glob.split(['*', '?', '[', '{']).next().unwrap_or_default();
     literal.split('/').filter(|s| !s.is_empty()).count()
-}
-
-static DIFF_GIT: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?mR)^diff --git a/(.+?) b/(.+)$").ok());
-
-/// The files a patch changes, in order: new side (a deleted file's old path).
-#[must_use]
-pub fn changed_paths(patch: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let Some(re) = DIFF_GIT.as_ref() else {
-        return out;
-    };
-    let mut seen = HashSet::new();
-    for m in re.captures_iter(patch) {
-        let p = m
-            .get(if &m[2] == "/dev/null" { 1 } else { 2 })
-            .map_or("", |g| g.as_str());
-        if seen.insert(p) {
-            out.push(p.to_owned());
-        }
-    }
-    out
 }
 
 /// The directory guideline files that could apply to `path`, from the root down, with their depth.
@@ -277,6 +239,25 @@ async fn git(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Every file `git_ref` has.
+async fn tree(root: &Path, git_ref: &str) -> Vec<String> {
+    // NUL between names: a line each would come quoted for any letter outside ASCII.
+    git(root, &["ls-tree", "-r", "-z", "--name-only", git_ref])
+        .await
+        .unwrap_or_default()
+        .split('\0')
+        .map(str::to_string)
+        .collect()
+}
+
+/// A file as `git_ref` has it; none when it has no such file.
+async fn read_at(root: &Path, git_ref: &str, path: String) -> Option<String> {
+    nit_repo::git::read_at_ref(root, git_ref, &path)
+        .await
+        .ok()
+        .flatten()
+}
+
 pub async fn load_guidelines(root: &Path, git_ref: &str, changed: &[String]) -> Guidelines {
     // The branch can move during a review; its commit can't, so every file is read at that.
     // Not cached by commit: a review reads a few dozen small files.
@@ -295,18 +276,8 @@ pub async fn load_guidelines(root: &Path, git_ref: &str, changed: &[String]) -> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(git_ref);
-    // NUL between names: a line each would come quoted for any letter outside ASCII.
-    let listing = git(root, &["ls-tree", "-r", "-z", "--name-only", sha])
-        .await
-        .unwrap_or_default();
-    let tree: Vec<String> = listing.split('\0').map(str::to_string).collect();
-    let (inline, indexed) = select(&tree, changed, |p: String| async move {
-        nit_repo::git::read_at_ref(root, sha, &p)
-            .await
-            .ok()
-            .flatten()
-    })
-    .await;
+    let tree = tree(root, sha).await;
+    let (inline, indexed) = select(&tree, changed, |p| read_at(root, sha, p)).await;
     Guidelines {
         inline,
         indexed,
@@ -320,11 +291,9 @@ const MOST_GUIDELINE_FILES: usize = 300;
 /// Every guideline file `git_ref` has, whichever files it applies to: a rule scoped away from
 /// the changed files may still name what the change does.
 pub async fn every_guideline(root: &Path, git_ref: &str) -> Vec<Guideline> {
-    let listing = git(root, &["ls-tree", "-r", "-z", "--name-only", git_ref])
+    let paths: Vec<String> = tree(root, git_ref)
         .await
-        .unwrap_or_default();
-    let paths: Vec<String> = listing
-        .split('\0')
+        .into_iter()
         .filter(|p| {
             is_guideline_file(p)
                 && Path::new(p)
@@ -332,15 +301,8 @@ pub async fn every_guideline(root: &Path, git_ref: &str) -> Vec<Guideline> {
                     .is_some_and(|e| e.eq_ignore_ascii_case("md"))
         })
         .take(MOST_GUIDELINE_FILES)
-        .map(str::to_owned)
         .collect();
-    let read = |p: String| async move {
-        nit_repo::git::read_at_ref(root, git_ref, &p)
-            .await
-            .ok()
-            .flatten()
-    };
-    let texts = read_all(&read, &paths).await;
+    let texts = read_all(&|p| read_at(root, git_ref, p), &paths).await;
     paths
         .into_iter()
         .filter_map(|path| {
@@ -373,7 +335,9 @@ where
 /// A guideline nit wants, before it's read: the changed files it covers, and how narrowly.
 struct Want {
     path: String,
+    /// In the order they were added; `listed` holds the same, to look up.
     scope: Vec<String>,
+    listed: HashSet<String>,
     depth: f64,
 }
 
@@ -392,29 +356,40 @@ impl Want {
     }
 }
 
-/// Adds `scope` to the guideline at `path`, if it exists, keeping the narrowest depth seen.
-fn want(wanted: &mut Vec<Want>, exists: &HashSet<&str>, path: &str, scope: &[String], depth: f64) {
-    if !exists.contains(path) || scope.is_empty() {
-        return;
-    }
-    let i = wanted
-        .iter()
-        .position(|w| w.path == path)
-        .unwrap_or_else(|| {
-            wanted.push(Want {
+/// The guidelines nit wants, in the order first wanted, each found by its path.
+#[derive(Default)]
+struct Wanted {
+    list: Vec<Want>,
+    at: HashMap<String, usize>,
+}
+
+impl Wanted {
+    /// Adds `scope` to the guideline at `path`, if it exists, keeping the narrowest depth seen.
+    fn add(&mut self, exists: &HashSet<&str>, path: &str, scope: &[String], depth: f64) {
+        if !exists.contains(path) || scope.is_empty() {
+            return;
+        }
+        let i = *self.at.entry(path.to_owned()).or_insert_with(|| {
+            self.list.push(Want {
                 path: path.to_string(),
                 scope: Vec::new(),
+                listed: HashSet::new(),
                 depth,
             });
-            wanted.len() - 1
+            self.list.len() - 1
         });
-    let w = &mut wanted[i];
-    for s in scope {
-        if !w.scope.contains(s) {
-            w.scope.push(s.clone());
+        let w = &mut self.list[i];
+        for s in scope {
+            if w.listed.insert(s.clone()) {
+                w.scope.push(s.clone());
+            }
         }
+        w.depth = w.depth.max(depth);
     }
-    w.depth = w.depth.max(depth);
+
+    fn has(&self, path: &str) -> bool {
+        self.at.contains_key(path)
+    }
 }
 
 /// Which changed files a rule file covers by its frontmatter globs, how narrowly, and its body.
@@ -477,26 +452,14 @@ where
     let exists: HashSet<&str> = tree.iter().map(String::as_str).collect();
     // depth = how narrowly a guideline targets these files (directory depth, or a glob's literal
     // depth); its rank weighs that by how much of the change it covers.
-    let mut wanted: Vec<Want> = Vec::new();
+    let mut wanted = Wanted::default();
     for file in changed {
         for (path, depth) in dir_files(file) {
-            want(
-                &mut wanted,
-                &exists,
-                &path,
-                std::slice::from_ref(file),
-                depth,
-            );
+            wanted.add(&exists, &path, std::slice::from_ref(file), depth);
         }
     }
-    want(&mut wanted, &exists, ".cursor/BUGBOT.md", changed, 0.0);
-    want(
-        &mut wanted,
-        &exists,
-        ".github/copilot-instructions.md",
-        changed,
-        0.0,
-    );
+    wanted.add(&exists, ".cursor/BUGBOT.md", changed, 0.0);
+    wanted.add(&exists, ".github/copilot-instructions.md", changed, 0.0);
 
     // Path-scoped rule files: read them all to see their globs. Case-sensitive, as git is.
     #[allow(clippy::case_sensitive_file_extension_comparisons)]
@@ -516,10 +479,11 @@ where
             continue;
         };
         rule_text.insert(path.clone(), body.to_string());
-        want(&mut wanted, &exists, path, &scope, depth);
+        wanted.add(&exists, path, &scope, depth);
     }
 
     let unread: Vec<String> = wanted
+        .list
         .iter()
         .map(|w| w.path.clone())
         .filter(|p| !rule_text.contains_key(p))
@@ -531,7 +495,7 @@ where
     let mut docs: Vec<Guideline> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut imports: Vec<(String, &Want)> = Vec::new();
-    for w in &wanted {
+    for w in &wanted.list {
         let Some(text) = texts.get(&w.path) else {
             continue;
         };
@@ -554,10 +518,11 @@ where
             title,
         });
     }
-    imports.retain(|(p, _)| !seen.contains(p) && !wanted.iter().any(|w| &w.path == p));
+    imports.retain(|(p, _)| !seen.contains(p) && !wanted.has(p));
     let mut to_read: Vec<String> = Vec::new();
+    let mut listed: HashSet<&str> = HashSet::new();
     for (p, _) in &imports {
-        if !to_read.contains(p) {
+        if listed.insert(p) {
             to_read.push(p.clone());
         }
     }
@@ -685,13 +650,6 @@ pub fn guideline_text<'a>(g: &'a Guidelines, path: &str) -> Option<&'a Guideline
     g.inline.iter().chain(&g.indexed).find(|d| d.path == path)
 }
 
-/// Text with every run of whitespace as one space: how nit compares what a model quotes with
-/// what's in a file.
-#[must_use]
-pub fn squash(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// True when `quote` is really in a guideline `file` that applies to `path` (whitespace-insensitive).
 #[must_use]
 pub fn quote_holds(g: &Guidelines, file: &str, quote: &str, path: &str) -> bool {
@@ -720,29 +678,6 @@ pub fn rules_for_files(guidelines: &Guidelines) -> Vec<String> {
         .take(MOST_NAMED)
         .map(|g| format!("{}  {}", g.path, g.title).trim_end().to_owned())
         .collect()
-}
-
-/// The lines a patch adds: `(path, line, text)`.
-fn additions(patch: &str) -> Vec<(String, u64, String)> {
-    let mut out = Vec::new();
-    let (mut file, mut n) = (String::new(), 0u64);
-    for line in patch.lines() {
-        if let Some(p) = line.strip_prefix("+++ ") {
-            p.strip_prefix("b/").unwrap_or(p).clone_into(&mut file);
-        } else if let Some(hunk) = line.strip_prefix("@@ ") {
-            n = hunk
-                .split_whitespace()
-                .find_map(|h| h.strip_prefix('+'))
-                .and_then(|h| h.split(',').next()?.parse().ok())
-                .unwrap_or(0);
-        } else if let Some(text) = line.strip_prefix('+') {
-            out.push((file.clone(), n, text.to_owned()));
-            n += 1;
-        } else if line.starts_with(' ') {
-            n += 1;
-        }
-    }
-    out
 }
 
 /// What added code calls that a rule may be about: `Math.round`, and a method with a name
@@ -793,8 +728,9 @@ fn forbids(line: &str, name: &str) -> bool {
 /// says nothing about this change, and is left out.
 #[must_use]
 pub fn rules_naming(rules: &[Guideline], patch: &str) -> Vec<String> {
-    // Each name the change adds, with where.
+    // Each name the change adds, with where, in the order first added.
     let mut at: Vec<(String, Vec<String>)> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
     for (path, line, text) in additions(patch) {
         let markdown = Path::new(&path)
             .extension()
@@ -804,10 +740,14 @@ pub fn rules_naming(rules: &[Guideline], patch: &str) -> Vec<String> {
         }
         for name in named(&text) {
             let place = format!("{path}:{line}");
-            match at.iter_mut().find(|(n, _)| *n == name) {
-                Some((_, places)) if !places.contains(&place) => places.push(place),
+            match index.get(&name) {
+                // One line adds a name once: its places differ unless it names it twice.
+                Some(&i) if at[i].1.last() != Some(&place) => at[i].1.push(place),
                 Some(_) => {}
-                None => at.push((name, vec![place])),
+                None => {
+                    index.insert(name.clone(), at.len());
+                    at.push((name, vec![place]));
+                }
             }
         }
     }
@@ -1023,16 +963,10 @@ mod tests {
 
     #[test]
     fn small_helpers() {
-        assert_eq!(
-            changed_paths("diff --git a/x b/y\ndiff --git a/x b/y\ndiff --git a/z b/z\n"),
-            ["y", "z"]
-        );
         assert_eq!(specificity("packages/app/src/search/**"), 4);
         assert_eq!(resolve("CLAUDE.md", "AGENTS.md"), "AGENTS.md");
         assert_eq!(resolve("a/b/CLAUDE.md", "../x.md"), "a/x.md");
         assert_eq!(resolve("CLAUDE.md", "../x.md"), "../x.md");
-        assert_eq!(utf16_prefix("a😀b", 2), "a");
-        assert_eq!(squash("  a \n\t b "), "a b");
         assert_eq!(title_of("text\n#   Big  \n", "x/y.md"), "Big");
         assert_eq!(title_of("text", "x/y.md"), "y.md");
     }

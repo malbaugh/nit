@@ -45,9 +45,8 @@ use objc2_web_kit::{
     WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore,
 };
-use serde_json::{json, Value};
 
-/// nit's mark for the menu bar, 18 points at two pixels a point: `docs/logo/menubar.svg`. A
+/// nit's mark for the menu bar, 18 points at two pixels a point: `docs/public/logo/menubar.svg`. A
 /// template image, which the system draws in the menu bar's own colour.
 const ICON: &[u8] = include_bytes!("menubar.png");
 const WIDTH: f64 = 360.0;
@@ -65,22 +64,12 @@ const PLACE: &str = "NSStatusItem Preferred Position Item-0";
 /// The name the page posts its messages to: `webkit.messageHandlers.nit`.
 const MESSAGES: &str = "nit";
 
-/// Asks the server over its socket, as the CLI does (`client.rs`): one line each way.
-fn ask(request: &Value) -> Option<Value> {
-    use std::io::{BufRead, BufReader, Write};
-    let mut stream = std::os::unix::net::UnixStream::connect(crate::daemon::socket().ok()?).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    writeln!(stream, "{request}").ok()?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).ok()?;
-    serde_json::from_str(&line).ok()
-}
-
 /// A link that signs a browser (or the panel's web view) in, then lands on `to`.
 fn link(to: &str) -> Option<String> {
-    ask(&json!({"cmd": "link", "to": to}))?["url"]
-        .as_str()
-        .map(str::to_owned)
+    let to = to.to_owned();
+    crate::link::ask_blocking::<crate::link::Linked>(&crate::link::Request::Link { to })
+        .ok()
+        .map(|l| l.url)
 }
 
 /// The icon's kept place, yours if you dragged it.
@@ -116,7 +105,7 @@ enum Goes {
     Nowhere,
 }
 
-/// `origin` is nit's address as the server says it (`daemon::address`).
+/// `origin` is nit's address as the server says it (`this_nit::address`).
 fn goes(origin: &str, url: &str) -> Goes {
     match url.strip_prefix(origin) {
         Some(path) if path == "/menubar" || path.starts_with("/auth/") => Goes::Panel,
@@ -234,7 +223,9 @@ define_class!(
                     // The server stops, and this process with it (`watch_server`).
                     "stop" => {
                         self.close();
-                        ask(&json!({"cmd": "stop"}));
+                        let _ = crate::link::ask_blocking::<serde::de::IgnoredAny>(
+                            &crate::link::Request::Stop,
+                        );
                     }
                     _ => {}
                 }
@@ -520,7 +511,7 @@ mod tests {
 
     #[test]
     fn only_the_panels_own_page_loads_in_the_panel() {
-        let nit = crate::daemon::address(crate::daemon::DEFAULT_PORT);
+        let nit = crate::this_nit::address(crate::this_nit::DEFAULT_PORT);
         let goes = |path: &str| goes(&nit, &format!("{nit}{path}"));
         assert_eq!(goes("/menubar"), Goes::Panel);
         assert_eq!(goes("/auth/abc?to=/menubar"), Goes::Panel);

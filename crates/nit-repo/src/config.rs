@@ -1,6 +1,6 @@
 //! The user's commands (checkout, editor), layered from config.toml, the repository's .nit.toml
-//! and the environment (`conf.rs` holds the rest of config.toml). The plug points a config can
-//! set are shell commands nit runs instead of its built-ins.
+//! and the environment (`nit_app::conf` holds the rest of config.toml). The plug points a config
+//! can set are shell commands nit runs instead of its built-ins.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -10,13 +10,18 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::git;
-use nit_app::conf::user_config_path;
+use nit_app::conf::file::user_config_path;
 use nit_app::term;
 
 const COMMANDS: [&str; 2] = ["checkout", "editor"];
 
 /// A command and which layer set it, so nit can say where it came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "ConfiguredCommand")
+)]
 pub struct Configured {
     pub run: String,
     pub from: String,
@@ -120,25 +125,43 @@ fn user_config() -> Result<toml::Table, String> {
     }
 }
 
-/// `CommandSettings` as the page reads it: yours (the user file) and the one in effect here.
+/// The commands as configured, for Settings: your config file, and each command in it.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct CommandSettings {
+    file: String,
+    /// The file parses: nit edits it in place, so only one that doesn't can't be written.
+    editable: bool,
+    checkout: CommandSetting,
+    editor: CommandSetting,
+}
+
+/// A command: the value in your config file, and the one in effect here with where it's from.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct CommandSetting {
+    yours: Option<String>,
+    effective: Option<Configured>,
+}
+
+/// [`CommandSettings`], yours (the user file) and the ones in effect in `root`.
 #[must_use]
 pub fn command_settings(root: Option<&Path>) -> Value {
     let parsed = user_config().unwrap_or_default();
     let yours = parsed.get("commands").and_then(toml::Value::as_table);
-    let effective = load_commands(root);
-    let one = |name: &str| {
-        json!({
-            "yours": yours.and_then(|y| y.get(name)).and_then(toml::Value::as_str),
-            "effective": effective.get(name).map(|c| json!({"run": c.run, "from": c.from})),
-        })
+    let mut effective = load_commands(root);
+    let mut one = |name: &str| CommandSetting {
+        yours: (yours
+            .and_then(|y| y.get(name))
+            .and_then(toml::Value::as_str))
+        .map(str::to_owned),
+        effective: effective.remove(name),
     };
-    // nit edits the file in place, so only one that doesn't parse can't be written.
-    let editable = user_config().is_ok();
-    json!({
-        "file": term::tilde(&user_config_path()),
-        "editable": editable,
-        "checkout": one("checkout"),
-        "editor": one("editor"),
+    json!(CommandSettings {
+        file: term::tilde(&user_config_path()),
+        editable: user_config().is_ok(),
+        checkout: one("checkout"),
+        editor: one("editor"),
     })
 }
 
@@ -148,7 +171,7 @@ pub fn command_settings(root: Option<&Path>) -> Value {
 /// # Errors
 /// When a name is unknown or the file can't be written, with a message for the page.
 pub fn save_user_commands(
-    file: &nit_app::conf::ConfigFile,
+    file: &nit_app::conf::file::ConfigFile,
     store: &nit_app::store::Store,
     patch: &serde_json::Map<String, Value>,
 ) -> Result<(), String> {
@@ -227,11 +250,6 @@ fn fill_command(cmd: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
-}
-
 /// How `file` is opened when no editor command is set: VS Code when it is installed (`code`),
 /// else the system's way of opening a file as text. The file may be one the branch under
 /// review brought, so it is never handed to something that would run it. `open` runs a
@@ -268,9 +286,11 @@ fn default_editor(macos: bool, code: bool, file: &Path) -> Result<&'static str, 
 /// # Errors
 /// When the editor command fails, with a message for the page.
 pub async fn open_in_editor(root: &Path, file: &Path, line: u32) -> Result<String, String> {
-    let run = match load_commands(Some(root)).remove("editor") {
-        Some(c) => c.run,
-        None => default_editor(cfg!(target_os = "macos"), on_path("code"), file)?.to_owned(),
+    let run = if let Some(c) = load_commands(Some(root)).remove("editor") {
+        c.run
+    } else {
+        let code = nit_app::env::on_path("code").is_some();
+        default_editor(cfg!(target_os = "macos"), code, file)?.to_owned()
     };
     let file = file.to_string_lossy();
     let line = line.to_string();
@@ -322,26 +342,7 @@ mod tests {
 
     use super::*;
 
-    /// git in `cwd`, unsigned, failing loudly.
-    fn git(cwd: &Path, args: &[&str]) {
-        let out = Command::new("git")
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .current_dir(cwd)
-            .envs([
-                ("GIT_AUTHOR_NAME", "t"),
-                ("GIT_AUTHOR_EMAIL", "t@t"),
-                ("GIT_COMMITTER_NAME", "t"),
-                ("GIT_COMMITTER_EMAIL", "t@t"),
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
+    use crate::git::tests::git;
 
     // One test, because the layers read the process's environment (XDG_CONFIG_HOME and
     // NIT_COMMANDS_CHECKOUT), which tests running in parallel would share.
@@ -444,7 +445,7 @@ mod tests {
         reset();
         let patch = json!({"editor": "cursor -g \"{file}:{line}\"", "checkout": null});
         let store = nit_app::store::Store::at(&d.join("nit.db"), "p:a").unwrap();
-        let file = nit_app::conf::ConfigFile::at(user_config.clone());
+        let file = nit_app::conf::file::ConfigFile::at(user_config.clone());
         save_user_commands(&file, &store, patch.as_object().unwrap()).unwrap();
         let s = command_settings(Some(&work));
         assert_eq!(s["editable"], true);

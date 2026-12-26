@@ -1,6 +1,6 @@
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import { type ReactNode, useMemo } from "react";
-import type { ConflictSide, ConflictVersion } from "~/shared/server/types";
+import type { ConflictSide, ConflictVersion } from "~/shared/server/repo";
 import { LineCounts } from "~/ui/files";
 import { Tooltip } from "~/ui/Tooltip";
 import { about, nameOf, type Operation, SIDE, TINT } from "../sides";

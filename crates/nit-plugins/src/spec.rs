@@ -21,14 +21,25 @@ pub struct Spec {
     pub problems: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "testing", derive(ts_rs::TS), ts(rename = "PluginCommand"))]
 pub struct Command {
     /// `linear.open`: the plugin's name, a dot, and the command's own.
     pub id: String,
     pub title: String,
     pub keys: Vec<String>,
-    /// `review` or `global`.
-    pub when: String,
+    pub when: When,
+}
+
+/// Where a command can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "testing", derive(ts_rs::TS), ts(rename = "PluginWhen"))]
+pub enum When {
+    /// With a review open.
+    Review,
+    /// Anywhere.
+    Global,
 }
 
 /// The fields a spec may have. Those after `options` are for what nit doesn't run yet: they're
@@ -68,7 +79,6 @@ const OPTION_FIELDS: &[&str] = &[
     "get_one",
     "show_if",
 ];
-const WHEN: &[&str] = &["review", "global"];
 
 /// Reads `<dir>/plugin.lua`. An error is why the plugin can't be used at all, with its file and
 /// line where Lua gave one.
@@ -211,12 +221,15 @@ fn command(c: &Table, plugin: &str) -> Result<Command, String> {
             .map_err(|_| "its keys must be text, like \"g l\"")?,
         _ => vec![],
     };
-    let when = text("when").unwrap_or_else(|| "global".into());
-    if !WHEN.contains(&when.as_str()) {
-        return Err(format!(
-            "when = \"{when}\" isn't supported yet: use \"review\" or \"global\""
-        ));
-    }
+    let when = match text("when").as_deref() {
+        None | Some("global") => When::Global,
+        Some("review") => When::Review,
+        Some(other) => {
+            return Err(format!(
+                "when = \"{other}\" isn't supported yet: use \"review\" or \"global\""
+            ))
+        }
+    };
     Ok(Command {
         id,
         title,
@@ -326,7 +339,7 @@ mod tests {
                 id: "linear.open".into(),
                 title: "Open the Linear issue".into(),
                 keys: vec!["g l".into()],
-                when: "review".into()
+                when: When::Review
             }]
         );
         assert!(s.problems.is_empty(), "{:?}", s.problems);

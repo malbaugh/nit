@@ -12,7 +12,7 @@ import { ErrorScreen } from "./modules/report/ui/ErrorScreen";
 import { loadSettings, picked, repositories } from "./modules/settings/ui/SettingsEntry";
 import { settledWithin } from "./shared/lib/async";
 import { Refused } from "./shared/server/answers";
-import { askForSettings, launchpadQuery, waitingQuery } from "./shared/server/query";
+import { askForSettings, keptQuery, launchpadQuery, waitingQuery } from "./shared/server/query";
 import { AllReviews, EmptyState, Reload } from "./ui/EmptyState";
 import { Search } from "./ui/icons";
 
@@ -24,7 +24,13 @@ type RouteContext = { queryClient: QueryClient };
  * the page; a review is a page of its own (`/r/<id>/`): its address sets where its API is and its
  * navigation keeps its own history (`navigation-service.ts`), so a link to it loads the document.
  */
-const root = createRootRouteWithContext<RouteContext>()({ component: Outlet, loader: loadWords });
+const root = createRootRouteWithContext<RouteContext>()({
+  component: Outlet,
+  // Before any page draws: what this browser keeps, and Markdown's parser.
+  loader: async ({ context: { queryClient } }) => {
+    await Promise.all([queryClient.query(keptQuery), loadWords()]);
+  },
+});
 
 /** How long the Launchpad's first draw waits for GitHub. */
 const WAITING_MS = 500;

@@ -11,7 +11,7 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
-    "paths": { "~/*": ["./web/*"] }
+    "paths": { "~/*": ["./web/*"], "@docs/*": ["./docs/*"] }
   },
-  "include": ["web"]
+  "include": ["web", "scripts", "docs/*.ts", "vite.config.ts"]
 }

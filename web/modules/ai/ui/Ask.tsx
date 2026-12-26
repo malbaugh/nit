@@ -1,26 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
-import { type RefObject, useEffect, useRef, useState } from "react";
-import { Mark, MessageLine, MessageSlot } from "~/modules/comments/ui/Message";
+import { type RefObject, useRef, useState } from "react";
 import { Markdown } from "~/modules/markdown/ui/Markdown";
 import { INavigationService } from "~/modules/review/navigation-service";
-import { IReviewService } from "~/modules/review/review-service";
-import { retryEachFrame, scheduleAtNextFrame } from "~/shared/lib/async";
-import type { AiRuns } from "~/shared/server/api";
+import { scheduleAtNextFrame } from "~/shared/lib/async";
+import { basename, counted, roundFrom } from "~/shared/lib/words";
 import { aiRunsQuery } from "~/shared/server/query";
-import { type AskThread, CODEX_KEY_ERROR, CODEX_SIGN_IN_ERROR, type Job, type Prefs } from "~/shared/server/types";
-import { useEvent, useService } from "~/shared/state/service";
+import type { AiRuns, AskThread, Job, Prefs } from "~/shared/server/wire";
+import { openSettings } from "~/shared/sheets";
+import { useService } from "~/shared/state/service";
 import { type State, setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { OneAsk } from "~/ui/EmptyState";
-import { basename } from "~/ui/files";
+import { useFocusOnceDrawn } from "~/ui/focus";
 import { ArrowUp, Page, ReturnArrow, Sparks, Trash, Xmark } from "~/ui/icons";
+import { Mark, MessageLine, MessageSlot } from "~/ui/Message";
 import { Pixels, Shimmer } from "~/ui/marks";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
-import { IAgentService, runningIdOf } from "../agent-service";
+import { IAgentService } from "../agent-service";
 import { IJobService } from "../job-service";
-
-/** Pierre mounts what it draws a frame or two late: focusing it is tried this many frames. */
-const FOCUS_TRIES = 20;
+import { StopButton } from "./agent-parts";
 
 const STARTERS = [
   "What could go wrong here?",
@@ -58,9 +56,7 @@ function Sources({ reads }: { reads: string[] }) {
   const shown = reads.slice(0, 3);
   return (
     <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-caption text-ink-3">
-      <span className="mr-0.5">
-        Read {reads.length} {reads.length === 1 ? "file" : "files"}
-      </span>
+      <span className="mr-0.5">Read {counted(reads.length, "file")}</span>
       {shown.map((r) => {
         const [, path = r, line] = /^(.*?)(?::(\d+))?(?:-\d+)?$/.exec(r) ?? [];
         return (
@@ -97,17 +93,17 @@ function Turn({ question, answer, streaming = false }: { question: string; answe
 
 type At = NonNullable<State["asking"]>;
 
-const openAiSettings = () => setState({ settingsOpen: true, settingsSection: "reviewer" });
+const openAiSettings = () => openSettings("ai");
 
 const isOn = (job: Job, { path, side, start, end }: At) =>
   job.at?.path === path && job.at.side === side && job.at.start === start && job.at.end === end;
 
 /** What was said about these lines: the saved turns, and the one being asked now. */
 function useConversation(at: At) {
-  const review = useService(IReviewService);
+  const jobs = useService(IJobService);
   const job = useStore((s) => s.job);
   // A conversation reopened from the list (maybe outdated), else the current one on these lines.
-  const thread = useStore((s) => (at.thread ? s.asks.find((t) => t.id === at.thread) : review.findAskAt(at)));
+  const thread = useStore((s) => (at.thread ? s.asks.find((t) => t.id === at.thread) : jobs.findAskAt(at)));
   const here = job?.kind === "ask" && isOn(job, at) ? job : null;
   // Once saved, a finished answer is the thread's last turn; don't show it twice.
   const saved = thread?.turns.at(-1);
@@ -143,14 +139,7 @@ function AskHere({ at }: { at: At }) {
   const ai = useQuery(aiRunsQuery).data;
   const noAi = ai?.runs === null ? ai.why : null;
 
-  // Pierre mounts annotations a frame or two late; keep trying until focus lands.
-  useEffect(() => {
-    const focusing = retryEachFrame(() => {
-      input.current?.focus({ preventScroll: true });
-      return document.activeElement === input.current;
-    }, FOCUS_TRIES);
-    return () => focusing.dispose();
-  }, []);
+  useFocusOnceDrawn(input);
 
   const where = linesOf(at);
   const send = (question: string) => {
@@ -192,7 +181,7 @@ function AskHere({ at }: { at: At }) {
 
 /** `saved`: the conversation that can be deleted from here. */
 function AskHeader({ where, saved, onClose }: { where: string; saved: AskThread | undefined; onClose: () => void }) {
-  const review = useService(IReviewService);
+  const jobs = useService(IJobService);
   return (
     <header className="flex h-9 items-center gap-2.5 pr-2 pl-3 text-caption">
       {Mark.ai}
@@ -203,7 +192,7 @@ function AskHeader({ where, saved, onClose }: { where: string; saved: AskThread 
           <IconButton
             label="Delete this conversation"
             onClick={() => {
-              review.deleteAsk(saved.id);
+              jobs.deleteAsk(saved.id);
               setState({ asking: null });
             }}
           >
@@ -274,11 +263,11 @@ function Working() {
 
 /** Why there is no answer, with the way out of it. */
 function Failed({ job, onAsk }: { job: Job; onAsk: (question: string) => void }) {
-  const { question, error } = job;
+  const { question, error, needs } = job;
   return (
     <p className="mt-1 text-body text-red">
       {error ?? "AI couldn't answer."}
-      {error === CODEX_SIGN_IN_ERROR || error === CODEX_KEY_ERROR ? (
+      {needs === "codex-sign-in" || needs === "openai-key" ? (
         <span className="block text-ink-3">
           Run <code className="font-mono">codex login</code> in a terminal, or add an OpenAI key in{" "}
           <button type="button" className="text-accent-ink hover:underline" onClick={openAiSettings}>
@@ -317,7 +306,7 @@ function AnswerActions({ answer, job }: { answer: string; job: Job | null }) {
         </Button>
         {guidelines.length ? (
           <span className="ml-auto truncate text-caption text-ink-3" title={guidelines.join("\n")}>
-            Used {guidelines.length} project {guidelines.length === 1 ? "guideline" : "guidelines"}
+            Used {counted(guidelines.length, "project guideline")}
           </span>
         ) : null}
       </div>
@@ -373,8 +362,8 @@ function useCompletions(text: string, caret: number, onPick: (option: string, at
   const onKey = (e: React.KeyboardEvent): boolean => {
     if (!options.length) return false;
     const isTaken = e.key === "Tab" || (e.key === "Enter" && !e.nativeEvent.isComposing);
-    if (e.key === "ArrowDown") setPicked((at + 1) % options.length);
-    else if (e.key === "ArrowUp") setPicked((at + options.length - 1) % options.length);
+    if (e.key === "ArrowDown") setPicked(roundFrom(options.length, at, 1));
+    else if (e.key === "ArrowUp") setPicked(roundFrom(options.length, at, -1));
     else if (isTaken) pick(options[at]);
     else if (e.key === "Escape") {
       e.stopPropagation();
@@ -558,25 +547,6 @@ export function AskChip({ id }: { id: string }) {
   );
 }
 
-/** Whether a stop was asked for what AI is doing now. */
-export function useStopping() {
-  const agentService = useService(IAgentService);
-  const running = useStore(runningIdOf);
-  const stopping = useEvent(agentService.onDidChangeStopping, () => agentService.stopping);
-  return !!running && stopping === running;
-}
-
-/** Stops what AI is doing; once asked, it says "Stopping…" until that has ended. */
-export function StopButton({ tone, size }: { tone: "secondary" | "ghost"; size?: "md" | "sm" }) {
-  const agentService = useService(IAgentService);
-  const stopping = useStopping();
-  return (
-    <Button tone={tone} size={size} disabled={stopping} onClick={agentService.stop}>
-      {stopping ? "Stopping…" : "Stop"}
-    </Button>
-  );
-}
-
 /** What the composer is completing at the caret: a changed file after `@`, or a question after a leading `/`. */
 export type Completing = { kind: "file" | "command"; query: string; from: number } | null;
 
@@ -605,7 +575,7 @@ export function completed(text: string, caret: number, from: number, pick: strin
 }
 
 /** Which model answers, in a few words, or null when no AI is set up. */
-export function modelLabel(ai: AiRuns | undefined, p: Prefs): string | null {
+function modelLabel(ai: AiRuns | undefined, p: Prefs): string | null {
   switch (ai?.runs) {
     case "claude":
       return p.model === "default" ? "Claude" : `Claude ${p.model}`;
@@ -614,7 +584,7 @@ export function modelLabel(ai: AiRuns | undefined, p: Prefs): string | null {
     case "acp":
       return [p.acpAgent || "Agent", p.acpModel].filter(Boolean).join(" ");
     case "nit":
-      return p.nitModel || (ai.provider === "anthropic" || !ai.provider ? "Claude Opus" : ai.provider);
+      return p.nitModel || (ai.chosen.key === "anthropic" || !ai.provider ? "Claude Opus" : ai.provider);
     default:
       return null;
   }

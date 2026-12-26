@@ -3,7 +3,6 @@
 //! the review's base, and kept in memory: the base changes only when the branch moves.
 //! nit only shows them: nothing here writes to the forge.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,11 +11,11 @@ use axum::routing::get;
 use axum::Router;
 use serde_json::{json, Value};
 
-use super::api::{fail, ok, q, ApiError, ApiResult, Q};
+use super::api::{fail, ok, ApiError, ApiResult, Q};
 use super::state::{AppState, Shared};
-use nit_app::sync::lock;
-use nit_code::patch::{Kind, Part};
-use nit_repo::people::{self, Codeowners, Known, Role};
+use nit_app::sync::{lock, Recent};
+use nit_code::patch::Kind;
+use nit_repo::people::{self, Codeowners, FileExperts, Known, Role};
 
 /// Who knows the code: a file's owners, the reviewers to suggest, and a file's people.
 pub fn routes() -> Router<Arc<AppState>> {
@@ -26,8 +25,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/people/file", get(file_people))
 }
 
-/// Files whose people are kept at most; past it the kept ones are dropped and read again when
-/// asked.
+/// Files whose people are kept at most; past it the one asked for longest ago is let go, and read
+/// again when asked.
 const KEPT_FILES: usize = 500;
 /// How long the pull request's state may take to say who you and its author are: it is usually
 /// kept, and asked for as the review opens.
@@ -38,16 +37,15 @@ type Ranges = Vec<(u32, u32)>;
 type KeptFor<K, T> = tokio::sync::Mutex<Option<(K, T)>>;
 /// A file's people, by its merge base and path, with the ranges they were read for and the last
 /// version of the patch that touched those ranges.
-type KeptFiles = HashMap<(Arc<str>, String), Kept>;
+type KeptFiles = Recent<(Arc<str>, String), Kept>;
 
 struct Kept {
     rev: String,
     ranges: Ranges,
-    people: Arc<Value>,
+    people: Arc<FileExperts>,
 }
 
 /// What is kept of who knows the review's code.
-#[derive(Default)]
 pub struct People {
     /// The CODEOWNERS file at a merge base, read once for it; none when it has none.
     owners: KeptFor<Arc<str>, Option<Arc<Codeowners>>>,
@@ -57,6 +55,16 @@ pub struct People {
     suggested: KeptFor<(String, String), Arc<Value>>,
     /// A file's people: an edit that touches other lines reads them again.
     files: Mutex<KeptFiles>,
+}
+
+impl Default for People {
+    fn default() -> Self {
+        Self {
+            owners: KeptFor::default(),
+            suggested: KeptFor::default(),
+            files: Mutex::new(Recent::new(KEPT_FILES)),
+        }
+    }
 }
 
 /// The CODEOWNERS file at the review's merge base.
@@ -71,38 +79,49 @@ async fn codeowners(s: &AppState) -> Option<Arc<Codeowners>> {
     owners
 }
 
-/// What CODEOWNERS says of `path`: the file it was read from, the rule that decides, and the
-/// owners; the file is null where the repository has none, and the rule where none matches.
-fn owners_json(owners: Option<&Codeowners>, path: &str) -> Value {
-    let Some(file) = owners else {
-        return json!({ "file": null, "rule": null, "owners": [] });
-    };
-    let owned = file.of(path);
-    json!({
-        "file": file.file,
-        "rule": owned.as_ref().map(|o| o.rule),
-        "owners": owned.map_or(&[][..], |o| o.owners),
-    })
+/// What CODEOWNERS says of a file: the file it was read from (null where the repository has
+/// none), the rule that decides (null where none matches) and the owners it names (none: the file
+/// is unowned).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct FileOwners {
+    file: Option<String>,
+    rule: Option<String>,
+    owners: Vec<String>,
+}
+
+fn file_owners(owners: Option<&Codeowners>, path: &str) -> FileOwners {
+    let owned = owners.and_then(|file| file.of(path));
+    FileOwners {
+        file: owners.map(|file| file.file.clone()),
+        rule: owned.as_ref().map(|o| o.rule.to_owned()),
+        owners: owned.map_or_else(Vec::new, |o| o.owners.to_vec()),
+    }
+}
+
+/// Who knows one file of the review (`/api/people/file`).
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct FilePeople<'a> {
+    owners: FileOwners,
+    experts: &'a FileExperts,
 }
 
 /// The owners of one file, for its header: no history is read.
 pub(super) async fn owners(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let path = q(&query, "path");
-    if !s.valid_path(path) {
-        return Err(fail(400, "invalid path"));
-    }
-    ok(owners_json(codeowners(&s).await.as_deref(), path))
+    let path = s.path_in(&query)?;
+    ok(file_owners(codeowners(&s).await.as_deref(), path))
 }
 
 /// The change's authors and you: by git, and by GitHub when the pull request's state says.
 async fn known(s: &AppState) -> Known {
     let mut known = Known::of(&s.root, &s.merge_base()).await;
-    if let Ok(gh) = tokio::time::timeout(GITHUB_WAIT, s.github.state(false)).await {
-        if let Some(viewer) = gh["viewer"].as_str() {
-            known.add_login(viewer, Role::You);
-        }
-        if let Some(author) = gh["author"]["login"].as_str() {
-            known.add_login(author, Role::Author);
+    if let Ok(gh) = tokio::time::timeout(GITHUB_WAIT, s.github.current(false)).await {
+        if let Some(ready) = gh.ready() {
+            known.add_login(&ready.viewer, Role::You);
+            if let Some(author) = &ready.author {
+                known.add_login(&author.login, Role::Author);
+            }
         }
     }
     known
@@ -111,10 +130,7 @@ async fn known(s: &AppState) -> Known {
 /// Who knows one file: its owners, who last changed the lines the review touches, and who keeps
 /// it. Read when the file's people are shown, never for every file.
 pub(super) async fn file_people(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let path = q(&query, "path");
-    if !s.valid_path(path) {
-        return Err(fail(400, "invalid path"));
-    }
+    let path = s.path_in(&query)?;
     let files = s.files(false).await;
     let key = (s.merge_base(), path.to_owned());
     // The same patch touches the same lines: finding a file's part in 13,000 takes a fifth of a
@@ -127,8 +143,11 @@ pub(super) async fn file_people(State(s): State<Shared>, Query(query): Q) -> Api
         Some(people) => people,
         None => read_file_people(&s, &files, key).await?,
     };
-    let owners = owners_json(codeowners(&s).await.as_deref(), path);
-    ok(json!({ "owners": owners, "experts": experts }))
+    let owners = file_owners(codeowners(&s).await.as_deref(), path);
+    ok(FilePeople {
+        owners,
+        experts: &experts,
+    })
 }
 
 /// Who knows the file `key` names, for the lines this patch touches: read again only when they
@@ -137,12 +156,12 @@ async fn read_file_people(
     s: &AppState,
     files: &Arc<nit_repo::review_patch::ReviewPatch>,
     key: (Arc<str>, String),
-) -> Result<Arc<Value>, ApiError> {
+) -> Result<Arc<FileExperts>, ApiError> {
     let path = key.1.as_str();
-    let part = super::review::parts_for(files, &[path.to_owned()])
+    let part = super::review::parts_for(s, files, &[path.to_owned()])
         .await
         .remove(path)
-        .unwrap_or_default();
+        .unwrap_or_else(|| Arc::from(""));
     let Some(diff) = nit_code::patch::parse(&part).into_iter().next() else {
         return Err(fail(404, "This file isn't part of the review."));
     };
@@ -162,38 +181,25 @@ async fn read_file_people(
     };
     let known = known(s).await;
     let read = people::file_experts(&s.root, &key.0, at_base.as_deref(), path, &ranges, &known);
-    let people = Arc::new(json!(read.await));
-    let mut kept = lock(&s.people.files);
-    if kept.len() >= KEPT_FILES {
-        kept.clear();
-    }
+    let people = Arc::new(read.await);
     let read_for = Kept {
         rev,
         ranges,
         people: Arc::clone(&people),
     };
-    kept.insert(key, read_for);
+    lock(&s.people.files).insert(key, read_for);
     Ok(people)
 }
 
 /// The base's lines the change touches, as ranges: the lines it removes or replaces, and for
 /// lines it only adds, the base's lines on either side of them.
 fn touched(diff: &nit_code::patch::FileDiff) -> Ranges {
-    let mut ranges = Vec::new();
-    for hunk in &diff.hunks {
-        let mut old = hunk.deletion_start;
-        for part in &hunk.parts {
-            match *part {
-                Part::Context(n) => old += n,
-                Part::Change(c) if c.deletions > 0 => {
-                    ranges.push((old, old + c.deletions - 1));
-                    old += c.deletions;
-                }
-                Part::Change(_) => ranges.push((old.saturating_sub(1).max(1), old)),
-            }
-        }
-    }
-    ranges
+    diff.changes()
+        .map(|c| match c.change.deletions {
+            0 => (c.old_line.saturating_sub(1).max(1), c.old_line),
+            n => (c.old_line, c.old_line + n - 1),
+        })
+        .collect()
 }
 
 /// Two or three reviewers for the review, and why each.
@@ -242,5 +248,30 @@ mod tests {
         // Lines added at the top have only the line after them.
         let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,3 @@\n+zero\n one\n two\n";
         assert_eq!(ranges_of(patch), [(1, 1)]);
+    }
+
+    /// A file's owners are the CODEOWNERS file and rule that name them, null when none do; its
+    /// people are those owners and its experts.
+    #[test]
+    fn a_files_people_are_its_owners_and_its_experts() {
+        assert_eq!(
+            serde_json::json!(file_owners(None, "src/a.ts")),
+            serde_json::json!({"file": null, "rule": null, "owners": []})
+        );
+        let experts = FileExperts {
+            folder: Some("src/".into()),
+            ..FileExperts::default()
+        };
+        let people = FilePeople {
+            owners: file_owners(None, "src/a.ts"),
+            experts: &experts,
+        };
+        assert_eq!(
+            serde_json::json!(people),
+            serde_json::json!({
+                "owners": {"file": null, "rule": null, "owners": []},
+                "experts": {"people": [], "lines": 0, "commits": 0, "folder": "src/", "cut": false, "slow": false},
+            })
+        );
     }
 }

@@ -6,6 +6,7 @@ import { setup, types } from "xstate";
 import { noop } from "~/shared/lib/lifecycle";
 import { claudeAuthQuery } from "~/shared/server/query";
 import { IClipboardService, INotificationService } from "~/shared/services/notification-service";
+import { atSettings } from "~/shared/sheets";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
@@ -81,7 +82,7 @@ function SignIn({ retry }: { retry: (() => void) | null }) {
     close();
     retry?.();
   };
-  const useKey = () => setState({ signIn: null, settingsOpen: true, settingsSection: "reviewer" });
+  const useKey = () => setState({ signIn: null, ...atSettings("ai") });
 
   return (
     <Dialog.Root open onOpenChange={(o) => !o && close()}>

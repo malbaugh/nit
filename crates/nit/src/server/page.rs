@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::api::{fail, internal, ok, ApiResult};
 use super::state::Shared;
-use nit_app::conf::{self, ConfigFile};
+use nit_app::conf::{self, file::ConfigFile};
 use nit_app::store::Store;
 
 /// The page, built by Vite and embedded in the binary.
@@ -24,14 +24,14 @@ pub fn boot_script(store: &Store) -> String {
     let inline = |v: &Value| v.to_string().replace('<', "\\u003c");
     format!(
         "window.nitTheme={};window.nitThemes={};window.nitLayout={};window.nitPrefs={};window.nitApp={};window.nitSystem={};{}",
-        inline(&conf::theme(store.setting("theme"), &config)),
+        inline(&conf::page::theme(store.setting("theme"), &config)),
         inline(&json!(nit_app::themes::installed())),
-        inline(&conf::layout(store.setting("layout"), &config)),
+        inline(&conf::page::layout(store.setting("layout"), &config)),
         // Straight from the struct, so the fields keep the page's order.
-        serde_json::to_string(&conf::prefs(&config))
+        serde_json::to_string(&conf::page::prefs(&config))
             .unwrap_or_else(|_| "null".into())
             .replace('<', "\\u003c"),
-        json!(crate::daemon::app_scheme()),
+        json!(crate::desktop::scheme_if_installed()),
         inline(system()),
         THEME_BOOT
     )
@@ -50,7 +50,7 @@ fn system() -> &'static Value {
             linux_name(&read("/etc/os-release"))
         };
         json!({
-            "version": crate::app::VERSION,
+            "version": crate::this_nit::VERSION,
             "os": os.unwrap_or_else(|| std::env::consts::OS.to_owned()),
             "arch": std::env::consts::ARCH,
         })

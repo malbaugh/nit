@@ -1,7 +1,8 @@
 import { type CSSProperties, createElement, type ReactNode, useId, useState } from "react";
-import { SuggestionDiff } from "~/modules/comments/ui/SuggestionDiff";
-import { CodeBlock } from "~/modules/diff/ui/Code";
+import { CodeBlock } from "~/modules/highlight/ui/CodeBlock";
+import { basename } from "~/shared/lib/words";
 import { Button } from "~/ui/Button";
+import { SuggestionDiff } from "~/ui/SuggestionDiff";
 import { type SafeElement, type SafeNode, safeHtml, textOf, wordsHtml } from "../safe-html";
 import { CodeFrame, DiffLines } from "./CodeFrame";
 
@@ -175,7 +176,7 @@ function drawElement(node: SafeElement, key: number, d: Drawing): ReactNode {
           }}
           className="rounded-chip bg-hover px-1 font-mono text-caption text-accent-ink hover:underline"
         >
-          {path.split("/").pop()}:{line}
+          {basename(path)}:{line}
         </button>
       );
     }

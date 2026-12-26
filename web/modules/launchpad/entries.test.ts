@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { RecentReview, WaitingPullRequest } from "~/shared/server/api";
+import type { RecentReview, WaitingPullRequest } from "~/shared/server/nit";
 import { against, entries, fold, isIn, readChoices, repositoriesOf } from "./entries";
 
 const review = (id: string, more: Partial<RecentReview> = {}) =>
@@ -90,7 +90,7 @@ test("repositories are listed by name, with the owner only where two share one",
   expect(repositoriesOf(all).map((r) => `${r.name} ${r.total}`)).toEqual(["acme/api 1", "other/api 1", "web 2"]);
 });
 
-const kept = (text: string | null) => readChoices({ getItem: () => text });
+const kept = (text: string | null) => readChoices({ read: () => text });
 
 test("the repositories you archived are read back, and anything else kept there is as if nothing was", () => {
   expect(kept('{"archived":["acme/nit"],"folded":true}')).toEqual({ archived: ["acme/nit"], folded: true });

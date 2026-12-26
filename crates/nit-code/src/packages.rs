@@ -7,7 +7,52 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{json, Value};
+
+/// A package ecosystem nit can look a package up in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ecosystem {
+    Npm,
+    Cargo,
+    Go,
+    Pypi,
+}
+
+impl Ecosystem {
+    /// Its name, as the page and a package spec (`npm:react`) write it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Npm => "npm",
+            Self::Cargo => "cargo",
+            Self::Go => "go",
+            Self::Pypi => "pypi",
+        }
+    }
+}
+
+impl std::fmt::Display for Ecosystem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::str::FromStr for Ecosystem {
+    type Err = String;
+
+    /// Its name, or another a person would write for it (`crates`, `rust`, `pip`, `python`).
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "npm" => Ok(Self::Npm),
+            "cargo" | "crates" | "rust" => Ok(Self::Cargo),
+            "go" => Ok(Self::Go),
+            "pypi" | "pip" | "python" => Ok(Self::Pypi),
+            _ => Err(format!("not a package ecosystem: {name}")),
+        }
+    }
+}
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -149,8 +194,9 @@ fn pypi(name: &str, spec: &str, doc: &Value) -> Value {
     })
 }
 
-/// A module path as the Go proxy wants it: an upper-case letter is `!` and its lower case.
-fn go_escaped(module: &str) -> String {
+/// A module path as the Go proxy and Go's module cache write it: an upper-case letter is `!`
+/// and its lower case.
+pub(crate) fn go_escaped(module: &str) -> String {
     let mut out = String::with_capacity(module.len());
     for c in module.chars() {
         if c.is_ascii_uppercase() {
@@ -163,10 +209,10 @@ fn go_escaped(module: &str) -> String {
     out
 }
 
-/// Whether this is an ecosystem nit knows and a name its registry could hold: checked before
-/// anything is asked, so only a package's name ever reaches a registry's address.
+/// Whether this is a name `eco`'s registry could hold: checked before anything is asked, so only
+/// a package's name ever reaches a registry's address.
 #[must_use]
-pub fn valid(eco: &str, name: &str) -> bool {
+pub fn valid(eco: Ecosystem, name: &str) -> bool {
     let chars = |extra: &str| {
         !name.is_empty()
             && name.len() <= 214
@@ -176,11 +222,12 @@ pub fn valid(eco: &str, name: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
     };
     match eco {
-        "npm" => chars("@/._~-") && name.matches('/').count() <= usize::from(name.starts_with('@')),
-        "cargo" => chars("_-"),
-        "pypi" => chars("._-"),
-        "go" => chars("/._~-") && !name.starts_with('/'),
-        _ => false,
+        Ecosystem::Npm => {
+            chars("@/._~-") && name.matches('/').count() <= usize::from(name.starts_with('@'))
+        }
+        Ecosystem::Cargo => chars("_-"),
+        Ecosystem::Pypi => chars("._-"),
+        Ecosystem::Go => chars("/._~-") && !name.starts_with('/'),
     }
 }
 
@@ -207,28 +254,29 @@ async fn fetch(url: &str) -> Result<Value, String> {
 /// The package's card: its latest version, what it is, its licence, and where to read more.
 ///
 /// # Errors
-/// With words for the page: an unknown ecosystem or name, or a registry that didn't answer.
-pub async fn lookup(eco: &str, name: &str, spec: &str) -> Result<Value, String> {
+/// With words for the page: a name that can't be a package's, or a registry that didn't
+/// answer.
+pub async fn lookup(eco: Ecosystem, name: &str, spec: &str) -> Result<Value, String> {
     if !valid(eco, name) {
         return Err("That isn't a package name.".into());
     }
     let mut card = match eco {
-        "npm" => {
+        Ecosystem::Npm => {
             let path = name.replace('/', "%2F");
             let doc = fetch(&format!("https://registry.npmjs.org/{path}/latest")).await?;
             npm(name, spec, &doc)
         }
-        "cargo" => cargo(
+        Ecosystem::Cargo => cargo(
             name,
             spec,
             &fetch(&format!("https://crates.io/api/v1/crates/{name}")).await?,
         ),
-        "pypi" => pypi(
+        Ecosystem::Pypi => pypi(
             name,
             spec,
             &fetch(&format!("https://pypi.org/pypi/{name}/json")).await?,
         ),
-        _ => {
+        Ecosystem::Go => {
             // An import names a package inside a module: when the proxy has no such module, try
             // the path's parents. Any other failure (no network, a timeout) is said at once.
             let mut module = name;
@@ -267,7 +315,7 @@ pub async fn lookup(eco: &str, name: &str, spec: &str) -> Result<Value, String> 
                 .is_some_and(|u| u.starts_with("https://") || u.starts_with("http://"))
         });
     }
-    card["eco"] = eco.into();
+    card["eco"] = eco.name().into();
     card["name"] = name.into();
     Ok(card)
 }
@@ -281,35 +329,37 @@ mod tests {
     #[ignore = "asks the real registries"]
     async fn the_real_registries_answer_in_the_shapes_read_here() {
         for (eco, name) in [
-            ("npm", "@tanstack/react-query"),
-            ("cargo", "serde"),
-            ("pypi", "requests"),
-            ("go", "golang.org/x/sync/errgroup"),
+            (Ecosystem::Npm, "@tanstack/react-query"),
+            (Ecosystem::Cargo, "serde"),
+            (Ecosystem::Pypi, "requests"),
+            (Ecosystem::Go, "golang.org/x/sync/errgroup"),
         ] {
             let card = lookup(eco, name, "").await.unwrap();
             assert!(card["latest"].is_string(), "{eco}: {card}");
             assert!(card["links"][0]["url"].is_string(), "{eco}: {card}");
-            if eco != "go" {
+            if eco != Ecosystem::Go {
                 assert!(card["description"].is_string(), "{eco}: {card}");
                 assert!(card["license"].is_string(), "{eco}: {card}");
             }
         }
-        assert!(lookup("npm", "nit-no-such-package-xyz", "").await.is_err());
+        assert!(lookup(Ecosystem::Npm, "nit-no-such-package-xyz", "")
+            .await
+            .is_err());
     }
 
     #[test]
     fn names_are_checked_before_anything_is_asked() {
-        assert!(valid("npm", "@tanstack/react-query"));
-        assert!(valid("npm", "react"));
-        assert!(!valid("npm", "react/../../etc"));
-        assert!(!valid("npm", "a/b"));
-        assert!(valid("cargo", "serde_json"));
-        assert!(!valid("cargo", "serde/x"));
-        assert!(valid("go", "github.com/spf13/cobra"));
-        assert!(!valid("go", "/etc/passwd"));
-        assert!(valid("pypi", "ruamel.yaml"));
-        assert!(!valid("gems", "rails"));
-        assert!(!valid("npm", "a?b=c"));
+        assert!(valid(Ecosystem::Npm, "@tanstack/react-query"));
+        assert!(valid(Ecosystem::Npm, "react"));
+        assert!(!valid(Ecosystem::Npm, "react/../../etc"));
+        assert!(!valid(Ecosystem::Npm, "a/b"));
+        assert!(valid(Ecosystem::Cargo, "serde_json"));
+        assert!(!valid(Ecosystem::Cargo, "serde/x"));
+        assert!(valid(Ecosystem::Go, "github.com/spf13/cobra"));
+        assert!(!valid(Ecosystem::Go, "/etc/passwd"));
+        assert!(valid(Ecosystem::Pypi, "ruamel.yaml"));
+        assert!("gems".parse::<Ecosystem>().is_err());
+        assert!(!valid(Ecosystem::Npm, "a?b=c"));
     }
 
     #[test]

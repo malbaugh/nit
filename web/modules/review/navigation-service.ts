@@ -2,12 +2,16 @@ import type { FileDiffMetadata } from "@pierre/diffs";
 import { disposableTimeout, RunOnceScheduler } from "~/shared/lib/async";
 import { onDom } from "~/shared/lib/event";
 import { Disposable, MutableDisposable } from "~/shared/lib/lifecycle";
+import { reasonOf } from "~/shared/server/answers";
 import type { api } from "~/shared/server/api";
-import type { Side, Symbol as Sym } from "~/shared/server/types";
+import type { Symbol as Sym } from "~/shared/server/code";
+import type { Side } from "~/shared/server/wire";
 import type { INotificationService } from "~/shared/services/notification-service";
+import { type PagePanel, panelOfPage, placeOfPanel, readAddress, writeAddress } from "~/shared/state/address";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
-import type { State } from "~/shared/state/state";
+import { type State, settingsPageOf } from "~/shared/state/state";
+import { fileAt, fileIndexOf } from "./patch-files";
 import { currentFileOf, type IReviewService, isFoldedAway } from "./review-service";
 
 /** The store's fields this service owns (the peek, a file opened outside the review, search), and what it reads. */
@@ -28,23 +32,19 @@ export type NavigationSlice = Pick<
   | "overlay"
   | "settingsOpen"
   | "settingsPage"
-  | "reviewOpen"
-  | "prOpen"
-  | "agentOpen"
-  | "peopleOpen"
-  | "commitsOpen"
+  | "beside"
+  | "page"
   | "narrow"
   | "sidebar"
   | "focusMode"
 >;
 
 /** A screen or a panel over the review that is a place of its own: in the address, and in history. */
-type Panel = "settings" | "pr" | "commits";
-type Panels = Pick<NavigationSlice, "settingsOpen" | "settingsPage" | "prOpen" | "commitsOpen">;
+type Panel = "settings" | PagePanel;
+type Panels = Pick<NavigationSlice, "settingsOpen" | "settingsPage" | "page">;
 
 /** The one shown, the topmost when several are open. */
-const panelOf = (s: Panels): Panel | null =>
-  s.settingsOpen ? "settings" : s.prOpen ? "pr" : s.commitsOpen ? "commits" : null;
+const panelOf = (s: Panels): Panel | null => (s.settingsOpen ? "settings" : panelOfPage(s.page));
 
 /** The panel and, in Settings, its page, as one word: a change of it is a move to another place. */
 const panelKey = (s: Panels) => {
@@ -55,19 +55,22 @@ const panelKey = (s: Panels) => {
 /** The store with exactly `panel` open, at `page` when it is Settings. */
 const withPanel = (panel: string | null, page: string | null) => ({
   settingsOpen: panel === "settings",
-  prOpen: panel === "pr",
-  commitsOpen: panel === "commits",
-  // Beside the code, these two are part of the window and no place of their own: only a link opens them.
-  ...(panel === "review" ? { reviewOpen: true, agentOpen: false, peopleOpen: false } : {}),
-  ...(panel === "ai" ? { agentOpen: true, reviewOpen: false, peopleOpen: false } : {}),
-  ...(panel === "settings" && page ? { settingsPage: page } : {}),
+  ...placeOfPanel(panel),
+  ...(panel === "settings" && page ? { settingsPage: settingsPageOf(page) } : {}),
 });
 
 /** Nothing in place of the code, or over it. The panes beside it stay. */
-export const NO_PANEL = { settingsOpen: false, prOpen: false, commitsOpen: false };
+export const NO_PANEL = { settingsOpen: false, page: "files" } as const;
 /** In a narrow window the panes are over the code too: a jump closes them. */
-export const uncovering = (s: { narrow?: boolean }) =>
-  s.narrow ? { ...NO_PANEL, reviewOpen: false, agentOpen: false, peopleOpen: false } : NO_PANEL;
+export const uncovering = (s: { narrow?: boolean }) => (s.narrow ? { ...NO_PANEL, beside: null } : NO_PANEL);
+
+/** A file outside the review open at `line`, with nothing of the last one's still picked. */
+const browsing = (path: string, line: number) => ({
+  browse: { path, line, lines: 0 },
+  peek: null,
+  anchor: null,
+  focused: null,
+});
 
 /** What a history entry remembers: how deep it is, and for one a panel made, where the panel opened from. */
 type Entry = { depth?: number; under?: number; from?: string };
@@ -100,6 +103,8 @@ export interface INavigationService {
   closeSearch(): void;
   /** Goes to a file of the review; Back returns to where you were. */
   goToFile(index: number): void;
+  /** Opens a file by its path: its diff when the review has it, else the file as it is, from the top. */
+  openPath(path: string): void;
   /** Goes to a line on either side of a file in the review (a removed line is on the old side). */
   goToLine(index: number, side: Side, line: number): Promise<void>;
   /** Moves to a location: in the review's diff when the file is part of it, else read-only. */
@@ -127,11 +132,6 @@ export const browserNavigationEnvironment = (): NavigationEnvironment => ({
   target: window,
 });
 
-// ?file=a/b.ts&line=42 (&side=old for a removed line, &whole for the full file), or
-// ?open=c/d.ts&line=7 for a file outside the review, ?search=text(&regex&case) for the search
-// screen; &panel=settings&page=ai (or review, pr, ai) for what is open over it. Other
-// parameters (?debug) are kept.
-const URL_KEYS = ["file", "open", "line", "side", "whole", "search", "regex", "case", "panel", "page"];
 /** Cursor moves are written to the URL together, so j/k stays cheap. */
 const URL_WRITE_DELAY_MS = 120;
 /** The longest a closed panel's way back takes. */
@@ -195,41 +195,29 @@ export class NavigationService extends Disposable implements INavigationService 
 
   /** `isFromHistory`: Back or Forward, where an entry with no panel closes the one that is open. */
   private async _applyUrl(isFromHistory: boolean) {
-    const q = new URLSearchParams(this._environment.location.search);
-    const line = Number(q.get("line")) || 0;
-    const open = q.get("open");
-    const file = q.get("file");
+    const address = readAddress(this._environment.location.search);
+    const { line, open, file } = address;
     const isPicked = this._isPanelPicked && !isFromHistory;
     this._isPanelPicked = false;
     const { settingsPage } = this._state.get();
-    const [panel, page] = isPicked ? [panelOf(this._state.get()), settingsPage] : [q.get("panel"), q.get("page")];
+    const [panel, page] = isPicked ? [panelOf(this._state.get()), settingsPage] : [address.panel, address.page];
     this._isApplyingUrl = true;
     try {
       if (panel || isFromHistory) this._state.set(withPanel(panel, page));
-      if (q.has("search")) {
-        this._state.set({
-          searchOpen: true,
-          search: { query: q.get("search") ?? "", regex: q.has("regex"), caseSensitive: q.has("case") },
-        });
-      } else if (this._state.get().searchOpen && !isFromHistory) this._state.set({ searchOpen: false });
+      if (address.search) this._state.set({ searchOpen: true, search: address.search });
+      else if (this._state.get().searchOpen && !isFromHistory) this._state.set({ searchOpen: false });
       if (open) {
-        this._state.set({ browse: { path: open, line: line || 1, lines: 0 }, peek: null, anchor: null, focused: null });
+        this._state.set(browsing(open, line || 1));
         return;
       }
-      const index = file ? this._state.get().files.findIndex((f) => f.name === file) : -1;
+      const index = file ? fileIndexOf(this._state.get().files, file) : -1;
       // A link to a file this change no longer has: that file as it is, never another in its place.
-      if (file && index === -1 && !isFromHistory)
-        return void this._state.set({
-          browse: { path: file, line: line || 1, lines: 0 },
-          peek: null,
-          anchor: null,
-          focused: null,
-        });
+      if (file && index === -1 && !isFromHistory) return void this._state.set(browsing(file, line || 1));
       if (index === -1) return void (this._state.get().browse && this._state.set({ browse: null, peek: null }));
       // Whole before it opens, so it is drawn once.
-      if (q.has("whole")) await this._review.showWholeFile(file as string, true);
+      if (address.isWhole) await this._review.showWholeFile(file as string, true);
       if (!line) await this._review.openFile(index);
-      else await this._goToLine(index, q.get("side") === "old" ? "deletions" : "additions", line, false);
+      else await this._goToLine(index, address.side, line, false);
     } finally {
       // Opening the file underneath goes to the code, and you are on a page over it.
       if (panel && panel !== panelOf(this._state.get())) this._state.set(withPanel(panel, page));
@@ -295,7 +283,7 @@ export class NavigationService extends Disposable implements INavigationService 
     try {
       await this._api.openInEditor(at.path, at.line);
     } catch (error) {
-      this._notifications.error(error instanceof Error ? error.message : "Couldn't open your editor.");
+      this._notifications.error("Couldn't open your editor", { why: reasonOf(error) });
     }
   }
 
@@ -325,15 +313,10 @@ export class NavigationService extends Disposable implements INavigationService 
       if (index !== -1) void this._goToLine(index, "deletions", location.line);
       return;
     }
-    const index = this._state.get().files.findIndex((f) => f.name === location.path);
+    const index = fileIndexOf(this._state.get().files, location.path);
     if (index !== -1) return void this._goToLine(index, "additions", location.line);
     this._pushHistoryEntry();
-    this._state.set({
-      browse: { path: location.path, line: location.line, lines: 0 },
-      peek: null,
-      anchor: null,
-      focused: null,
-    });
+    this._state.set(browsing(location.path, location.line));
   }
 
   async revealSymbol(symbol: Sym, side: Side, changedLine?: number) {
@@ -345,9 +328,16 @@ export class NavigationService extends Disposable implements INavigationService 
   }
 
   goToFile(index: number) {
+    if (index < 0) return;
     this._jumpCount++;
     this._pushHistoryEntry();
     void this._review.openFile(index);
+  }
+
+  openPath(path: string) {
+    const index = fileIndexOf(this._state.get().files, path);
+    if (index === -1) this.openLocation({ path, line: 1 });
+    else this.goToFile(index);
   }
 
   /**
@@ -364,7 +354,7 @@ export class NavigationService extends Disposable implements INavigationService 
     const file = this._state.get().files[index];
     // Not one whose part of a big patch is still to come: that can't unfold before it opens.
     if (file.hunks.length && isFolded(file)) await this._review.showWholeFile(path, true);
-    const at = this._state.get().files.findIndex((f) => f.name === path);
+    const at = fileIndexOf(this._state.get().files, path);
     if (jump !== this._jumpCount || at === -1) return; // you went somewhere else, or the file is gone
     if (isRecorded) this._pushHistoryEntry();
     const opening = this._review.openFile(at); // also leaves a file opened outside the review
@@ -372,7 +362,7 @@ export class NavigationService extends Disposable implements INavigationService 
       await opening;
       const { files, current } = this._state.get();
       if (jump !== this._jumpCount || files[current]?.name !== path) return; // somewhere else meanwhile
-      const opened = this._state.get().files.find((f) => f.name === path);
+      const opened = fileAt(this._state.get().files, path);
       if (opened && isFolded(opened)) await this._review.showWholeFile(path, true);
     }
     this._state.set({ cursor: { side, line }, anchor: null, peek: null, focused: null });
@@ -400,7 +390,7 @@ export class NavigationService extends Disposable implements INavigationService 
     if (!this._isReady || this._isApplyingUrl || this._returningTo !== null) return;
     // With no file there is no place to write, only a panel to put in the address or take out.
     const s = this._state.get();
-    const hasPanel = panelOf(s) !== null || new URLSearchParams(this._environment.location.search).has("panel");
+    const hasPanel = panelOf(s) !== null || readAddress(this._environment.location.search).panel !== null;
     if (!s.files.length && !hasPanel) return;
     const url = this._placeUrl();
     const { pathname, search } = this._environment.location;
@@ -411,32 +401,19 @@ export class NavigationService extends Disposable implements INavigationService 
   private _placeUrl(isWithPanel = true) {
     const s = this._state.get();
     const file = currentFileOf(s);
-    const q = new URLSearchParams(this._environment.location.search);
-    for (const key of URL_KEYS) q.delete(key);
-    if (s.searchOpen) {
-      q.set("search", s.search.query);
-      if (s.search.regex) q.set("regex", "");
-      if (s.search.caseSensitive) q.set("case", "");
-    }
-    if (s.browse) {
-      q.set("open", s.browse.path);
-      q.set("line", String(s.browse.line));
-    } else if (file) {
-      q.set("file", file.name);
-      // A cursor that isn't drawn is no place to come back to.
-      const cursor = s.cursor === s.quietCursor ? null : s.cursor;
-      if (cursor) q.set("line", String(cursor.line));
-      if (cursor?.side === "deletions") q.set("side", "old");
-      if (s.fullFiles.has(file.name)) q.set("whole", "");
-    }
+    // A cursor that isn't drawn is no place to come back to.
+    const cursor = s.browse ? null : s.cursor === s.quietCursor ? null : s.cursor;
     const panel = isWithPanel ? panelOf(s) : null;
-    if (panel) q.set("panel", panel);
-    if (panel === "settings") q.set("page", s.settingsPage);
-    // Bare flags (?whole, ?debug), and paths with readable slashes.
-    const search = q
-      .toString()
-      .replace(/=(&|$)/g, "$1")
-      .replaceAll("%2F", "/");
-    return `${this._environment.location.pathname}${search ? `?${search}` : ""}`;
+    const { pathname, search } = this._environment.location;
+    return `${pathname}${writeAddress(search, {
+      file: file && !s.browse ? file.name : null,
+      open: s.browse?.path ?? null,
+      line: s.browse?.line ?? cursor?.line ?? 0,
+      side: cursor?.side ?? "additions",
+      isWhole: !!file && s.fullFiles.has(file.name),
+      search: s.searchOpen ? s.search : null,
+      panel,
+      page: panel === "settings" ? s.settingsPage : null,
+    })}`;
   }
 }

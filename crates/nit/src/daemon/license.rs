@@ -7,35 +7,57 @@ use std::time::Duration;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 
 use super::Daemon;
 use crate::server::fail;
+use nit_app::license::Edition;
 use nit_app::term;
 
-/// The licence as the page shows it: the edition and why, the key's last four characters and
-/// product, this device's label, and where Buy goes. The key itself never leaves nit.
-fn license_json(d: &Daemon) -> Value {
-    use nit_app::license;
-    let key = d
-        .license
-        .activation()
-        .map(|a| json!({"last4": license::last4(&a.key), "product": a.product, "plan": a.plan}));
-    json!({
-        "edition": d.license.edition(),
-        // The keychain hasn't answered (a system prompt is open): the edition above is not yet
-        // known, and the page asks again.
-        "keychainWaiting": nit_app::keychain::waiting(),
-        "key": key,
-        "device": license::device_label(),
-        "buy": license::BUY,
-    })
+/// The licence as the page shows it (`/api/license`). The key itself never leaves nit.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct LicenseStatus {
+    edition: Edition,
+    /// The keychain hasn't answered yet (a system prompt is open): `edition` isn't known, ask
+    /// again.
+    keychain_waiting: bool,
+    /// The key on this device.
+    key: Option<KeyShown>,
+    device: String,
+    /// Where Buy goes.
+    buy: String,
 }
 
-/// `license_json` off the async threads: its first keychain read can wait on a system prompt.
+/// An activated key as the page shows it: its last four characters, never the key.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct KeyShown {
+    last4: String,
+    product: String,
+    plan: String,
+}
+
+fn license_status_now(d: &Daemon) -> LicenseStatus {
+    use nit_app::license;
+    LicenseStatus {
+        edition: d.license.edition(),
+        keychain_waiting: nit_app::keychain::waiting(),
+        key: d.license.activation().map(|a| KeyShown {
+            last4: license::last4(&a.key),
+            product: a.product,
+            plan: a.plan,
+        }),
+        device: license::device_label(),
+        buy: license::BUY.to_owned(),
+    }
+}
+
+/// `license_status_now` off the async threads: its first keychain read can wait on a system
+/// prompt.
 async fn license_reply(d: Arc<Daemon>) -> Response {
-    match tokio::task::spawn_blocking(move || license_json(&d)).await {
+    match tokio::task::spawn_blocking(move || license_status_now(&d)).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => fail(500, e.to_string()).into_response(),
     }
@@ -99,5 +121,37 @@ pub(super) async fn check_license(license: Arc<nit_app::license::License>) {
                 &[],
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nit_app::license::Locked;
+    use serde_json::json;
+
+    /// `/api/license`, as Settings reads it: never the key, only its last four characters.
+    #[test]
+    fn the_licence_shows_the_keys_last_four_characters_in_camel_case() {
+        let status = LicenseStatus {
+            edition: Edition::Community(Locked::NoKey),
+            keychain_waiting: false,
+            key: Some(KeyShown {
+                last4: "ab12".into(),
+                product: "nit Pro".into(),
+                plan: "year".into(),
+            }),
+            device: "Mac".into(),
+            buy: "https://example.com".into(),
+        };
+        assert_eq!(
+            json!(status),
+            json!({
+                "edition": {"edition": "community", "locked": "no-key"},
+                "keychainWaiting": false,
+                "key": {"last4": "ab12", "product": "nit Pro", "plan": "year"},
+                "device": "Mac", "buy": "https://example.com",
+            })
+        );
     }
 }

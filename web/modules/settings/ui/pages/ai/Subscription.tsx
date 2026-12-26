@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
-import type { KnownAgent } from "~/shared/server/types";
+import type { KnownAgent } from "~/shared/server/nit";
+import type { AiWay } from "~/shared/server/wire";
 import { IPreferencesService } from "~/shared/services/preferences-service";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
 import { Select } from "~/ui/Select";
-import { type Auth, authStatus, runsWith } from "../../../engine";
+import { type Auth, authStatus } from "../../../engine";
 import { SETTINGS } from "../../../settings-defs";
 import { Status } from "../../controls/CheckAgain";
 import { Cmd, Row } from "../../controls/layout";
@@ -30,18 +31,19 @@ function useOtherAgent() {
 /** A subscription: the agent you are signed in to, its sign-in, and its model. */
 export function Subscription({
   found,
+  runs,
   claude,
   codex,
   listed,
   onCheck,
 }: Found & {
+  /** What Settings picked, or what it takes when nothing is picked. */
+  runs: AiWay | undefined;
   claude: Auth;
   codex: Auth;
   onCheck: () => void;
 }) {
-  const p = useStore((s) => s.prefs);
   const preferences = useService(IPreferencesService);
-  const runs = runsWith(p, claude, codex);
   const which = runs === "acp" ? "other" : runs === "codex" ? "codex" : "claude";
   const other = useOtherAgent();
   const pick = (v: string) => {

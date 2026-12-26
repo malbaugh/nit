@@ -7,13 +7,24 @@ use nit_agents::{Access, Decision, Request as Asked};
 use nit_repo::git::real_of;
 
 /// nit's answer to a permission request: nothing outside the checkout, nothing in its .git,
-/// no write to the commands nit runs, and nothing that writes when the work only reads. A
-/// request that names no paths (a Codex command asking to leave its sandbox) cannot be
-/// checked, so it is refused.
+/// no write to the commands nit runs, and nothing that writes when the work only reads. Work
+/// that only reads (a review) doesn't read the guideline files either: they may be the pull
+/// request's own edits, and the rules are the base branch's, which nit gives it. A request that
+/// names no paths (a Codex command asking to leave its sandbox) cannot be checked, so it is
+/// refused.
 #[must_use]
 pub fn confine(root: &Path, access: Access, request: &Asked) -> Decision {
     let reads = matches!(request.action.as_str(), "Read" | "Glob" | "Grep" | "LS");
-    if access == Access::ReadOnly && !reads {
+    let guideline = |path: &String| {
+        normalized(&root.join(path))
+            .and_then(|p| {
+                p.strip_prefix(root)
+                    .map(|r| r.to_string_lossy().into_owned())
+                    .ok()
+            })
+            .is_some_and(|r| crate::guidelines::is_guideline_file(&r))
+    };
+    if access == Access::ReadOnly && (!reads || request.resources.iter().any(guideline)) {
         return Decision::Reject;
     }
     if !request.resources.is_empty() && request.resources.iter().all(|p| inside(root, p, !reads)) {
@@ -177,6 +188,22 @@ mod tests {
         );
         assert_eq!(
             confine(root, Access::ReadOnly, &asked("Read", &["/repo/a.ts"])),
+            Decision::Once
+        );
+        // A disk that ignores letter case reads agents.md as AGENTS.md.
+        for guideline in [
+            "/repo/AGENTS.md",
+            "/repo/src/agents.md",
+            "/repo/.claude/rules/x.md",
+        ] {
+            assert_eq!(
+                confine(root, Access::ReadOnly, &asked("Read", &[guideline])),
+                Decision::Reject,
+                "{guideline}"
+            );
+        }
+        assert_eq!(
+            confine(root, Access::Edit, &asked("Read", &["/repo/agents.md"])),
             Decision::Once
         );
         assert_eq!(

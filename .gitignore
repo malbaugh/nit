@@ -2,4 +2,3 @@ node_modules
 dist
 crates/target
 *.node
-e2e/test-results

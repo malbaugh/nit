@@ -61,8 +61,7 @@ async fn a_read_only_turn_returns_the_structured_answer() {
     assert!(events.contains(&AgentEvent::Item(Item {
         id: text,
         kind: ItemKind::Text("4".into()),
-        status: Status::Done,
-        native: None
+        status: Status::Done
     })));
     assert!(events.contains(&AgentEvent::Usage(Usage {
         input_tokens: 13018,
@@ -174,7 +173,6 @@ async fn an_edit_turn_writes_inside_and_a_write_outside_is_rejected() {
             id: id.into(),
             kind: ItemKind::Edit { path: path.into() },
             status,
-            native: None,
         })
     };
     let inside = "/scratch/work/claude/hello.txt";
@@ -342,11 +340,10 @@ async fn nits_tools_are_the_only_mcp_server_and_need_no_asking() {
         AgentEvent::Item(Item {
             id: "toolu_01HVo4RLMzuJKnBpvTLRAExT".into(),
             kind: ItemKind::Tool {
-                name: "mcp__nit__grep".into(),
+                name: "grep".into(),
                 target: "hello".into(),
             },
             status,
-            native: None,
         })
     };
     assert!(events.contains(&grep(Status::Running)));
@@ -359,7 +356,6 @@ async fn nits_tools_are_the_only_mcp_server_and_need_no_asking() {
         id: "msg_011Ch4vqFpJxgWhFaTHnXT34:0".into(),
         kind: ItemKind::Text("README.md\n  3: hello world".into()),
         status: Status::Done,
-        native: None,
     })));
 
     let args = launches.lock().unwrap()[0].args.clone();
@@ -403,7 +399,6 @@ async fn a_saved_key_is_claudes_login_and_a_refused_one_is_an_auth_failure() {
     assert_eq!(outcome.status, Status::Failed);
     let failure = outcome.failure.unwrap();
     assert_eq!(failure.class, nit_agents::FailureClass::Auth);
-    assert!(!failure.retryable);
 
     let launch = launches.lock().unwrap()[0].clone();
     assert_eq!(

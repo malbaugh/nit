@@ -60,9 +60,9 @@ fn stand_in() -> Option<PathBuf> {
     if !cfg!(debug_assertions) {
         return None;
     }
-    std::env::var_os("NIT_KEYCHAIN_DIR")
+    crate::env::var("NIT_KEYCHAIN_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("NIT_DATA_DIR").map(|d| PathBuf::from(d).join("keychain")))
+        .or_else(|| crate::env::own_data_dir().map(|d| d.join("keychain")))
 }
 
 /// The one item every secret is in, and the mark inside it that the items from before were read.
@@ -94,8 +94,7 @@ static SEEN: Mutex<Seen> = Mutex::new(Seen {
 });
 
 fn seen() -> std::sync::MutexGuard<'static, Seen> {
-    SEEN.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::sync::lock(&SEEN)
 }
 
 /// How long a request in the server waits for the first read: a keychain that answers does so
@@ -625,7 +624,7 @@ mod tests {
         assert_eq!(parse(Some(text)).unwrap(), secrets);
     }
 
-    // Touches the real keychain with a throwaway name: `cargo test -p nit -- --ignored keychain`.
+    // Touches the real keychain with a throwaway name: `cargo test -p nit-app -- --ignored keychain`.
     /// A secret the Bun nit saved (`Bun.secrets`) is found. Save one first:
     /// `bun -e 'await Bun.secrets.set({service: "nit", name: "nit-compat-test", value: "from-bun"})'`.
     #[test]

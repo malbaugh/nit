@@ -1,8 +1,9 @@
-import { IDraftsService, isWaiting } from "~/modules/comments/drafts-service";
+import { isWaiting } from "~/modules/comments/drafts";
+import { IDraftsService } from "~/modules/comments/drafts-service";
 import { splitLabel } from "~/modules/comments/review";
 import { useService } from "~/shared/state/service";
 import { useStore, useStoreList } from "~/shared/state/state";
-import { Note } from "./AgentPanel";
+import { Note } from "./agent-parts";
 import { Group, Row, useOpen } from "./CoReviewCard";
 
 /** A finding in a few words: its first sentence, without its label. The rest is on its card, a click away. */
@@ -45,7 +46,7 @@ export function useFileCoReview(path: string | undefined) {
   return any ? said : null;
 }
 
-export type FileCoReviewSaid = NonNullable<ReturnType<typeof useFileCoReview>>;
+type FileCoReviewSaid = NonNullable<ReturnType<typeof useFileCoReview>>;
 
 /**
  * The co-review of the file you are on, in the panel beside the code, on a tab of its own next to

@@ -92,23 +92,18 @@ pub fn replied(left: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nit_app::types::Reply;
+    use nit_app::types::{Place, Reply};
 
     fn draft(id: &str, body: &str) -> Draft {
-        Draft {
-            replies: Vec::new(),
-            id: id.into(),
+        let at = Place {
             path: "src/pay.ts".into(),
             side: Side::Additions,
             start: 12,
             end: 14,
-            body: body.into(),
-            suggestion: None,
-            anchor: Vec::new(),
-            reply_to: None,
-            proposal: None,
-            created_at: 1,
-            updated_at: 1,
+        };
+        Draft {
+            id: id.into(),
+            ..Draft::written(at, body.into())
         }
     }
 
@@ -151,34 +146,5 @@ mod tests {
         assert!(brief(&[]).contains("Call comments again"));
         assert!(replied(0).contains("None left"));
         assert_eq!(replied(2), "Replied. 2 comments left.");
-    }
-
-    #[test]
-    fn a_comment_is_the_agents_until_it_answers_and_again_when_you_do() {
-        let mut d = draft("c_one", "read it once?");
-        assert!(d.for_agent());
-        d.replies.push(Reply {
-            from: "agent".into(),
-            body: "Done.".into(),
-            at: 2,
-            files: Vec::new(),
-            before: None,
-            after: None,
-        });
-        assert!(!d.for_agent());
-        d.replies.push(Reply {
-            from: "you".into(),
-            body: "Not quite.".into(),
-            at: 3,
-            files: Vec::new(),
-            before: None,
-            after: None,
-        });
-        assert!(d.for_agent());
-        let mut reply = draft("c_two", "ok");
-        reply.reply_to = Some("PRRT_1".into());
-        assert!(!reply.for_agent(), "a reply to GitHub is conversation");
-        let empty = draft("c_three", "  ");
-        assert!(!empty.for_agent(), "an empty draft asks nothing");
     }
 }

@@ -15,6 +15,8 @@ export function useWork(options?: { isDoneBrief?: boolean }) {
     isDone: now.matches("done"),
     error: now.matches("failed") ? now.context.error : null,
     of: now.context.of,
+    /** How many times it has failed: a `key` that puts back what a failure took (a field's text). */
+    failures: now.context.failures,
     /** Whether it works right now, for a handler that runs before the next draw. */
     isBusy: () => actor.getSnapshot().matches("working"),
     start: (work: Work, of?: string) => {

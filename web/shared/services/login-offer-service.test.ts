@@ -1,20 +1,12 @@
 import { expect, test } from "bun:test";
-import type { AboutNit } from "../server/api";
+import type { AboutNit } from "../server/nit";
+import { fakeToasts } from "./fake-toasts";
 import { LoginOfferService } from "./login-offer-service";
-import { NotificationService, type ToastManager } from "./notification-service";
-
-type Added = { title: string; onClose?: () => void; actionProps?: { onClick: () => void } };
+import { NotificationService } from "./notification-service";
 
 function setUp(offerLogin: boolean) {
-  const toasts: Added[] = [];
+  const { manager, toasts } = fakeToasts();
   const asked: string[] = [];
-  const manager = {
-    add: (t: Added) => {
-      toasts.push(t);
-      return "";
-    },
-    close: () => toasts[0]?.onClose?.(),
-  } as unknown as ToastManager;
   const offers = new LoginOfferService(new NotificationService(manager), {
     about: async () => ({ offerLogin }) as AboutNit,
     setLoginService: async (on) => void asked.push(`login ${on}`),
@@ -36,7 +28,7 @@ test("offered once, and only when the server says to", async () => {
 test("taking it turns it on and isn't a no as well; dismissing it says no", async () => {
   const taken = setUp(true);
   await taken.offers.offer();
-  taken.toasts[0].actionProps?.onClick();
+  taken.toasts[0].actionProps?.onClick?.();
   expect(taken.asked).toEqual(["login true"]);
   const dismissed = setUp(true);
   await dismissed.offers.offer();

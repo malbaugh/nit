@@ -5,8 +5,9 @@ use ast_grep_core::matcher::Pattern;
 use ast_grep_core::tree_sitter::LanguageExt;
 
 use crate::cols::{to_u32, utf16_at};
-use crate::finder::{parallel, read};
-use crate::tokens::diff_language;
+use crate::diff_lang::diff_language;
+use crate::facts::read_text;
+use crate::finder::parallel;
 use crate::{DiffLang, EngineError, Finder};
 
 /// Where a pattern matched. Lines are 1-based; columns are UTF-16 units.
@@ -21,20 +22,13 @@ pub struct StructuralMatch {
     pub text: String,
 }
 
-#[derive(Debug, Default)]
-pub struct StructuralMatches {
-    pub matches: Vec<StructuralMatch>,
-    /// More matched than `limit`.
-    pub truncated: bool,
-}
-
 fn matches_in(
     finder: &Finder,
     path: &str,
     lang: DiffLang,
     pattern: &Pattern,
 ) -> Vec<StructuralMatch> {
-    let Some(source) = read(finder.root(), path) else {
+    let Some(source) = read_text(finder.root(), path) else {
         return Vec::new();
     };
     let lines: Vec<&str> = source.split('\n').collect();
@@ -55,33 +49,6 @@ fn matches_in(
             }
         })
         .collect()
-}
-
-impl Finder {
-    /// Every place `pattern` matches in the indexed files of `lang`, in index order.
-    ///
-    /// # Errors
-    /// When the pattern doesn't parse as `lang`, or the index is closed.
-    pub fn structural(
-        &self,
-        pattern: &str,
-        lang: DiffLang,
-        limit: usize,
-    ) -> Result<StructuralMatches, EngineError> {
-        let pattern =
-            Pattern::try_new(pattern, lang).map_err(|e| EngineError::Pattern(e.to_string()))?;
-        let paths = self.paths(|path| diff_language(path) == Some(lang))?;
-        // Every file of the language is parsed even after `limit` is reached; stop
-        // early with a shared counter if a repo makes this slow.
-        let mut matches: Vec<StructuralMatch> =
-            parallel(&paths, |path| matches_in(self, path, lang, &pattern))
-                .into_iter()
-                .flatten()
-                .collect();
-        let truncated = matches.len() > limit;
-        matches.truncate(limit);
-        Ok(StructuralMatches { matches, truncated })
-    }
 }
 
 /// Where a pattern matched, the languages it was read as, and how many files were parsed.

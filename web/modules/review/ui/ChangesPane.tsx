@@ -5,18 +5,20 @@ import { Fragment, useMemo } from "react";
 import type { AnswerAt } from "~/modules/ai/agent-news";
 import { IAgentService } from "~/modules/ai/agent-service";
 import { gist } from "~/modules/comments/review";
-import { DIFF_CSS } from "~/modules/diff/code-view";
-import { HIGHLIGHTER } from "~/modules/diff/ui/Code";
+import { plainDiffOptions } from "~/modules/diff/ui/pool";
+import { basename, counted, folderOf } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
 import { FIXED } from "~/shared/server/query";
 import { useTheme } from "~/shared/services/theme-service";
 import { useService } from "~/shared/state/service";
 import { getState, setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
-import { basename, dirname, LineCounts } from "~/ui/files";
+import { LineCounts } from "~/ui/files";
 import { ArrowLeft, ChatLines, Undo } from "~/ui/icons";
 import { Kbd } from "~/ui/Tooltip";
 import { stats } from "../lines";
+import { fileIndexOf } from "../patch-files";
 import { IReviewService } from "../review-service";
 
 const keyOf = (a: AnswerAt) => `${a.id}-${a.at}`;
@@ -36,7 +38,7 @@ export function ChangesPane() {
   // Your coding agent's changes for these answers, instead of nit's own last pass.
   const of = useStore((s) => s.changesOf);
   const style = useStore((s) => s.style);
-  const { darkThemeName, lightThemeName, resolvedColorScheme } = useTheme();
+  const theme = useTheme();
   // Asked again whenever the pass changes; a pass seen before shows at once.
   const changes = useQuery({
     queryKey: of ? ["reply-changes", ...of.map(keyOf)] : ["agent-changes", run?.id, run?.after],
@@ -55,7 +57,7 @@ export function ChangesPane() {
     ...FIXED,
   });
   const sets = changes.data ?? null;
-  const error = changes.error ? String(changes.error) : null;
+  const error = changes.error ? reasonOf(changes.error) : null;
 
   const groups = useMemo(
     () =>
@@ -67,17 +69,7 @@ export function ChangesPane() {
     [sets],
   );
   const count = new Set(groups.flatMap((g) => g.files.map((f) => f.name))).size;
-  const options = {
-    theme: { dark: darkThemeName, light: lightThemeName },
-    themeType: resolvedColorScheme,
-    diffStyle: style,
-    preferredHighlighter: HIGHLIGHTER,
-    diffIndicators: "bars" as const,
-    lineDiffType: "word-alt" as const,
-    hunkSeparators: "line-info-basic" as const,
-    disableFileHeader: true,
-    unsafeCSS: DIFF_CSS,
-  };
+  const options = plainDiffOptions(theme, style);
   const back = () => setState({ view: "review", changesOf: null });
 
   return (
@@ -87,9 +79,7 @@ export function ChangesPane() {
           <ArrowLeft />
         </IconButton>
         <span className="text-body font-medium text-ink">{of ? "Your agent's changes" : "AI changes"}</span>
-        <span className="text-caption text-ink-3 tabular-nums">
-          {count} {count === 1 ? "file" : "files"}
-        </span>
+        <span className="text-caption text-ink-3 tabular-nums">{counted(count, "file")}</span>
         <span className="ml-auto flex items-center gap-1.5">
           {!of && run?.state !== "undone" && count ? (
             <Button tone="ghost" size="sm" onClick={() => agentService.undo()}>
@@ -120,14 +110,14 @@ export function ChangesPane() {
                   <button
                     type="button"
                     onClick={() => {
-                      const i = getState().files.findIndex((x) => x.name === f.name);
+                      const i = fileIndexOf(getState().files, f.name);
                       back();
                       if (i !== -1) review.openFile(i);
                     }}
                     className="flex h-9 w-full items-center gap-2 bg-surface px-3 text-left text-body shadow-hairline-b hover:wash-hover"
                   >
                     <span className="font-medium text-ink">{basename(f.name)}</span>
-                    <span className="min-w-0 truncate text-ink-3">{dirname(f.name).replace(/\/$/, "")}</span>
+                    <span className="min-w-0 truncate text-ink-3">{folderOf(f.name)}</span>
                     <LineCounts add={add} del={del} className="ml-auto font-mono text-micro" />
                   </button>
                   <FileDiff fileDiff={f} options={options} />

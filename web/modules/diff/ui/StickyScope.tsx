@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
+import { CodeBlock, langFor } from "~/modules/highlight/ui/CodeBlock";
 import { disposableTimeout, scheduleAtNextFrame } from "~/shared/lib/async";
 import { onDom } from "~/shared/lib/event";
 import { MutableDisposable } from "~/shared/lib/lifecycle";
-import type { Symbol as Sym } from "~/shared/server/types";
-import { CodeBlock, langFor } from "./Code";
+import type { Symbol as Sym } from "~/shared/server/code";
+import { Scopes } from "../scopes";
 
 /** Lines are drawn a moment after the file is: measured again this long after. */
 const SETTLE_MS = 250;
@@ -92,12 +93,12 @@ export function StickyScope({
   onJump: (symbol: Sym) => void;
 }) {
   const [shown, setShown] = useState<Shown | null>(null);
-  const lines = source?.split("\n") ?? [];
+  const lines = useMemo(() => source?.split("\n") ?? [], [source]);
 
   useEffect(() => {
     if (!scroller || !symbols?.length) return setShown(null);
     // Outermost first, so the pinned lines nest top to bottom.
-    const scopes = symbols.toSorted((a, b) => a.line - b.line || b.endLine - a.endLine);
+    const scopes = new Scopes(symbols);
     const paints = new Map<number, Paint>();
     // One measurement a frame, however many scrolls and resizes ask for it.
     const measuring = new MutableDisposable();
@@ -110,7 +111,7 @@ export function StickyScope({
       let next: Shown | null = null;
       const opening = root && rows && first ? openingGap(root, rows, first, top) : null;
       if (first && opening) {
-        const symbol = scopes.findLast((s) => s.nameLine < first.line && first.line <= s.endLine);
+        const symbol = scopes.last(first.line, (s) => s.nameLine < first.line);
         const gap = symbol ? { symbol, ...opening } : null;
         next = gap && {
           symbols,
@@ -130,12 +131,11 @@ export function StickyScope({
           const y = slot * lineHeight;
           const at = lineAt(rows, top.top, y);
           if (!at) break;
-          const symbol = scopes.find(
-            (s) =>
-              s.line > after &&
-              // Pinned from the moment its own line starts to go under the slot: nothing jumps.
-              (s.nameLine < at.line || (s.nameLine === at.line && at.top < y - 0.5)) &&
-              at.line <= s.endLine,
+          const symbol = scopes.first(
+            after,
+            at.line,
+            // Pinned from the moment its own line starts to go under the slot: nothing jumps.
+            (s) => s.nameLine < at.line || (s.nameLine === at.line && at.top < y - 0.5),
           );
           if (!symbol) break;
           if (!paints.has(symbol.nameLine)) {

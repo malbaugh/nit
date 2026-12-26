@@ -146,7 +146,8 @@ type RowProps = {
   /** What is too long for the line under the name: said in a popover by it. */
   more?: string;
   example?: ReactNode;
-  keys?: string;
+  /** The action the row is about, by id: its key, yours if you bound another, shows by the name. */
+  action?: string;
   /** A fact about the thing named, small and after the name: a version. */
   meta?: string;
   /** The setting's key in config.toml: shown on hover or focus, copied on click. */
@@ -163,7 +164,8 @@ type RowProps = {
   /** The control is a field that takes the room there is. */
   wide?: boolean;
   changed?: boolean;
-  onReset?: () => void;
+  /** While a promise it gives is under way, the button shows it. */
+  onReset?: () => unknown;
   children: ReactNode;
 };
 
@@ -172,12 +174,12 @@ function RowName({
   label,
   more,
   example,
-  keys,
+  action,
   meta,
   configKey,
   error,
   changed,
-}: Pick<RowProps, "label" | "more" | "example" | "keys" | "meta" | "configKey" | "error" | "changed">) {
+}: Pick<RowProps, "label" | "more" | "example" | "action" | "meta" | "configKey" | "error" | "changed">) {
   const clipboard = useService(IClipboardService);
   return (
     <div className="flex min-w-0 items-center gap-1.5">
@@ -187,7 +189,7 @@ function RowName({
           <span className="sr-only">Changed from the default</span>
         </span>
       ) : null}
-      {keys ? <Kbd k={keys} /> : null}
+      <Kbd action={action} />
       {meta ? <span className="shrink-0 font-mono text-micro text-ink-3 tabular-nums">{meta}</span> : null}
       {error ? <About label={label} doc={error} mark="problem" /> : null}
       {example || more ? <About label={label} doc={more} example={example} /> : null}
@@ -229,7 +231,7 @@ export function Row({
   doc,
   more,
   example,
-  keys,
+  action,
   meta,
   configKey,
   error,
@@ -254,7 +256,7 @@ export function Row({
       }`}
     >
       <div className="flex min-w-0 flex-1 flex-col">
-        <RowName {...{ label, more, example, keys, meta, configKey, error, changed }} />
+        <RowName {...{ label, more, example, action, meta, configKey, error, changed }} />
         {failed ? <Failed {...failed} /> : doc ? <p className="text-caption text-pretty text-ink-2">{doc}</p> : null}
         {hint ? <div className="truncate text-caption text-ink-2">{hint}</div> : null}
       </div>

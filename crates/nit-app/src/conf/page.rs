@@ -1,0 +1,413 @@
+//! The settings as the page reads and writes them: the list Settings shows, and the page's
+//! older shapes (`Prefs`, the saved theme and layout) as views of the keys.
+
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+use super::file::{ConfigFile, Loaded, Problem};
+use super::schema::{accept, dotted, fixed_leaves, get_at, schema, schema_at, undotted};
+use super::settings::{Config, SignIn};
+use crate::store::Store;
+use crate::term;
+use crate::types::{Auth, Prefs};
+
+/// Every setting for the page, in the schema's order: its key, group, kind, allowed values,
+/// default, description, value, whether it's changed, where it's from, and its problem. The keys
+/// and this repository's table are listed by what's in them.
+#[must_use]
+pub fn entries(loaded: &Loaded, repo: Option<&str>) -> Vec<Setting> {
+    let schema = schema();
+    let mut paths = Vec::new();
+    fixed_leaves(schema, &mut Vec::new(), &mut paths);
+    for action in loaded.config.keys.keys() {
+        paths.push(vec!["keys".into(), action.clone()]);
+    }
+    if let Some(repo) = repo {
+        paths.push(vec!["repo".into(), repo.into(), "language-servers".into()]);
+    }
+    let value = serde_json::to_value(&loaded.config).unwrap_or_default();
+    let defaults = serde_json::to_value(Config::default()).unwrap_or_default();
+    paths
+        .iter()
+        .map(|path| {
+            let node = schema_at(schema, path).cloned().unwrap_or_default();
+            let key = dotted(path);
+            let default = get_at(&defaults, path).cloned().unwrap_or_else(|| {
+                if node.get("type") == Some(&json!("array")) {
+                    json!([])
+                } else {
+                    Value::Null
+                }
+            });
+            let now = get_at(&value, path)
+                .cloned()
+                .unwrap_or_else(|| default.clone());
+            // A map's entry (an action's keys) has its map's description.
+            let doc = node.get("description").cloned().or_else(|| {
+                schema_at(schema, &path[..path.len() - 1])?
+                    .get("description")
+                    .cloned()
+            });
+            let bound = |name: &str| node.get(name).and_then(Value::as_number).cloned();
+            Setting {
+                group: path[0].clone(),
+                value_type: ValueType::of(&node).unwrap_or(ValueType::String),
+                values: node.get("enum").and_then(Value::as_array).cloned(),
+                minimum: bound("minimum"),
+                maximum: bound("maximum"),
+                max_length: bound("maxLength"),
+                // A doc comment's line breaks are wrapping, not meaning: one line for a tooltip.
+                doc: doc
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .map_or_default(|d| d.split_whitespace().collect::<Vec<_>>().join(" ")),
+                changed: now != default,
+                default,
+                value: now,
+                from: if loaded.present.contains(&key) {
+                    Source::User
+                } else {
+                    Source::Default
+                },
+                error: loaded
+                    .problems
+                    .iter()
+                    .find(|p| p.key == key)
+                    .map(|p| p.message.clone()),
+                key,
+            }
+        })
+        .collect()
+}
+
+/// A setting as Settings lists it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "ConfigSetting")
+)]
+pub struct Setting {
+    pub key: String,
+    /// The table it is in: `diff`, `ai`, `keys`.
+    pub group: String,
+    #[serde(rename = "type")]
+    pub value_type: ValueType,
+    /// What an `enum` can be.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(type = "Array<unknown>", optional))]
+    pub values: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(as = "Option<f64>", optional))]
+    pub minimum: Option<serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(as = "Option<f64>", optional))]
+    pub maximum: Option<serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(as = "Option<f64>", optional))]
+    pub max_length: Option<serde_json::Number>,
+    #[cfg_attr(any(test, feature = "testing"), ts(type = "unknown"))]
+    pub default: Value,
+    pub doc: String,
+    #[cfg_attr(any(test, feature = "testing"), ts(type = "unknown"))]
+    pub value: Value,
+    /// The value differs from the default.
+    pub changed: bool,
+    pub from: Source,
+    /// What is wrong with the value written in the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub error: Option<String>,
+}
+
+/// The kind of value a setting takes, as Settings draws its control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "ConfigValueType")
+)]
+pub enum ValueType {
+    Boolean,
+    Number,
+    Integer,
+    String,
+    Enum,
+    Array,
+}
+
+impl ValueType {
+    /// The schema node's type; none when it is one Settings can't show. A node with no type of
+    /// its own is text.
+    #[must_use]
+    pub fn of(node: &Value) -> Option<Self> {
+        if node.get("enum").is_some() {
+            return Some(Self::Enum);
+        }
+        match node.get("type").and_then(Value::as_str) {
+            None | Some("string") => Some(Self::String),
+            Some("boolean") => Some(Self::Boolean),
+            Some("number") => Some(Self::Number),
+            Some("integer") => Some(Self::Integer),
+            Some("array") => Some(Self::Array),
+            Some(_) => None,
+        }
+    }
+}
+
+/// Where a setting's value comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "ConfigSource")
+)]
+pub enum Source {
+    /// The key is written in the file.
+    User,
+    Default,
+}
+
+/// One key's entry, as the list has it.
+#[must_use]
+pub fn entry(file: &ConfigFile, repo: Option<&str>, key: &str) -> Option<Setting> {
+    let key = dotted(&undotted(key)?);
+    entries(&file.get(), repo)
+        .into_iter()
+        .find(|e| e.key == key)
+}
+
+/// GET /api/config's body: config.toml's place, its problems and every setting.
+#[derive(Debug, Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "ConfigListing")
+)]
+pub struct Listing {
+    pub file: String,
+    pub problems: Vec<Problem>,
+    pub entries: Vec<Setting>,
+}
+
+#[must_use]
+pub fn listing(file: &ConfigFile, repo: Option<&str>) -> Listing {
+    let loaded = file.get();
+    Listing {
+        file: term::tilde(file.path()),
+        problems: loaded.problems.clone(),
+        entries: entries(&loaded, repo),
+    }
+}
+
+// ---------- the page's older shapes, read from and written to the config
+
+/// Each field of the page's `Prefs` and the key it is.
+pub(super) const PREFS: &[(&str, &str)] = &[
+    ("fontSize", "appearance.code-size"),
+    ("wrap", "appearance.wrap"),
+    ("focus", "appearance.focus"),
+    ("colorVision", "appearance.color-vision"),
+    ("reduceMotion", "appearance.reduce-motion"),
+    ("indicators", "diff.line-markers"),
+    ("inlineChanges", "diff.inline-changes"),
+    ("minimap", "diff.minimap"),
+    ("stickyScroll", "diff.sticky-scroll"),
+    ("model", "ai.claude.model"),
+    ("effort", "ai.claude.effort"),
+    ("nits", "ai.nits"),
+    ("auth", "ai.claude.sign-in"),
+    ("hideGenerated", "diff.hide.generated"),
+    ("hideTests", "diff.hide.tests"),
+    ("hideDocs", "diff.hide.docs"),
+    ("hideViewed", "diff.hide.viewed"),
+    ("hideWhitespace", "diff.hide.whitespace"),
+    ("hideLayout", "diff.hide.line-breaks"),
+    ("hideTrailingCommas", "diff.hide.trailing-commas"),
+    ("hideImportOrder", "diff.hide.import-order"),
+    ("guided", "diff.guide-order"),
+    ("reviewer", "ai.reviewer"),
+    ("nitProvider", "ai.nit.provider"),
+    ("nitModel", "ai.nit.model"),
+    ("nitUrl", "ai.nit.url"),
+    ("nitEffort", "ai.nit.effort"),
+    ("codexAuth", "ai.codex.sign-in"),
+    ("codexModel", "ai.codex.model"),
+    ("codexEffort", "ai.codex.effort"),
+    ("acpAgent", "ai.acp.agent"),
+    ("acpCommand", "ai.acp.command"),
+    ("acpModel", "ai.acp.model"),
+    ("acpEffort", "ai.acp.effort"),
+    ("pollSeconds", "github.poll-seconds"),
+    ("syncViewed", "github.sync-viewed"),
+    ("trivy", "trivy.on"),
+    ("trivySeverity", "trivy.severity"),
+];
+
+/// The `Prefs` fields `prefs` sets from the config's own types rather than through `PREFS`.
+const TYPED: [&str; 4] = ["reviewer", "nitProvider", "auth", "codexAuth"];
+
+/// Values the page spells differently, per field: (page, file).
+fn spellings(field: &str) -> &'static [(&'static str, &'static str)] {
+    match field {
+        "inlineChanges" => &[("word", "words"), ("char", "chars"), ("none", "off")],
+        _ => &[],
+    }
+}
+
+fn respell(field: &str, v: &Value, to_file: bool) -> Value {
+    let Some(s) = v.as_str() else {
+        return v.clone();
+    };
+    spellings(field)
+        .iter()
+        .find(|(page, file)| s == if to_file { *page } else { *file })
+        .map_or_else(
+            || v.clone(),
+            |(page, file)| Value::from(if to_file { *file } else { *page }),
+        )
+}
+
+/// The preferences now, from config.toml over the defaults.
+#[must_use]
+pub fn prefs_now() -> Prefs {
+    prefs(&ConfigFile::shared().get().config)
+}
+
+/// The page's `Prefs`, from the config.
+#[must_use]
+pub fn prefs(config: &Config) -> Prefs {
+    let ai = &config.ai;
+    let typed = Prefs {
+        reviewer: ai.reviewer,
+        nit_provider: ai.nit.provider.into(),
+        auth: ai.claude.sign_in.into(),
+        codex_auth: ai.codex.sign_in.into(),
+        ..Prefs::default()
+    };
+    prefs_over(typed, &serde_json::to_value(config).unwrap_or_default())
+}
+
+/// `base` with the rest of the fields `PREFS` lists read from the config's JSON. A value
+/// `Prefs` can't take keeps its field at `base`'s value, and says so; the others are read.
+pub(super) fn prefs_over(base: Prefs, file: &Value) -> Prefs {
+    let Ok(Value::Object(defaults)) = serde_json::to_value(&base) else {
+        return base;
+    };
+    let read: Vec<(&str, &str, Value)> = PREFS
+        .iter()
+        .filter(|(field, _)| !TYPED.contains(field))
+        .filter_map(|(field, key)| {
+            let v = get_at(file, &undotted(key)?)?;
+            Some((*field, *key, respell(field, v, false)))
+        })
+        .collect();
+    let mut all = defaults.clone();
+    all.extend(
+        read.iter()
+            .map(|(field, _, v)| ((*field).to_owned(), v.clone())),
+    );
+    if let Some(p) = as_prefs(&all) {
+        return p;
+    }
+    let mut kept = defaults;
+    for (field, key, v) in read {
+        let before = kept.insert(field.to_owned(), v);
+        if as_prefs(&kept).is_none() {
+            term::warn(&format!(
+                "Settings can't show {key} = {}; it shows the default",
+                kept[field]
+            ));
+            if let Some(before) = before {
+                kept.insert(field.to_owned(), before);
+            }
+        }
+    }
+    as_prefs(&kept).unwrap_or(base)
+}
+
+fn as_prefs(fields: &Map<String, Value>) -> Option<Prefs> {
+    serde_json::from_value(Value::Object(fields.clone())).ok()
+}
+
+/// The page's prefs patch as config keys and values; unknown fields are dropped.
+#[must_use]
+pub fn prefs_patch(patch: &Value) -> Vec<(&'static str, Value)> {
+    PREFS
+        .iter()
+        .filter_map(|(field, key)| {
+            let v = patch.get(*field)?;
+            let v = match *field {
+                "codexModel" | "acpAgent" | "acpCommand" => v
+                    .as_str()
+                    .map_or_else(|| v.clone(), |s| Value::from(s.trim())),
+                "auth" | "codexAuth" => serde_json::from_value::<Auth>(v.clone())
+                    .ok()
+                    .and_then(|auth| serde_json::to_value::<SignIn>(auth.into()).ok())
+                    .unwrap_or_else(|| v.clone()),
+                _ => respell(field, v, true),
+            };
+            Some((*key, v))
+        })
+        .collect()
+}
+
+/// The saved theme (which carries the theme's computed colours, a cache) with the mode and names
+/// from the config.
+#[must_use]
+pub fn theme(saved: Value, config: &Config) -> Value {
+    let mut t = if saved.is_object() { saved } else { json!({}) };
+    let a = &config.appearance;
+    t["mode"] = serde_json::to_value(a.theme).unwrap_or_default();
+    t["lightThemeName"] = a.light_theme.clone().into();
+    t["darkThemeName"] = a.dark_theme.clone().into();
+    t
+}
+
+/// The theme's settings in a saved theme, as config keys.
+#[must_use]
+pub fn theme_patch(theme: &Value) -> Vec<(&'static str, Value)> {
+    [
+        ("mode", "appearance.theme"),
+        ("lightThemeName", "appearance.light-theme"),
+        ("darkThemeName", "appearance.dark-theme"),
+    ]
+    .into_iter()
+    .filter_map(|(field, key)| Some((key, theme.get(field).filter(|v| v.is_string())?.clone())))
+    .collect()
+}
+
+/// The saved layout with its diff style from the config.
+#[must_use]
+pub fn layout(saved: Value, config: &Config) -> Value {
+    let mut l = if saved.is_object() { saved } else { json!({}) };
+    l["style"] = serde_json::to_value(config.diff.layout).unwrap_or_default();
+    l
+}
+
+/// Writes `pairs` into the config, one key at a time; a value that's unchanged isn't written.
+///
+/// # Errors
+/// The first key that can't be written, and why.
+pub fn set_all(file: &ConfigFile, store: &Store, pairs: &[(&str, Value)]) -> Result<(), String> {
+    let now = serde_json::to_value(&file.get().config).unwrap_or_default();
+    // All or nothing: every value is checked before any is written.
+    let mut candidate = now.clone();
+    for (key, v) in pairs.iter().filter(|(_, v)| !v.is_null()) {
+        let path = undotted(key).ok_or_else(|| format!("\"{key}\" isn't a key"))?;
+        candidate = accept(&candidate, &path, v).map_err(|e| format!("{key}: {e}"))?;
+    }
+    for (key, v) in pairs {
+        let same = undotted(key)
+            .and_then(|p| get_at(&now, &p).cloned())
+            .as_ref()
+            == Some(v);
+        if !same {
+            file.set(store, key, v)?;
+        }
+    }
+    Ok(())
+}

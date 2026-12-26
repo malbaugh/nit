@@ -10,17 +10,19 @@ use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use super::{address, launchpad, license, notify, update, Daemon, LINK_TTL};
+use super::{launchpad, license, notify, update, Daemon, LINK_TTL};
 use crate::app::forge_link::ForgeLink;
 use crate::app::hosts;
 use crate::server::{self, fail};
+use crate::this_nit::address;
+use nit_app::error::NitError;
 use nit_app::sync::lock;
-use nit_app::term::{self, NitError};
+use nit_app::text::escape_markup;
 
 pub(super) fn router(d: Arc<Daemon>) -> Router {
     Router::new()
@@ -39,15 +41,6 @@ pub(super) fn router(d: Arc<Daemon>) -> Router {
             }),
         )
         .route("/api/editor-theme", get(server::editor_theme))
-        // The theme the Launchpad's page saves, as a review's page does.
-        .route(
-            "/api/settings",
-            put(
-                |State(d): State<Arc<Daemon>>, Json(body): Json<Value>| async move {
-                    server::save_shared(&d.settings, &body)
-                },
-            ),
-        )
         .merge(super::settings::routes())
         .route("/auth/{token}", get(auth))
         .route("/api/launchpad", get(launchpad::launchpad))
@@ -196,7 +189,7 @@ fn signed_out(api: bool, title: &str) -> Response {
         )
             .into_response();
     }
-    let sign_in = escape(SIGN_IN).replace("nit in", "<code>nit</code> in");
+    let sign_in = escape_markup(SIGN_IN).replace("nit in", "<code>nit</code> in");
     message_page(StatusCode::UNAUTHORIZED, title, &[sign_in])
 }
 
@@ -211,15 +204,9 @@ fn message_page(status: StatusCode, title: &str, paragraphs: &[String]) -> Respo
 <style>:root{{color-scheme:light dark;font:14px/1.5 ui-sans-serif,system-ui,sans-serif}}body{{display:grid;place-items:center;min-height:90vh;margin:0 16px}}\
 main{{max-width:420px}}h1{{font-size:15px;font-weight:600;margin:0 0 6px}}p{{margin:0 0 6px;opacity:.7}}a{{color:inherit}}code{{font:13px ui-monospace,monospace}}</style>\
 <main><h1>{}</h1>{body}</main>",
-        escape(title)
+        escape_markup(title)
     );
     (status, Html(page)).into_response()
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// Where a sign-in link goes on to: `to` when it is a path on this server, else `/`. A browser
@@ -291,21 +278,20 @@ async fn dispatch(State(d): State<Arc<Daemon>>, mut req: Request) -> Response {
     let open = match found {
         None => return not_found(tail.starts_with("api/") || tail.starts_with("mcp/")),
         Some(Err(e)) => {
-            term::error(&e);
-            let said = e.downcast_ref::<NitError>();
-            let title = said.map_or("This review can't be opened", |n| n.title.as_str());
+            let title = super::cannot_open(&e);
             if tail.starts_with("api/") {
                 return fail(410, title).into_response();
             }
             // A tab opened on it: say why on a page, not in the API's JSON.
-            let mut lines: Vec<String> = said
+            let mut lines: Vec<String> = e
+                .downcast_ref::<NitError>()
                 .into_iter()
                 .flat_map(|n| [n.detail.as_deref(), n.hint.as_deref()])
                 .flatten()
-                .map(escape)
+                .map(escape_markup)
                 .collect();
             lines.push("<a href=\"/\">All reviews</a>".to_owned());
-            return message_page(StatusCode::GONE, title, &lines);
+            return message_page(StatusCode::GONE, &title, &lines);
         }
         Some(Ok(open)) => open,
     };
@@ -323,7 +309,7 @@ async fn dispatch(State(d): State<Arc<Daemon>>, mut req: Request) -> Response {
 
 fn not_found(api: bool) -> Response {
     if api {
-        return fail(404, "There's no such review.").into_response();
+        return super::no_such_review().into_response();
     }
     // A redirect, not a 404 that names somewhere: a browser only follows the first.
     Redirect::to("/").into_response()
@@ -340,7 +326,7 @@ async fn changes_of(UrlPath(version): UrlPath<String>) -> Response {
 
 /// This nit's notes, and every release's before it.
 async fn changes_here() -> Json<Value> {
-    use crate::app::{changes::CHANGES, VERSION};
+    use crate::{app::changes::CHANGES, this_nit::VERSION};
     Json(json!({ "version": VERSION, "text": CHANGES }))
 }
 
@@ -413,11 +399,6 @@ mod tests {
         assert!(
             cookie.starts_with("nit=;") && cookie.contains("Max-Age=0"),
             "{cookie}"
-        );
-        // The page it was on, whole, as the sign-in link's next page.
-        assert_eq!(
-            super::super::in_query("/r/abc/?file=a.ts&view=split#L4"),
-            "/r/abc/?file=a.ts%26view=split%23L4"
         );
     }
 

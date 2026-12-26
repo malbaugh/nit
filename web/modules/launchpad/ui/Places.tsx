@@ -1,7 +1,7 @@
+import { openDocs } from "@docs/toc";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import icon from "~/assets/icon.svg";
-import { openDocs } from "~/modules/docs/toc";
 import { UpdateBadge } from "~/modules/updates/ui/UpdateBadge";
 import { setState } from "~/shared/state/state";
 import { AppWindow, Archive, Book, Bug, Clock, Copy, Folder, Inbox, Settings, Stack, Undo } from "~/ui/icons";

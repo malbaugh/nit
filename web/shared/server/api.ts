@@ -1,55 +1,78 @@
 import { queryOptions } from "@tanstack/react-query";
 import { Effect, Schema } from "effect";
-import type { Revert } from "~/modules/review/lines";
 import { Emitter } from "../lib/event";
 import { noop } from "../lib/lifecycle";
 import type { LoadEvent } from "../lib/work";
 import type { EditorThemeFile } from "../services/editor-themes";
-import { isUnreachable, PluginRunStarted, PostResult, Refused, rememberAsked, TrivyAnswer, Unsure } from "./answers";
+import {
+  AgentRunStarted,
+  isUnreachable,
+  JobStarted,
+  Locked,
+  NeedsGitHub,
+  PluginRunStarted,
+  PostResult,
+  Refused,
+  rememberAsked,
+  TrivyAnswer,
+  Unsure,
+} from "./answers";
+import type { Impact, Rating, SearchResult, Symbol as Sym, TokenDiff } from "./code";
+import type { GitHubAccount, GitHubState, ReviewEvent } from "./github";
+import type {
+  AboutNit,
+  AgentChoices,
+  Asked,
+  Bases,
+  ConfigListing,
+  ConfigSetting,
+  ConflictFile,
+  Conflicts,
+  Definitions,
+  FileOwners,
+  FilePeople,
+  Hover,
+  IntelStatus,
+  Introduced,
+  KnownAgent,
+  Launchpad,
+  LicenseStatus,
+  MergeCheck,
+  Models,
+  OutsideSource,
+  PluginList,
+  PluginLog,
+  References,
+  RemovedMatch,
+  ReviewMap,
+  ServerPlaces,
+  Waiting,
+} from "./nit";
 import { questions } from "./questions";
 import type {
-  AgentChoices,
-  AgentEvent,
-  AgentRun,
-  AskThread,
-  AuthStatus,
-  Bases,
   Blame,
   CommandSettings,
   Commit,
   CommitSize,
   ConflictChecks,
-  ConflictFile,
-  Conflicts,
-  Desk,
-  Draft,
-  FileCategory,
-  FileContents,
-  FileOwners,
-  FilePeople,
-  GitHubAccount,
-  GitHubState,
-  Impact,
-  Introduced,
-  Job,
-  KnownAgent,
-  Lens,
-  Location,
   LockfileChanges,
-  MergeCheck,
-  OutsideSource,
-  Prefs,
-  Rating,
-  RemovedMatch,
-  ReviewData,
-  ReviewEvent,
-  SearchResult,
-  Side,
   StagedFile,
   Suggestions,
-  Symbol as Sym,
-  TokenDiff,
-} from "./types";
+} from "./repo";
+import type { Desk, Revert } from "./types";
+import type {
+  AgentRun,
+  AiRuns,
+  AskThread,
+  AuthStatus,
+  Draft,
+  FileContents,
+  Job,
+  Lens,
+  Prefs,
+  ReviewData,
+  Side,
+} from "./wire";
 
 /**
  * The review this page is for: its address on nit's server, `/r/<id>`, before every request it
@@ -63,17 +86,6 @@ export const pageReview = base ? base.slice("/r/".length) : null;
 /** Where to ask what one repository decides: a review of it, by id; this page's review by default. */
 const at = (review?: string | null) => (review ? `/r/${review}` : base);
 
-/** AI features are part of nit Pro and this nit is Community: the server's reason, for a toast. */
-export class Locked extends Error {
-  constructor(
-    message: string,
-    readonly reason: string,
-  ) {
-    super(message);
-  }
-}
-
-/** A request to nit's server itself (not to a review): the licence, updates. */
 const unreachable = new Emitter<void>();
 /** A request found no server to answer it. */
 export const onDidNotReach = unreachable.event;
@@ -91,6 +103,7 @@ async function send(method: string, url: string, body?: unknown, signal?: AbortS
   });
 }
 
+/** A request by its whole URL: to nit's server itself (the licence, updates) or to a review named by `at`. */
 async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await send(method, url, body, signal);
   return read<T>(res.status, await res.json().catch(() => ({})), said(method, url));
@@ -99,16 +112,56 @@ async function request<T>(method: string, url: string, body?: unknown, signal?: 
 /** A request as an error names it: which one, not which review or file it was about. */
 const said = (method: string, url: string) => `${method} ${url.split("?")[0].replace(/^\/r\/[^/]+/, "")}`;
 
+/** Why the server didn't do what it was asked, from its answer. */
+function refusalOf(status: number, body: unknown, asked: string): Refused | Locked {
+  const { error, locked, signedOut } = (body ?? {}) as {
+    error?: string;
+    locked?: { locked?: string };
+    signedOut?: boolean;
+  };
+  if (status === 402) return new Locked(error ?? "AI features are part of nit Pro.", locked?.locked ?? "");
+  return new Refused(error ?? `HTTP ${status}`, asked, status, signedOut === true);
+}
+
 /** What an answer holds, or its error thrown. */
 function read<T>(status: number, body: unknown, asked: string): T {
   if (status >= 200 && status < 300) return body as T;
-  const { error, locked } = (body ?? {}) as { error?: string; locked?: { locked?: string } };
-  if (status === 402) throw new Locked(error ?? "AI features are part of nit Pro.", locked?.locked ?? "");
-  throw new Refused(error ?? `HTTP ${status}`, asked, status);
+  throw refusalOf(status, body, asked);
+}
+
+/** A request whose answer is text; a refusal is read as any other's. */
+async function textOf(method: string, url: string): Promise<string> {
+  const res = await send(method, url);
+  if (res.ok) return res.text();
+  throw refusalOf(res.status, await res.json().catch(() => ({})), said(method, url));
 }
 
 /** A request about this page's review. */
 const call = <T>(method: string, url: string, body?: unknown) => request<T>(method, base + url, body);
+
+/** How AI asked for didn't start: locked in Community, refused, or no answer to say. */
+export type NotStarted = Locked | Refused | Unsure;
+
+/** Sends a change to `url`, with every way it can fail in its type. */
+const post = Effect.fnUntraced(function* <A>(
+  url: string,
+  body: unknown,
+  answer: Schema.ConstraintDecoder<A>,
+): Effect.fn.Return<A, NotStarted> {
+  const asked = said("POST", url);
+  const unsure = (cause: unknown) => new Unsure({ asked, cause });
+  const res = yield* Effect.tryPromise({ try: (signal) => send("POST", url, body, signal), catch: unsure });
+  const told = yield* Effect.tryPromise({ try: () => res.json() as Promise<unknown>, catch: unsure });
+  if (!res.ok) return yield* Effect.fail(refusalOf(res.status, told, asked));
+  return yield* Schema.decodeUnknownEffect(answer)(told).pipe(Effect.mapError(unsure));
+});
+
+/** Starts AI on this page's review. */
+const start = <A>(url: string, body: unknown, answer: Schema.ConstraintDecoder<A>) => post(base + url, body, answer);
+
+/** The same for what Community has too, where locked is a refusal like any other. */
+const unlocked = <A>(posted: Effect.Effect<A, NotStarted>, url: string): Effect.Effect<A, Refused | Unsure> =>
+  posted.pipe(Effect.catchTag("Locked", (e) => Effect.fail(new Refused(e.message, said("POST", url), 402))));
 
 /**
  * A change that must not be made twice, as an Effect: its type says how it can fail, and whoever
@@ -118,18 +171,7 @@ const change = <A>(
   url: string,
   body: unknown,
   answer: Schema.ConstraintDecoder<A>,
-): Effect.Effect<A, Refused | Unsure> =>
-  Effect.gen(function* () {
-    const asked = said("POST", url);
-    const unsure = (cause: unknown) => new Unsure({ asked, cause });
-    const res = yield* Effect.tryPromise({ try: (signal) => send("POST", base + url, body, signal), catch: unsure });
-    const told = yield* Effect.tryPromise({ try: () => res.json() as Promise<unknown>, catch: unsure });
-    if (!res.ok) {
-      const { error } = (told ?? {}) as { error?: string };
-      return yield* Effect.fail(new Refused(error ?? `HTTP ${res.status}`, asked, res.status));
-    }
-    return yield* Schema.decodeUnknownEffect(answer)(told).pipe(Effect.mapError(unsure));
-  });
+): Effect.Effect<A, Refused | Unsure> => unlocked(post(base + url, body, answer), url);
 
 /**
  * A question about this page's review, answered over its live connection, so a slow one holds up
@@ -142,20 +184,7 @@ async function ask<T>(url: string, signal?: AbortSignal): Promise<T> {
     : request<T>("GET", base + url, undefined, signal);
 }
 
-/** Community or Pro, and why: `License::edition` on the server. */
-export type Edition =
-  | { edition: "pro"; reason: "key"; plan: string; product: string; checkedAt: number }
-  /** The subscription ended after a year or more: this version, released before it did, is kept. */
-  | { edition: "pro"; reason: "kept"; plan: string; product: string; endedAt: number }
-  /** A build of your own, not a published release: it asks for no key. */
-  | { edition: "pro"; reason: "local" }
-  /** `no-key`: nothing activated here; the free trial (Dodo's) gives a key. `clock-back`: this
-   * machine's clock went back since Dodo last answered; a check online puts it right. */
-  | { edition: "community"; locked: "no-key" | "key-invalid" | "offline" | "unchecked" | "clock-back" }
-  /** The subscription ended before this version came out; the versions from before keep Pro. */
-  | { edition: "community"; locked: "updates-ended"; endedAt: number };
-
-/** A setting of config.toml as GET /api/config lists it (crates/nit/src/app/conf.rs `entries`). */
+/** A package as `/api/package` describes it. */
 export type PackageInfo = {
   eco: string;
   name: string;
@@ -166,70 +195,12 @@ export type PackageInfo = {
   links: { label: string; url: string }[];
 };
 
-export type ConfigSetting = {
-  key: string;
-  group: string;
-  type: "boolean" | "number" | "integer" | "string" | "enum" | "array";
-  values?: unknown[];
-  minimum?: number;
-  maximum?: number;
-  default: unknown;
-  doc: string;
-  value: unknown;
-  /** The value differs from the default. */
-  changed: boolean;
-  /** `user`: the key is written in the file. */
-  from: "user" | "default";
-  error?: string;
-};
-/** Something wrong in config.toml; `key` is empty for the file as a whole. */
-export type ConfigProblem = { key: string; line: number | null; message: string };
-
 /**
  * `/api/notifications`: the system this nit runs on, and whether it shows nit's notifications:
  * `allowed`, `not-asked` (it asks the first time), `denied` (turned off for nit in the system's
  * settings), or `unavailable` (nothing to show them: an open tab stands in).
  */
-/** How AI runs now (`nit_ai::jobs::decided`): `runs` is null when nothing can, and `why` says what is missing. */
-export type AiRuns = { runs: "nit" | "claude" | "codex" | "acp" | null; provider?: string | null; why: string };
-
 export type NotificationStatus = { os: string; reach: "allowed" | "not-asked" | "denied" | "unavailable" };
-
-/** `/api/about`: this nit, a newer release if one is out, and whether it starts at login (`daemon/update.rs`). */
-export type AboutNit = {
-  version: string;
-  install: "binary" | "brew" | "source";
-  latest: string | null;
-  /** nit is set to install updates itself (`updates.auto-install`). */
-  auto: boolean;
-  /** False when `NIT_NO_UPDATE_CHECK=1` turned the hourly check off. */
-  checks: boolean;
-  /** nit starts at login. */
-  service: boolean;
-  /** Starting at login is to be offered: you have reviewed something, and weren't asked. */
-  offerLogin: boolean;
-  /** The nit answering: another one after an update means the page loads again. */
-  build: string;
-  /** nit's own update, as the server holds it: under way, just done (this nit took over), or neither. */
-  update:
-    | (Omit<Extract<AgentEvent, { type: "update-progress" }>, "type"> & { state: "running" })
-    | { state: "failed"; reason: string }
-    | { state: "updated"; to: string }
-    | null;
-  /** The version whose notes were last shown, when this nit's haven't been. */
-  notesFrom: string | null;
-};
-
-export type LicenseStatus = {
-  edition: Edition;
-  /** The key on this device, by its last four characters; the key itself stays in nit. */
-  key: { last4: string; product: string; plan: string } | null;
-  device: string;
-  /** Where Buy goes. */
-  buy: string;
-  /** The keychain hasn't answered yet (a system prompt is open): `edition` isn't known, ask again. */
-  keychainWaiting?: boolean;
-};
 
 /**
  * The lines of a stream as they arrive. A line is kept in pieces until its end: the review's
@@ -292,30 +263,6 @@ const q = (params: Record<string, string | number | undefined>) =>
 
 export type At = { path: string; side: Side; line: number };
 
-/** A plugin as `/api/plugins` lists it. */
-export type PluginInfo = {
-  name: string;
-  label: string;
-  version: string;
-  description: string;
-  /** off: it failed too often; broken: its plugin.lua can't be read (`error` says why). */
-  state: "on" | "off" | "broken";
-  error: string | null;
-  /** Commands left out of its spec, and why. */
-  problems: string[];
-  commands: { id: string; title: string; keys: string[]; when: "review" | "global" }[];
-};
-
-export type PluginLogLine = {
-  at: number;
-  level: "info" | "warn" | "error";
-  command: string | null;
-  /** The run that wrote it, and that run's trace. */
-  run: string | null;
-  trace: string | null;
-  text: string;
-};
-
 /** A span of the page's Effect code, as it ended. */
 export type FinishedSpan = {
   name: string;
@@ -326,67 +273,6 @@ export type FinishedSpan = {
   /** Why it failed, when it did. */
   failure: string | null;
   attributes: Record<string, unknown>;
-};
-
-/** A review nit remembers, as the Launchpad lists it. */
-export type RecentReview = {
-  id: string;
-  repo: string | null;
-  folder: string;
-  root: string;
-  branch: string;
-  base: string;
-  title: string | null;
-  pr: number | null;
-  /** The clone to check its pull request out in again, when the folder it was in is gone. */
-  reopen?: string | null;
-  drafts: number;
-  open: boolean;
-  /** The AI work running in it now: a co-review, a question, a reading guide or applying comments. */
-  running: "review" | "ask" | "guide" | "learn" | "apply" | null;
-  openedAt: number;
-  /** Off the list until it opens again, or is brought back. */
-  archived: boolean;
-  /** How much its change asked of a reviewer when nit last read it. */
-  rating: Rating | null;
-  /** How far you have read it: its files, and the lines in the largest of them. Null until it loads once. */
-  progress: { files: number; viewed: number; lines: number; linesViewed: number } | null;
-};
-
-/** The files of a review's change as it last loaded, the largest first; `total` counts them all. */
-export type ReviewMap = {
-  files: { path: string; add: number; del: number; category: FileCategory | null; viewed: boolean }[];
-  total: number;
-};
-
-/** A pull request that asks for your review, and where nit can open it. */
-export type Waiting = {
-  pullRequests: WaitingPullRequest[];
-  /** Those you reviewed that changed since. */
-  changed?: WaitingPullRequest[];
-  hosts: string[];
-  /** The hosts you aren't signed in to. */
-  signedOut?: string[];
-  /** The hosts that couldn't be asked: their pull requests are the ones last heard of. */
-  failed?: { host: string; why: string }[];
-};
-
-export type WaitingPullRequest = {
-  repo: string;
-  number: number;
-  title: string;
-  url: string;
-  author: string;
-  updatedAt: string;
-  draft: boolean;
-  /** What its author wrote. */
-  body: string | null;
-  /** A clone of its repository nit has reviewed in. */
-  clone: string | null;
-  /** The review already open for it. */
-  review: string | null;
-  /** On one that changed since you reviewed it: how you did, as GitHub names a review's state. */
-  yourReview?: string;
 };
 
 export const api = {
@@ -411,18 +297,16 @@ export const api = {
   /** `CHANGES.md` as `version` has it: this nit's when null, else a newer release's. */
   changes: (version: string | null) =>
     request<{ version: string; text: string }>("GET", version ? `/api/changes/${version}` : "/api/changes"),
+  /** Asks nit to update itself; how it goes arrives on the live connection. */
+  startUpdate: () => unlocked(post("/api/update", {}, Schema.Unknown), "/api/update"),
   setLoginService: (on: boolean) => request<{ service: boolean }>("POST", "/api/service", { on }),
   /** "No" to the offer to start at login: it isn't made again. */
   declineLogin: () => request<unknown>("POST", "/api/service/declined", {}),
   activateLicense: (key: string) => request<LicenseStatus>("POST", "/api/license/activate", { key }),
   deactivateLicense: () => request<LicenseStatus>("POST", "/api/license/deactivate", {}),
   /** The settings and theme the server puts in a page before first paint, as it would now (`boot_script`). */
-  bootScript: async () => {
-    const res = await send("GET", "/api/boot.js");
-    if (!res.ok) throw new Refused(`HTTP ${res.status}`, "GET /api/boot.js", res.status);
-    return res.text();
-  },
-  launchpad: () => call<{ reviews: RecentReview[]; version: string }>("GET", "/api/launchpad"),
+  bootScript: () => textOf("GET", "/api/boot.js"),
+  launchpad: () => call<Launchpad>("GET", "/api/launchpad"),
   reviewMap: (id: string) => call<ReviewMap | null>("GET", `/api/launchpad/${id}/map`),
   /** Reads a review's change again from its folder; `read` is false when that is gone, or on another branch now. */
   readReview: (id: string) => call<{ read: boolean }>("POST", `/api/launchpad/${id}/read`, {}),
@@ -438,13 +322,16 @@ export const api = {
   openLink: (link: string, onStep: (e: LoadEvent) => void) =>
     told<{ id: string; at: string }>("POST", "/api/open-link?progress", onStep, { link }),
   agent: () => ask<{ run: AgentRun | null }>("/api/agent"),
-  applyAgent: (ids?: string[]) => call<{ run: AgentRun }>("POST", "/api/agent/apply", { ids }),
+  applyAgent: (ids?: string[]) => start("/api/agent/apply", { ids }, AgentRunStarted),
   coreview: (lens: Lens = "general", scope: "new" | "all" = "new") =>
-    call<{ job: Job }>("POST", "/api/coreview", { lens, scope }),
-  guide: () => call<{ job: Job }>("POST", "/api/guide", {}),
-  learn: () => call<{ job: Job }>("POST", "/api/learn", {}),
+    start("/api/coreview", { lens, scope }, JobStarted),
+  guide: () => start("/api/guide", {}, JobStarted),
+  learn: () =>
+    start("/api/learn", {}, JobStarted).pipe(
+      Effect.catchTag("Refused", (e) => Effect.fail(e.signedOut ? new NeedsGitHub() : e)),
+    ),
   ask: (b: { path: string; side: Side; start: number; end: number; question: string; followUp?: string | null }) =>
-    call<{ job: Job }>("POST", "/api/ask", b),
+    start("/api/ask", b, JobStarted),
   job: () => ask<{ job: Job | null }>("/api/agent/job"),
   /** What co-review has learned from the proposals dismissed in this repository: a summary, and how many. */
   learned: (review?: string | null) => request<{ lines: string[]; count: number }>("GET", `${at(review)}/api/learned`),
@@ -456,35 +343,24 @@ export const api = {
   /** The other agents found on this machine, to pick as the reviewer by name. */
   agents: () => call<KnownAgent[]>("GET", "/api/agents"),
   /**
-   * What an ACP agent lets you pick: asked of the agent, which is started for it. Named here, not
-   * read from the saved prefs: Settings shows a pick before its save lands.
-   */
-  /**
    * The models Settings can pick from, asked of their source: a provider's own list on the key
    * saved for it (`anthropic`, `openai`, `compatible`) or the agent itself (`claude`, `codex`).
    * `error` is why it couldn't be asked, in words for the row.
    */
-  models: (source: string) =>
-    call<{ models?: { id: string; name: string }[]; error?: string }>(
-      "GET",
-      `/api/ai/models?${new URLSearchParams({ source })}`,
-    ),
+  models: (source: string) => call<Asked<Models>>("GET", `/api/ai/models?${new URLSearchParams({ source })}`),
+  /**
+   * What an ACP agent lets you pick: asked of the agent, which is started for it. Named here, not
+   * read from the saved prefs: Settings shows a pick before its save lands.
+   */
   agentChoices: (agent: string, command: string) =>
-    call<AgentChoices>("GET", `/api/agents/choices?${new URLSearchParams({ agent, command })}`),
+    call<Asked<AgentChoices>>("GET", `/api/agents/choices?${new URLSearchParams({ agent, command })}`),
   saveCodexKey: (key: string | null) => call<{ hasKey: boolean }>("PUT", "/api/settings/codex-key", { key }),
   stopAgent: () => call<{ ok: true }>("POST", "/api/agent/stop", {}),
   undoAgent: () => call<{ restored: string[]; kept: string[] }>("POST", "/api/agent/undo", {}),
-  agentChanges: async () => {
-    const res = await fetch(`${base}/api/agent/changes`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.text();
-  },
+  agentChanges: () => textOf("GET", `${base}/api/agent/changes`),
   /** What your coding agent changed for a comment's reply `at`. */
-  replyChanges: async (id: string, at: number) => {
-    const res = await fetch(`${base}/api/drafts/${id}/changes?${new URLSearchParams({ at: String(at) })}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.text();
-  },
+  replyChanges: (id: string, at: number) =>
+    textOf("GET", `${base}/api/drafts/${id}/changes?${new URLSearchParams({ at: String(at) })}`),
   desk: () => call<Desk>("GET", "/api/desk"),
   answerAgent: (id: string, body: string) => call<Draft>("POST", `/api/drafts/${id}/reply`, { body }),
   search: (query: string, regex: boolean, caseSensitive: boolean, after?: string) =>
@@ -502,8 +378,7 @@ export const api = {
   savePrefs: (prefs: Partial<Prefs>) => call<Prefs>("PUT", "/api/settings/prefs", prefs),
   saveClaudeKey: (key: string | null) => call<{ hasKey: boolean }>("PUT", "/api/settings/claude-key", { key }),
   /** Every setting of config.toml: its key, default, value, whether it's changed, and what's wrong. */
-  configListing: () =>
-    call<{ file: string; problems: ConfigProblem[]; entries: ConfigSetting[] }>("GET", "/api/config"),
+  configListing: () => call<ConfigListing>("GET", "/api/config"),
   /** Sets one key in config.toml and answers with its entry; null takes the key out, so its default applies. */
   setConfig: (key: string, value: unknown) => call<ConfigSetting>("PUT", "/api/config", { key, value }),
   /** Opens config.toml in your editor, creating it when there is none. */
@@ -555,14 +430,16 @@ export const api = {
   bases: () => call<Bases>("GET", "/api/bases"),
   /** The review of this folder compared with another base: a branch or a commit. */
   changeBase: (base: string) => call<{ id: string }>("POST", "/api/base", { base }),
-  /** Posts the drafts `ids` names, and no other the server may still hold. */
-  /** `single`: one comment, posted at once with no verdict. */
+  /**
+   * Posts the drafts `ids` names, and no other the server may still hold. `single`: one comment,
+   * posted at once with no verdict.
+   */
   postReview: (event: ReviewEvent, summary: string, ids: string[], single = false) =>
     change("/api/github/review", { event, summary, ids, single }, PostResult),
   resolveThread: (id: string, resolved: boolean) => call("POST", `/api/github/threads/${id}/resolve`, { resolved }),
 
   /** Your plugins and their commands. */
-  plugins: () => call<{ plugins: PluginInfo[] }>("GET", "/api/plugins"),
+  plugins: () => call<PluginList>("GET", "/api/plugins"),
   /**
    * Starts a plugin's command: the run at once, how it goes on the live connection. `traceparent`
    * (W3C) is the page's span for it: the run, and every line it logs, join that trace.
@@ -571,7 +448,7 @@ export const api = {
     change("/api/plugins/run", { command, traceparent }, PluginRunStarted),
   /** The page's spans as they end: `nit --debug` prints them. Says whether it's watching. */
   reportSpans: (spans: FinishedSpan[]) => call<{ debug: boolean }>("POST", "/api/plugins/spans", { spans }),
-  pluginLog: (name: string) => call<{ lines: PluginLogLine[] }>("GET", `/api/plugins/${encodeURIComponent(name)}/log`),
+  pluginLog: (name: string) => call<PluginLog>("GET", `/api/plugins/${encodeURIComponent(name)}/log`),
   /**
    * The review's Trivy scan, started when its patch has none kept; `again` scans even so, and
    * `download` lets Trivy download its database first. It settles on the live connection.
@@ -582,12 +459,12 @@ export const api = {
 
   symbols: (path: string, prev?: string, includeOld = true) =>
     ask<{ new: Sym[] | null; old: Sym[] | null }>(`/api/symbols?${q({ path, prev, old: includeOld ? undefined : 0 })}`),
-  /** Every file git tracks here. */
   /** How large a file is on each side, in bytes; null where it isn't. */
   fileSizes: (path: string, prev?: string) =>
     ask<{ old: number | null; new: number | null }>(`/api/sizes?${q({ path, prev: prev ?? "" })}`),
   lockfile: (path: string, prev?: string) =>
     ask<LockfileChanges | null>(`/api/lockfile?${q({ path, prev: prev ?? "" })}`),
+  /** Every file git tracks here. */
   allFiles: () => ask<string[]>("/api/files/all"),
   /** `own`: the review's commits; false when it has none and these are the branch's latest. */
   commits: () => ask<{ own: boolean; commits: Commit[] }>("/api/commits"),
@@ -624,38 +501,23 @@ export const api = {
   /** Says a file is generated in the repository's `.nit/config.toml`; answers with that file's path. */
   markGenerated: (path: string) => call<{ ok: true; file: string }>("POST", "/api/conflicts/generated", { path }),
   checkConflict: (path: string, text: string) => call<ConflictChecks>("POST", "/api/conflicts/check", { path, text }),
-  identifiers: (at: At) => ask<{ name: string; col: number }[]>(`/api/identifiers?${q(at)}`),
-  definition: (at: At, by: { name: string } | { col: number }) =>
-    asked(
-      ask<{ name: string | null; results: Location[]; source: "lsp" | "tree-sitter" | null }>(
-        `/api/definition?${q({ ...at, ...by })}`,
-      ),
-    ),
+  // What a lookup asks: `signal` drops the question on the server too.
+  identifiers: (at: At, signal?: AbortSignal) =>
+    ask<{ name: string; col: number }[]>(`/api/identifiers?${q(at)}`, signal),
+  definition: (at: At, by: { name: string } | { col: number }, signal?: AbortSignal) =>
+    asked(ask<Definitions>(`/api/definition?${q({ ...at, ...by })}`, signal)),
   /** What only a language server answers: the type's definition, implementations, callers. */
-  places: (kind: "type-definition" | "implementations" | "callers", at: At, col: number) =>
-    asked(
-      ask<{ results: Location[]; source: "lsp" | null; note?: string; loading?: boolean }>(
-        `/api/${kind}?${q({ ...at, col })}`,
-      ),
-    ),
+  places: (kind: "type-definition" | "implementations" | "callers", at: At, col: number, signal?: AbortSignal) =>
+    asked(ask<ServerPlaces>(`/api/${kind}?${q({ ...at, col })}`, signal)),
   outside: (id: number) => ask<OutsideSource>(`/api/outside?${q({ id })}`),
   /** A package's card from its registry (npm, crates.io, Go's proxy, PyPI); asked on ⌘-click only. */
   packageInfo: (eco: string, name: string, spec = "") => ask<PackageInfo>(`/api/package?${q({ eco, name, spec })}`),
-  hover: (at: At, col: number) =>
-    asked(
-      ask<{ markdown: string | null; loading?: boolean; packages?: PackagesProblem | null }>(
-        `/api/hover?${q({ ...at, col })}`,
-      ),
-    ),
+  hover: (at: At, col: number, signal?: AbortSignal) => asked(ask<Hover>(`/api/hover?${q({ ...at, col })}`, signal)),
   /** Installs the checkout's own packages (no install scripts) and restarts the TypeScript server. */
   installPackages: () => call<{ installed: boolean }>("POST", "/api/packages/install"),
   /** `at`: where the name was asked about, for a file only a language server reads. */
-  references: (name: string, at: At & { col?: number }) =>
-    asked(
-      ask<{ name: string; changed: Location[]; untouched: Location[]; text: Location[]; truncated: boolean }>(
-        `/api/references?${q({ name, ...at })}`,
-      ),
-    ),
+  references: (name: string, at: At & { col?: number }, signal?: AbortSignal) =>
+    asked(ask<References>(`/api/references?${q({ name, ...at })}`, signal)),
   /** `all`: every server nit has, not only this repository's languages (Settings). */
   intelStatus: (path?: string, all?: boolean, review?: string | null) =>
     request<IntelStatus>("GET", `${at(review)}/api/intel/status?${q({ path, all: all ? 1 : undefined })}`),
@@ -666,46 +528,11 @@ export const api = {
     request<{ installing: boolean }>("POST", `${at(review)}/api/intel/install`, { id }),
 };
 
-/** A code-intelligence provider as `/api/intel/status` reports it. */
-/** Why the checkout's packages make types poor, and the command that installs its own. */
-export type PackagesProblem = { warning: string; install: string; installing: boolean };
-
-export type IntelProvider = {
-  id: string;
-  name: string;
-  program: string | null;
-  source: "lsp" | "tree-sitter";
-  languages: string[];
-  /** `disabled`: installed, not turned on for this repository (reviews start in syntax mode). */
-  state: "not-installed" | "installing" | "disabled" | "idle" | "starting" | "loading" | "ready" | "restarting" | "off";
-  /** Turned on for this repository. */
-  enabled: boolean;
-  /** Off for the repository, and started by an agent's question for this review. */
-  forAgent?: boolean;
-  /** For a language this repository has, or the review touches, or turned on. */
-  inUse?: boolean;
-  version: string | null;
-  /** Why it is off, or how to install one. */
-  note: string | null;
-  /** When none is installed, just the command that installs one, to run or copy. */
-  install: string | null;
-  /** When none is installed, why the last try at installing one failed. */
-  installFailed?: string | null;
-  /** What turning it on lets run (the branch's own build files), when anything beyond reading. */
-  caution?: string | null;
-  /** What about the checkout makes its answers poor (packages not installed), if anything. */
-  warning?: string | null;
-};
-export type IntelStatus = {
-  providers: IntelProvider[];
-  /** Which provider answers for the file asked about. */
-  file: { path: string; provider: string | null } | null;
-};
-
-/** Fired after a question that may have started a language server: the status line asks again. */
-export const INTEL_ASKED = "nit:intel-asked";
+const intelAsked = new Emitter<void>();
+/** Fires after a question that may have started a language server: the status line asks again. */
+export const onDidAskIntel = intelAsked.event;
 function asked<T>(answer: Promise<T>): Promise<T> {
-  void answer.finally(() => window.dispatchEvent(new Event(INTEL_ASKED))).catch(noop);
+  void answer.finally(() => intelAsked.fire()).catch(noop);
   return answer;
 }
 

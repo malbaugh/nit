@@ -1,28 +1,46 @@
-//! git: read in-process with gix where a read is frequent (a file at a commit, the origin, HEAD,
-//! the review's patch, see [`crate::patch`]), and run as a child process for everything else:
-//! the list of changed files and their renames, anything that changes the checkout or talks to a
-//! remote.
+//! git: read in-process with gix where a read is frequent (a file at a commit, the origin, HEAD),
+//! and run as a child process for everything else: the list of changed files and their renames,
+//! anything that changes the checkout or talks to a remote. The review's patch is put together
+//! from these in [`crate::assemble`].
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
-use crate::patch::Owned;
-use crate::review_patch::{Piece, ReviewPatch, Row, Writer};
-
-use futures_util::StreamExt;
 use sha1::{Digest, Sha1};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use nit_app::term::NitError;
+use nit_app::error::NitError;
+use nit_app::sync::{lock, Recent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
     pub host: String,
     pub owner: String,
     pub name: String,
+}
+
+impl Remote {
+    /// Its page on the host.
+    #[must_use]
+    pub fn web(&self) -> String {
+        format!("https://{}/{}/{}", self.host, self.owner, self.name)
+    }
+
+    /// Where it is cloned from over HTTPS.
+    #[must_use]
+    pub fn clone_url(&self) -> String {
+        format!("{}.git", self.web())
+    }
+
+    /// `host/owner/name` in lower case: the same repository however its origin is spelled.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("{}/{}/{}", self.host, self.owner, self.name).to_lowercase()
+    }
 }
 
 /// What makes git read every path it is given as that file's name, never as a pattern: nit
@@ -42,13 +60,31 @@ const LOCATION_VARS: [&str; 6] = [
 
 /// git in `dir`, on `dir`'s repository. Optional locks are off: nit's reads run in the
 /// background, and a `status` that refreshes the index takes `index.lock` from the user's own
-/// `git commit`.
+/// `git commit`. It never asks for a password: nobody is at the terminal nit runs in, so a remote
+/// that wants one is a failure.
 pub(crate) fn command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     for var in LOCATION_VARS {
         cmd.env_remove(var);
     }
+    quiet(cmd, dir)
+}
+
+/// [`command`] with none of the `GIT_*` variables nit was started with: for a repository of nit's
+/// own, which config, a namespace or anything else the environment sets for git must not reach.
+pub(crate) fn isolated(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    for (var, _) in std::env::vars_os() {
+        if var.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(var);
+        }
+    }
+    quiet(cmd, dir)
+}
+
+fn quiet(mut cmd: Command, dir: &Path) -> Command {
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .current_dir(dir)
         .stdin(Stdio::null());
     cmd
@@ -68,6 +104,133 @@ where
         .ok()
 }
 
+/// The bytes git printed, or `None` when it failed: for an answer where nothing printed means
+/// something.
+pub(crate) async fn stdout<I, S>(dir: &Path, args: I) -> Option<Vec<u8>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let out = run(dir, args).await?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// Whether git ran and succeeded.
+pub(crate) async fn succeeds<I, S>(dir: &Path, args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run(dir, args).await.is_some_and(|o| o.status.success())
+}
+
+/// Why git didn't do what it was asked.
+#[derive(Debug, thiserror::Error)]
+pub enum Failed {
+    #[error("git could not be started.")]
+    NotStarted,
+    /// git's own words: what it printed to stderr.
+    #[error("{0}")]
+    Said(String),
+}
+
+/// What git printed, or why it failed in its own words.
+///
+/// # Errors
+/// When git can't be started or fails.
+pub(crate) async fn checked<I, S>(dir: &Path, args: I) -> Result<String, Failed>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = command(dir);
+    cmd.args(args).env(LITERAL_PATHS.0, LITERAL_PATHS.1);
+    finished(cmd).await
+}
+
+/// `cmd` run to its end, as [`checked`] tells it.
+///
+/// # Errors
+/// When it can't be started or fails.
+pub(crate) async fn finished(mut cmd: Command) -> Result<String, Failed> {
+    outcome(cmd.output().await.ok())
+}
+
+/// What git printed when it ran (`out`), or why it failed, as [`checked`] tells it.
+///
+/// # Errors
+/// When git couldn't be started or failed.
+pub(crate) fn outcome(out: Option<Output>) -> Result<String, Failed> {
+    let o = out.ok_or(Failed::NotStarted)?;
+    if o.status.success() {
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    } else {
+        Err(Failed::Said(
+            String::from_utf8_lossy(&o.stderr).trim().to_owned(),
+        ))
+    }
+}
+
+/// git in `dir` with `input` on its input: what it printed, `None` unless it succeeded.
+pub(crate) async fn with_input<I, S>(dir: &Path, args: I, input: &[u8]) -> Option<Vec<u8>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = command(dir);
+    cmd.args(args);
+    fed(cmd, input).await
+}
+
+/// `cmd` with `input` on its input, as [`with_input`] runs it. Dropped, it stops the process.
+pub(crate) async fn fed(mut cmd: Command, input: &[u8]) -> Option<Vec<u8>> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let stdin = child.stdin.take();
+    // Written while its output is read: much input would fill both pipes and stall git.
+    let write = async move {
+        if let Some(mut stdin) = stdin {
+            // A git that stops reading early still prints what it read.
+            let _ = stdin.write_all(input).await;
+        }
+    };
+    let ((), out) = tokio::join!(write, child.wait_with_output());
+    let out = out.ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// The commit `name` is, in full; `None` when it names none here.
+pub(crate) async fn commit(root: &Path, name: &str) -> Option<String> {
+    let commit = format!("{name}^{{commit}}");
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &commit,
+    ];
+    let sha = out(root, args).await;
+    (!sha.is_empty()).then_some(sha)
+}
+
+/// Whether commit `old` is in `new`'s history (or is `new`).
+pub async fn is_ancestor(root: &Path, old: &str, new: &str) -> bool {
+    succeeds(root, ["merge-base", "--is-ancestor", old, new]).await
+}
+
+/// How many commits `revs` names (`a..b`, `HEAD --not x`); `None` when git can't tell.
+pub(crate) async fn count(root: &Path, revs: &[&str]) -> Option<u64> {
+    let args = ["rev-list", "--count"]
+        .into_iter()
+        .chain(revs.iter().copied());
+    out(root, args).await.parse().ok()
+}
+
 /// What git printed, trimmed. A command that fails isn't an error: it gives what it printed,
 /// usually nothing.
 pub async fn out<I, S>(dir: &Path, args: I) -> String
@@ -81,9 +244,8 @@ where
 }
 
 /// The repository at `root`, opened for one read: about 0.2 ms on a large repository, against
-/// 10 ms or more to start git.
-// Opened per read: keeping it open needs gix's "parallel" feature (its handle isn't
-// Send without it), worth it only if these reads show up in a profile.
+/// 10 ms or more to start git. For what must see the config as it is now (a patch's settings);
+/// reads of objects go through [`with_repo`], which keeps the repository open.
 pub(crate) fn repo(root: &Path) -> Option<gix::Repository> {
     gix::open(root).ok()
 }
@@ -109,7 +271,7 @@ fn remote_url(root: &Path, name: &str) -> Option<String> {
 }
 
 /// `refs/remotes/<remote>/HEAD`'s branch, as `git symbolic-ref --short` names it (`origin/main`).
-pub fn remote_head(root: &Path, remote: &str) -> Option<String> {
+pub(crate) fn remote_head(root: &Path, remote: &str) -> Option<String> {
     let r = repo(root)?;
     let reference = r
         .find_reference(format!("refs/remotes/{remote}/HEAD").as_str())
@@ -132,16 +294,9 @@ pub async fn repo_root(cwd: &Path) -> Option<PathBuf> {
     (!top.is_empty()).then(|| PathBuf::from(top))
 }
 
+/// Whether `git_ref` names a commit here.
 pub async fn exists(root: &Path, git_ref: &str) -> bool {
-    let commit = format!("{git_ref}^{{commit}}");
-    let args = [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        &commit,
-    ];
-    run(root, args).await.is_some_and(|o| o.status.success())
+    commit(root, git_ref).await.is_some()
 }
 
 /// The files whose working copy isn't what `commit` has, by name; `None` when the commit isn't in
@@ -151,30 +306,25 @@ pub async fn unlike(root: &Path, commit: &str) -> Option<HashSet<String>> {
         return None;
     }
     let args = ["diff", "--name-only", "--no-renames", "-z", "--no-ext-diff"];
-    let diff = run(root, args.into_iter().chain([commit, "--"])).await?;
-    diff.status.success().then(|| {
-        String::from_utf8_lossy(&diff.stdout)
-            .split('\0')
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
+    let diff = stdout(root, args.into_iter().chain([commit, "--"])).await?;
+    crate::listing::names(&diff)
 }
 
 /// How a file changed: for each change, where it starts and how many lines it has in the file
 /// before, and the same in the file after. `git diff -U0`'s hunks.
 pub type Changes = Vec<((u32, u32), (u32, u32))>;
 
-/// How `path` changed from `commit` to its working copy.
-pub async fn changes_since(root: &Path, commit: &str, path: &str) -> Option<Changes> {
-    let args = ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames"];
-    let diff = run(root, args.into_iter().chain([commit, "--", path])).await?;
-    diff.status.success().then(|| {
-        String::from_utf8_lossy(&diff.stdout)
+/// How `path` changed from `commit` to its working copy: nit's diff settings ([`PATCH`]), and no
+/// context, as only the hunks' places are read.
+pub(crate) async fn changes_since(root: &Path, commit: &str, path: &str) -> Option<Changes> {
+    let asked = ["-U0", "--no-renames", commit, "--", path];
+    let diff = stdout(root, PATCH.into_iter().chain(asked)).await?;
+    Some(
+        String::from_utf8_lossy(&diff)
             .lines()
             .filter_map(hunk_header)
-            .collect()
-    })
+            .collect(),
+    )
 }
 
 /// `@@ -a,b +c,d @@`: `((a, b), (c, d))`. A count left out is 1.
@@ -194,7 +344,7 @@ fn hunk_header(line: &str) -> Option<((u32, u32), (u32, u32))> {
 /// Where line `line` of the file before `changes` (from [`changes_since`]) is after them; `None`
 /// when a change took it out.
 #[must_use]
-pub fn follow_line(line: u32, changes: &Changes) -> Option<u32> {
+pub(crate) fn follow_line(line: u32, changes: &Changes) -> Option<u32> {
     moved(
         line,
         changes.iter().map(|&(before, after)| (before, after.1)),
@@ -203,7 +353,7 @@ pub fn follow_line(line: u32, changes: &Changes) -> Option<u32> {
 
 /// Where line `line` of the file after `changes` was before them; `None` when a change put it in.
 #[must_use]
-pub fn line_before(line: u32, changes: &Changes) -> Option<u32> {
+pub(crate) fn line_before(line: u32, changes: &Changes) -> Option<u32> {
     moved(
         line,
         changes.iter().map(|&(before, after)| (after, before.1)),
@@ -248,12 +398,8 @@ pub async fn resolve_base(root: &Path, named: Option<&str>) -> anyhow::Result<St
         )
         .into());
     }
-    let head = out(
-        root,
-        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .await;
-    let first = if head.is_empty() { "main" } else { &head };
+    let head = remote_head(root, "origin");
+    let first = head.as_deref().unwrap_or("main");
     for candidate in [first, "origin/main", "main", "origin/master", "master"] {
         if exists(root, candidate).await {
             return Ok(candidate.to_owned());
@@ -269,6 +415,7 @@ pub async fn resolve_base(root: &Path, named: Option<&str>) -> anyhow::Result<St
 
 /// A branch and the commit it ends in.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Branch {
     pub name: String,
     pub subject: String,
@@ -347,7 +494,7 @@ static SCP: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// owner/name from an origin URL in any form git accepts: `git@host:o/r.git`, `https://host/o/r`,
 /// `ssh://git@host:port/o/r`. GitHub's SSH-over-443 host (ssh.github.com) means github.com.
 #[must_use]
-pub fn parse_remote(url: &str) -> Option<Remote> {
+fn parse_remote(url: &str) -> Option<Remote> {
     let u = url.trim();
     let u = u.strip_prefix("git+").unwrap_or(u);
     let (host, path) = if let Some(scheme) = SCHEME.find(u) {
@@ -380,13 +527,9 @@ pub fn parse_remote(url: &str) -> Option<Remote> {
 
 /// The origin's default branch, by git alone: what this clone recorded as `origin/HEAD`, else
 /// what the origin answers, else `main`.
-pub async fn default_branch(root: &Path) -> String {
-    let recorded = out(
-        root,
-        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .await;
-    if let Some(name) = recorded.strip_prefix("origin/") {
+pub(crate) async fn default_branch(root: &Path) -> String {
+    let recorded = remote_head(root, "origin");
+    if let Some(name) = recorded.as_deref().and_then(|r| r.strip_prefix("origin/")) {
         return name.to_owned();
     }
     // "ref: refs/heads/main\tHEAD"
@@ -409,15 +552,50 @@ pub async fn origin(root: &Path) -> Option<Remote> {
     parse_remote(&url)
 }
 
-/// How a host writes its addresses, by its name. One nit doesn't know is taken as GitHub's
-/// shape: GitHub Enterprise has any name, and GitLab sends that shape on to its own.
-#[must_use]
-pub fn host_kind(host: &str) -> &'static str {
-    match host {
-        h if h.contains("gitlab") => "gitlab",
-        h if h.contains("bitbucket") => "bitbucket",
-        h if h.contains("gitea") || h.contains("codeberg") || h.contains("forgejo") => "gitea",
-        _ => "github",
+/// What a host runs, which decides how it writes its addresses and where it keeps a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Host {
+    GitHub,
+    GitLab,
+    Bitbucket,
+    Gitea,
+}
+
+impl Host {
+    /// By the host's name. One nit doesn't know is taken as GitHub: GitHub Enterprise has any
+    /// name, and GitLab sends GitHub's shape of address on to its own.
+    #[must_use]
+    pub(crate) fn of(host: &str) -> Self {
+        match host {
+            h if h.contains("gitlab") => Self::GitLab,
+            h if h.contains("bitbucket") => Self::Bitbucket,
+            h if h.contains("gitea") || h.contains("codeberg") || h.contains("forgejo") => {
+                Self::Gitea
+            }
+            _ => Self::GitHub,
+        }
+    }
+
+    /// As a person names it.
+    #[must_use]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+            Self::Bitbucket => "Bitbucket",
+            Self::Gitea => "Gitea",
+        }
+    }
+
+    /// As the page names it (`HostWeb.kind`).
+    #[must_use]
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+            Self::Bitbucket => "bitbucket",
+            Self::Gitea => "gitea",
+        }
     }
 }
 
@@ -456,8 +634,8 @@ pub async fn host_web(root: &Path, base: &str, pr: Option<u64>) -> Option<nit_ap
         String::new()
     };
     Some(nit_app::types::HostWeb {
-        url: format!("https://{}/{}/{}", remote.host, remote.owner, remote.name),
-        kind: host_kind(&remote.host),
+        url: remote.web(),
+        kind: Host::of(&remote.host).code(),
         host: remote.host,
         commit: (!commit.is_empty()).then_some(commit),
         branch: (pushed && !detached).then(|| {
@@ -473,16 +651,12 @@ pub async fn host_web(root: &Path, base: &str, pr: Option<u64>) -> Option<nit_ap
 /// host/owner/name, else the first commit.
 pub async fn project_id(root: &Path) -> String {
     let key = match origin(root).await {
-        Some(r) => format!("{}/{}/{}", r.host, r.owner, r.name).to_lowercase(),
+        Some(r) => r.key(),
         None => out(root, ["rev-list", "--max-parents=0", "HEAD"]).await,
     };
     let hex = format!("{:x}", Sha1::digest(key.as_bytes()));
     hex[..16].to_owned()
 }
-
-/// How many untracked files are diffed at once: 300 of them took 580 ms all at once and 540 ms
-/// sixteen at a time.
-const UNTRACKED_AT_ONCE: usize = 16;
 
 /// How nit asks git for a patch it reads itself: `git <these> <what to compare>`. Your own git
 /// settings are for the diffs you read. A patch nit parses always names its files `a/` and
@@ -514,753 +688,30 @@ pub(crate) const PATCH: [&str; 21] = [
     "--histogram",
 ];
 
-/// An untracked file as a patch: one that adds it, or, when the commits under review deleted a
-/// file of its name (`deleted`), its change from `base`'s. Two entries for one path, a deletion
-/// and an addition, are not a file the page can show.
-async fn added_file(
+/// Each path's attributes of `asked` that .gitattributes sets, from `git check-attr -z --stdin`.
+pub(crate) async fn check_attr(
     root: &Path,
-    base: &str,
-    ignore_space: bool,
-    file: String,
-    deleted: bool,
-) -> Option<Output> {
-    if !deleted {
-        let compared = ["--no-index", "--", "/dev/null", &file];
-        return run(root, PATCH.into_iter().chain(compared)).await;
-    }
-    let was = format!("{base}:{file}");
-    let space = ignore_space.then_some("-w");
-    run(
-        root,
-        PATCH.into_iter().chain(space).chain([was.as_str(), &file]),
-    )
-    .await
-}
-
-/// Each untracked file with its part as git writes it against nothing, written here on every
-/// core ([`crate::patch::write_added`]), or `None` for git to write.
-async fn added_files(root: &Path, files: Vec<String>) -> Vec<(String, Option<Vec<u8>>)> {
-    if files.is_empty() {
-        return Vec::new();
-    }
-    let mut attributes =
-        crate::categories::check_attr(root, &files, &crate::patch::ADDED_ATTRIBUTES).await;
-    let asked: Vec<(String, HashMap<String, String>)> = files
-        .into_iter()
-        .map(|f| {
-            let a = attributes.remove(&f).unwrap_or_default();
-            (f, a)
-        })
-        .collect();
-    let names: Vec<String> = asked.iter().map(|(f, _)| f.clone()).collect();
-    let at = root.to_owned();
-    let parts = tokio::task::spawn_blocking(move || {
-        crate::patch::how(&at).map(|how| crate::patch::write_added(&at, &how, &asked))
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or_else(|| vec![None; names.len()]);
-    names.into_iter().zip(parts).collect()
-}
-
-/// The patch of the tracked files, `args` ending with the base: git lists the files and pairs
-/// renames, and nit writes each file's part from git's objects on every core ([`crate::patch`]).
-/// git writes what nit can't, in two runs for all of those files; and the whole patch when that
-/// is most of it, or when whitespace is left out (`-w`).
-#[cfg(test)]
-pub(crate) async fn tracked_patch(root: &Path, args: &[&str]) -> Vec<u8> {
-    let (pieces, writer) = tracked_files(root, args, own_by_git(root)).await;
-    let files = Arc::new(ReviewPatch::new(pieces, writer));
-    files.whole().await.as_bytes().to_vec()
-}
-
-/// The tracked files' parts as [`tracked_patch`] writes them, each of nit's left to be written
-/// when asked for ([`ReviewPatch`]), with how to write them.
-async fn tracked_files(
-    root: &Path,
-    args: &[&str],
-    own: impl std::future::Future<Output = Option<Vec<u8>>>,
-) -> (Vec<Piece>, Option<Writer>) {
-    let whole = |text: Vec<u8>| {
-        (
-            ReviewPatch::of_text(&String::from_utf8_lossy(&text)).into_pieces(),
-            None,
-        )
+    paths: &[String],
+    asked: &[&str],
+) -> HashMap<String, HashMap<String, String>> {
+    let mut attrs: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let input = paths.join("\0") + "\0";
+    let args = ["check-attr", "-z", "--stdin"].iter().chain(asked);
+    let Some(out) = with_input(root, args, input.as_bytes()).await else {
+        return attrs;
     };
-    if args.contains(&"-w") {
-        return whole(by_git(root, args).await);
-    }
-    let base = args.last().copied().unwrap_or_default();
-    let Some((full, short)) = listings(root, base, own).await else {
-        return whole(by_git(root, args).await);
-    };
-    let (raw, short) = (Arc::new(full), Arc::new(short));
-    let Some(paths) = crate::patch::listed(&raw).map(|entries| {
-        let mut paths: Vec<String> = entries
-            .iter()
-            .flat_map(|e| [e.from.to_owned(), e.to.to_owned()])
-            .collect();
-        paths.dedup();
-        paths
-    }) else {
-        return whole(by_git(root, args).await);
-    };
-    let drivers: Arc<crate::patch::Drivers> = Arc::new(
-        crate::categories::check_attr(root, &paths, &["diff"])
-            .await
-            .into_iter()
-            .filter_map(|(path, mut attrs)| Some((path, attrs.remove("diff")?)))
-            .collect(),
-    );
-    let (written, abbrev, from, with) = (
-        Arc::clone(&raw),
-        Arc::clone(&short),
-        root.to_owned(),
-        Arc::clone(&drivers),
-    );
-    // Each part the last list didn't have written on every core and let go: what the list shows
-    // of it is kept, for this list and the next.
-    let Ok(Some((how, owned, listed))) = tokio::task::spawn_blocking(move || {
-        let mut entries = crate::patch::listed(&written)?;
-        crate::patch::abbreviated(&mut entries, &abbrev)?;
-        let how = crate::patch::how(&from)?;
-        let listed: Vec<_> = rows_of(&from, &how, &entries, &with)
-            .into_iter()
-            .map(|row| row.map(|row| row.piece()))
-            .collect();
-        let owned: Vec<Owned> = entries.iter().map(Owned::of).collect();
-        Some((how, owned, listed))
-    })
-    .await
-    else {
-        return whole(by_git(root, args).await);
-    };
-    let Some(entries) = crate::patch::listed(&raw) else {
-        return whole(by_git(root, args).await);
-    };
-    let left: Vec<&crate::patch::Entry<'_>> = entries
-        .iter()
-        .zip(&listed)
-        .filter(|(_, p)| p.as_ref().is_none_or(Option::is_none))
-        .map(|(e, _)| e)
-        .collect();
-    if left.len() > GIT_WRITES {
-        return whole(by_git(root, args).await);
-    }
-    let Some(mut by_header) = written_by_git(root, args, &left).await else {
-        return whole(by_git(root, args).await);
-    };
-    let mut pieces = Vec::with_capacity(entries.len());
-    for ((entry, owned), listed) in entries.iter().zip(owned).zip(listed) {
-        if let Some(Some(listed)) = listed {
-            pieces.push(ReviewPatch::lazy(owned, listed));
-        } else {
-            // Nothing for a file only touched: git lists it, and finds no change in it.
-            let header = format!("diff --git a/{} b/{}", entry.from, entry.to);
-            if let Some(part) = by_header.remove(header.as_bytes()) {
-                pieces.extend(Piece::written(&String::from_utf8_lossy(&part)));
-            }
+    // path, attribute, value, NUL-separated.
+    let text = String::from_utf8_lossy(&out);
+    let fields: Vec<&str> = text.split('\0').collect();
+    for f in fields.as_chunks::<3>().0 {
+        if f[2] != "unspecified" {
+            attrs
+                .entry(f[0].to_owned())
+                .or_default()
+                .insert(f[1].to_owned(), f[2].to_owned());
         }
     }
-    let writer = Writer {
-        root: root.to_owned(),
-        how,
-        drivers,
-    };
-    (pieces, Some(writer))
-}
-
-/// The range's files against the working tree, `--raw -z -M` with whole ids and with git's
-/// abbreviations, or `None` when git fails.
-/// The row of each entry, from the rows `root`'s last list kept where an entry is
-/// written from the same objects, ways and drivers, and written on every core where it isn't:
-/// `None` for an entry git must write. Keeps these rows, and the starts of their files, for the
-/// next list.
-fn rows_of(
-    root: &Path,
-    how: &crate::patch::How,
-    entries: &[crate::patch::Entry<'_>],
-    drivers: &crate::patch::Drivers,
-) -> Vec<Option<Row>> {
-    let keys: Vec<String> = entries
-        .iter()
-        .map(|e| crate::review_patch::row_key(how, e, drivers))
-        .collect();
-    let mut kept = crate::review_patch::kept_rows(root);
-    // After a restart, or for a list this run hasn't had: the rows kept on disk.
-    let on_disk = crate::kept::rows(keys.iter().filter(|key| !kept.contains_key(*key)));
-    kept.extend(on_disk);
-    let fresh = crate::patch::write_each(
-        root,
-        how,
-        entries,
-        drivers,
-        |part| ReviewPatch::listed(&part),
-        |i| !kept.contains_key(&keys[i]),
-    );
-    let mut written = Vec::new();
-    let rows: Vec<Option<Row>> = keys
-        .iter()
-        .zip(fresh)
-        .map(|(key, fresh)| {
-            if let Some(row) = kept.get(key) {
-                return Some(row.clone());
-            }
-            let row = fresh.map(|(piece, start)| Row::new(piece, start));
-            written.extend(row.as_ref().map(|row| (key, row.clone())));
-            row
-        })
-        .collect();
-    #[cfg(test)]
-    tests::count_written(root, written.len());
-    crate::kept::keep_rows(written.iter().map(|(key, row)| (*key, row)));
-    crate::patch::keep_heads(root, rows.iter().flatten().filter_map(Row::start).collect());
-    crate::review_patch::keep_rows(
-        root,
-        keys.into_iter()
-            .zip(&rows)
-            .filter_map(|(key, row)| Some((key, row.clone()?)))
-            .collect(),
-    );
-    rows
-}
-
-/// The range's listings against the working tree, with `own`: what the checkout changes against
-/// HEAD ([`own_by_git`]), read meanwhile.
-async fn listings(
-    root: &Path,
-    base: &str,
-    own: impl std::future::Future<Output = Option<Vec<u8>>>,
-) -> Option<(Vec<u8>, Vec<u8>)> {
-    // HEAD's tree against the base's, read from git's objects, and what the checkout changes:
-    // together, the range against the working tree, where a file the checkout changed is listed
-    // without an id, for git to write. Each listing twice, with whole ids to read and with git's
-    // abbreviations.
-    let listing = |compared: &[&str], whole: bool| {
-        let mut asked = vec!["diff", "--no-ext-diff", "--raw", "-z", "-M"];
-        if whole {
-            asked.push("--no-abbrev");
-        }
-        asked.extend(compared);
-        let asked: Vec<String> = asked.into_iter().map(str::to_owned).collect();
-        async move {
-            run(root, asked)
-                .await
-                .filter(|o| o.status.success())
-                .map(|o| o.stdout)
-        }
-    };
-    let committed = async {
-        // Two commits' trees list the same each time: kept until HEAD or the base moves.
-        let (r, b) = (root.to_owned(), base.to_owned());
-        let key = tokio::task::spawn_blocking(move || {
-            with_repo(&r, |r| {
-                let head = r.head_id().ok()?.detach();
-                let base = r.rev_parse_single(b.as_str()).ok()?.detach();
-                Some(format!("{base} {head}"))
-            })
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(kept) = key.as_deref().and_then(|key| committed_listing(root, key)) {
-            return (Some(kept.0), Some(kept.1));
-        }
-        let (full, short) = tokio::join!(
-            listing(&[base, "HEAD"], true),
-            listing(&[base, "HEAD"], false)
-        );
-        if let (Some(key), Some(full), Some(short)) = (key, &full, &short) {
-            keep_committed_listing(root, key, full, short);
-        }
-        (full, short)
-    };
-    let (own, (full, short)) = tokio::join!(own, committed);
-    let own = own?;
-    let joined = match (&full, &short) {
-        (Some(full), Some(short)) if !own.is_empty() => {
-            crate::patch::with_checkout(full, short, &own)
-        }
-        _ => None,
-    };
-    let (full, short) = match joined {
-        Some((full, short)) => (Some(full), Some(short)),
-        None if own.is_empty() => (full, short),
-        // The checkout adds, deletes or renames: git lists the range against it.
-        None => tokio::join!(listing(&[base], true), listing(&[base], false)),
-    };
-    Some((full?, short?))
-}
-
-/// What the checkout changes against HEAD, as git lists it: `diff --raw -z --no-abbrev HEAD`.
-async fn own_by_git(root: &Path) -> Option<Vec<u8>> {
-    run(
-        root,
-        [
-            "diff",
-            "--no-ext-diff",
-            "--raw",
-            "-z",
-            "--no-abbrev",
-            "HEAD",
-        ],
-    )
-    .await
-    .filter(|o| o.status.success())
-    .map(|o| o.stdout)
-}
-
-/// Each repository's last listings of two commits' trees (whole ids, then git's abbreviations),
-/// by the two commits.
-type Committed = (String, Vec<u8>, Vec<u8>);
-static COMMITTED: LazyLock<std::sync::Mutex<HashMap<PathBuf, Committed>>> =
-    LazyLock::new(Default::default);
-
-fn committed_listing(root: &Path, key: &str) -> Option<(Vec<u8>, Vec<u8>)> {
-    let kept = COMMITTED.lock().ok()?;
-    let (at, full, short) = kept.get(root)?;
-    (at == key).then(|| (full.clone(), short.clone()))
-}
-
-fn keep_committed_listing(root: &Path, key: String, full: &[u8], short: &[u8]) {
-    if let Ok(mut kept) = COMMITTED.lock() {
-        kept.insert(root.to_owned(), (key, full.to_vec(), short.to_vec()));
-    }
-}
-
-/// The most files git writes for nit in runs given their names: beyond, it writes the patch.
-const GIT_WRITES: usize = 2_000;
-
-/// git's parts for `left`, by each part's first line: renames in a run of their own, so git pairs
-/// them as the listing did, and the rest with renames off. `None` when git fails, or writes a
-/// part under a first line the listing has no file for (a name it quotes).
-async fn written_by_git(
-    root: &Path,
-    args: &[&str],
-    left: &[&crate::patch::Entry<'_>],
-) -> Option<HashMap<Vec<u8>, Vec<u8>>> {
-    let (pairs, singles): (Vec<_>, Vec<_>) = left.iter().partition(|e| e.status == b'R');
-    let run_for = |extra: &'static str, paths: Vec<&str>| {
-        let mut asked: Vec<&str> = args.iter().copied().filter(|a| *a != "-M").collect();
-        let at = asked.len().saturating_sub(1);
-        asked.insert(at, extra);
-        asked.push("--");
-        asked.extend(paths);
-        let asked: Vec<String> = asked.into_iter().map(str::to_owned).collect();
-        async move {
-            if asked.last().is_some_and(|a| a == "--") {
-                return Some(Vec::new());
-            }
-            run(root, asked)
-                .await
-                .filter(|o| o.status.success())
-                .map(|o| o.stdout)
-        }
-    };
-    let paired = run_for(
-        "-M",
-        pairs
-            .iter()
-            .flat_map(|e: &&&crate::patch::Entry<'_>| [e.from, e.to])
-            .collect(),
-    );
-    let single = run_for("--no-renames", singles.iter().map(|e| e.from).collect());
-    let (paired, single) = tokio::join!(paired, single);
-    let known: HashSet<String> = left
-        .iter()
-        .map(|e| format!("diff --git a/{} b/{}", e.from, e.to))
-        .collect();
-    let starts = ENTRY.as_ref()?;
-    let mut by_header = HashMap::new();
-    for out in [paired?, single?] {
-        let mut at: Vec<usize> = starts.find_iter(&out).map(|m| m.start()).collect();
-        at.push(out.len());
-        for w in at.windows(2) {
-            let part = &out[w[0]..w[1]];
-            let header = part.split(|&b| b == b'\n').next().unwrap_or_default();
-            if !std::str::from_utf8(header).is_ok_and(|h| known.contains(h)) {
-                return None;
-            }
-            by_header.insert(header.to_vec(), part.to_vec());
-        }
-    }
-    Some(by_header)
-}
-
-/// `git diff <args>` for the tracked files, written by git, `args` ending with the base. When the
-/// checkout holds nothing HEAD doesn't, that is HEAD's tree against the base's: git compares two
-/// trees in time linear in the files, where its working-tree diff slows faster than the files
-/// grow (8 s against 2.4 s for 100,000 changed files), and a big one is split by folder across
-/// runs on every core (0.3 s). A checkout with changes of its own is read as before.
-pub(crate) async fn by_git(root: &Path, args: &[&str]) -> Vec<u8> {
-    let base = args.last().copied().unwrap_or_default();
-    let committed: Vec<String> = args
-        .iter()
-        .copied()
-        .chain(["HEAD"])
-        .map(str::to_owned)
-        .collect();
-    let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-    // Asked while git looks at the working tree (lstat of every file: most of a second for
-    // 100,000), and dropped if the checkout has changes of its own.
-    let split = async {
-        let listed = run(
-            root,
-            ["diff", "--no-ext-diff", "--raw", "-z", "-M", base, "HEAD"],
-        )
-        .await
-        .filter(|o| o.status.success())?;
-        in_folders(
-            root,
-            &committed,
-            &raw_entries(&listed.stdout),
-            cores,
-            ONE_RUN,
-        )
-        .await
-    };
-    // And the one run a small change needs, at the same time: a big one's is stopped unread.
-    let whole = command(root)
-        .args(&committed)
-        .env(LITERAL_PATHS.0, LITERAL_PATHS.1)
-        .kill_on_drop(true)
-        .output();
-    let own = run(root, ["diff", "--no-ext-diff", "--raw", "-z", "HEAD"]);
-    let mut whole = std::pin::pin!(whole);
-    let mut work = std::pin::pin!(async { tokio::join!(own, split) });
-    let mut written = None;
-    let (own, split) = loop {
-        tokio::select! {
-            done = &mut work => break done,
-            out = &mut whole, if written.is_none() => written = Some(out),
-        }
-    };
-    if !own.is_some_and(|o| o.status.success() && o.stdout.is_empty()) {
-        return run(root, args).await.map_or_default(|o| o.stdout);
-    }
-    if let Some(patch) = split {
-        return patch;
-    }
-    let written = match written {
-        Some(out) => out,
-        None => whole.await,
-    };
-    written.ok().map_or_default(|o| o.stdout)
-}
-
-/// Where a file's part of a patch starts.
-static ENTRY: std::sync::LazyLock<Option<regex::bytes::Regex>> =
-    std::sync::LazyLock::new(|| regex::bytes::Regex::new(r"(?m)^diff --git ").ok());
-
-/// Below this many changed files git writes the patch in one run.
-const ONE_RUN: usize = 2_000;
-/// The most pathspecs a run is given: git matches every path against each of them.
-const SPECS_PER_RUN: usize = 64;
-/// The most renamed paths the run that finds renames is given, for the same reason (about 0.3 s
-/// for 1,024 against 100,000 files).
-const RENAMED_PATHS: usize = 1_024;
-
-/// The patch `git <args>` writes for `entries` (its raw listing, in its order), from runs of whole
-/// folders on `cores` cores. They leave renames out (`--no-renames`); one more run, given just
-/// the renamed paths, finds those. Each file's part is then put where the listing has it, found
-/// by its exact first line. `None` when the change is too small or too spread out to split, or
-/// there are parts the listing doesn't name (a name git quotes): one run then.
-async fn in_folders(
-    root: &Path,
-    args: &[String],
-    entries: &[Vec<&str>],
-    cores: usize,
-    one_run: usize,
-) -> Option<Vec<u8>> {
-    let renames: Vec<&str> = entries
-        .iter()
-        .filter(|e| e.len() == 2)
-        .flatten()
-        .copied()
-        .collect();
-    let runs = by_folder(entries, cores, one_run);
-    if runs.len() < 2 || renames.len() > RENAMED_PATHS {
-        return None;
-    }
-    let plain: Vec<String> = args
-        .iter()
-        .filter(|a| *a != "-M")
-        .cloned()
-        .chain(["--no-renames".to_owned()])
-        .collect();
-    let mut asked: Vec<(&[String], Vec<String>)> = runs
-        .into_iter()
-        .map(|specs| (plain.as_slice(), specs))
-        .collect();
-    if !renames.is_empty() {
-        asked.push((args, renames.iter().map(|p| (*p).to_owned()).collect()));
-    }
-    // Owned, so the stream of runs is Send whatever lifetimes the paths have.
-    let asked: Vec<Vec<String>> = asked
-        .into_iter()
-        .map(|(args, specs)| {
-            args.iter()
-                .cloned()
-                .chain(["--".to_owned()])
-                .chain(specs)
-                .collect()
-        })
-        .collect();
-    let parts: Vec<Option<Output>> = futures_util::stream::iter(asked)
-        .map(|run_args| async move { run(root, run_args).await })
-        .buffered(cores)
-        .collect()
-        .await;
-    let parts: Vec<Vec<u8>> = parts
-        .into_iter()
-        .map(|p| p.filter(|o| o.status.success()).map(|o| o.stdout))
-        .collect::<Option<_>>()?;
-    // Each file's part by its first line. A rename's two paths also come out of the folders as a
-    // deletion and an addition, under first lines the listing never asks for.
-    let entry_starts = ENTRY.as_ref()?;
-    let mut by_header: std::collections::HashMap<&[u8], &[u8]> = std::collections::HashMap::new();
-    for part in &parts {
-        let mut starts: Vec<usize> = entry_starts.find_iter(part).map(|m| m.start()).collect();
-        if starts.first() != Some(&0) {
-            starts.insert(0, 0);
-        }
-        starts.push(part.len());
-        for w in starts.windows(2) {
-            let entry = &part[w[0]..w[1]];
-            let header = entry.split(|&b| b == b'\n').next().unwrap_or_default();
-            by_header.entry(header).or_insert(entry);
-        }
-    }
-    let mut patch = Vec::with_capacity(parts.iter().map(Vec::len).sum());
-    let mut known = std::collections::HashSet::new();
-    for entry in entries {
-        let (old, new) = (entry[0], entry[entry.len() - 1]);
-        let header = format!("diff --git a/{old} b/{new}");
-        // A file git writes nothing for (only whitespace changed, under -w) has no part.
-        if let Some(part) = by_header.get(header.as_bytes()) {
-            patch.extend_from_slice(part);
-        }
-        known.insert(header);
-        // A rename's paths also come out of the folders, as a deletion and an addition.
-        if entry.len() == 2 {
-            known.extend(entry.iter().map(|p| format!("diff --git a/{p} b/{p}")));
-        }
-    }
-    // A part the listing doesn't name (a name git quotes) means they don't agree.
-    by_header
-        .keys()
-        .all(|h| std::str::from_utf8(h).is_ok_and(|h| known.contains(h)))
-        .then_some(patch)
-}
-
-/// The paths of each entry of `git diff --raw -z`: one, or a rename's or copy's two. Empty when
-/// a name isn't UTF-8.
-fn raw_entries(raw: &[u8]) -> Vec<Vec<&str>> {
-    let mut fields = raw.split(|&b| b == 0).filter(|f| !f.is_empty());
-    let mut entries = Vec::new();
-    while let Some(head) = fields.next() {
-        // ":<mode> <mode> <sha> <sha> <status>", then its path or paths.
-        let status = head.rsplit(|&b| b == b' ').next().and_then(|st| st.first());
-        let count = if matches!(status, Some(b'R' | b'C')) {
-            2
-        } else {
-            1
-        };
-        let paths: Vec<&str> = fields
-            .by_ref()
-            .take(count)
-            .filter_map(|p| std::str::from_utf8(p).ok())
-            .collect();
-        if paths.len() < count {
-            return Vec::new();
-        }
-        entries.push(paths);
-    }
-    entries
-}
-
-/// The changed paths cut into about `cores` runs of whole folders, each a few pathspecs. None
-/// when the change is small, or its files are too spread out for a few folders to hold them.
-fn by_folder(entries: &[Vec<&str>], cores: usize, one_run: usize) -> Vec<Vec<String>> {
-    let mut paths: Vec<&str> = entries.iter().flatten().copied().collect();
-    if paths.len() < one_run {
-        return Vec::new();
-    }
-    // Git's order is the bytes' order.
-    paths.sort_unstable();
-    paths.dedup();
-    let target = paths.len().div_ceil(cores);
-    // Folders (or files) of at most `target` paths, in order: a folder too big is cut into what
-    // it holds.
-    let mut units: Vec<(&str, std::ops::Range<usize>)> = Vec::new();
-    let mut stack = vec![("", 0..paths.len())];
-    while let Some((prefix, range)) = stack.pop() {
-        if range.len() <= target {
-            // A folder keeps its slash: "a/b/" is the folder's paths, never a file "a/b".
-            units.push((prefix, range));
-            continue;
-        }
-        let mut children = Vec::new();
-        let mut at = range.start;
-        while at < range.end {
-            let rest = &paths[at][prefix.len()..];
-            let child = match rest.find('/') {
-                Some(slash) => &paths[at][..=prefix.len() + slash],
-                None => paths[at],
-            };
-            let end = at
-                + paths[at..range.end].partition_point(|p| {
-                    p.starts_with(child) && (child.ends_with('/') || *p == child)
-                });
-            children.push((child, at..end));
-            at = end;
-        }
-        stack.extend(children.into_iter().rev());
-    }
-    if units.len() > cores * SPECS_PER_RUN {
-        return Vec::new();
-    }
-    // Units into runs of about `target` paths each.
-    let mut runs: Vec<Vec<String>> = vec![Vec::new()];
-    let mut size = 0;
-    for (spec, range) in &units {
-        if size >= target {
-            runs.push(Vec::new());
-            size = 0;
-        }
-        size += range.len();
-        if let Some(run) = runs.last_mut() {
-            run.push((*spec).to_owned());
-        }
-    }
-    runs
-}
-
-/// The paths `patch` deletes, each with where its entry is in the text. A name git had to quote
-/// is left out: nit asks for names unquoted, so that is one with a quote or a control character.
-fn deletions(patch: &str) -> Vec<(&str, std::ops::Range<usize>)> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while let Some(start) = patch[at..]
-        .find("diff --git a/")
-        .map(|i| at + i)
-        .filter(|&i| i == 0 || patch.as_bytes()[i - 1] == b'\n')
-    {
-        let end = patch[start + 1..]
-            .find("\ndiff --git ")
-            .map_or(patch.len(), |i| start + 1 + i + 1);
-        let entry = &patch[start..end];
-        let mut lines = entry.lines();
-        let names = lines.next().and_then(|l| l.strip_prefix("diff --git a/"));
-        if let Some(names) = names.filter(|_| {
-            lines
-                .next()
-                .is_some_and(|l| l.starts_with("deleted file mode "))
-        }) {
-            // `a/<name> b/<name>`, the same name twice.
-            let name = &names[..names.len().saturating_sub(3) / 2];
-            if names.len() > 3 && names == format!("{name} b/{name}") {
-                found.push((name, start..end));
-            }
-        }
-        at = end;
-    }
-    found
-}
-
-/// The review's patch against `base`: committed, staged, unstaged and untracked changes.
-/// `ignore_space` leaves out whitespace changes (-w); a file where only whitespace changed drops out.
-pub async fn diff(root: &Path, base: &str, ignore_space: bool) -> String {
-    let files = review_patch(root, base, ignore_space).await;
-    let whole = files.whole().await;
-    drop(files);
-    Arc::try_unwrap(whole).unwrap_or_else(|whole| whole.as_str().to_owned())
-}
-
-/// The review's files against `base`, as [`diff`] has them, each file's part written when asked
-/// for.
-pub async fn review_patch(root: &Path, base: &str, ignore_space: bool) -> Arc<ReviewPatch> {
-    let mut args = PATCH.to_vec();
-    args.push("-M");
-    if ignore_space {
-        args.push("-w");
-    }
-    args.push(base);
-    // What the checkout changes and adds, read while the commits' listings are: from the watch
-    // of it, or asked of git, each on its own, when the repository isn't watched.
-    let kept = futures_util::FutureExt::shared(Box::pin(async {
-        crate::watched::checkout(root).await.map(Arc::new)
-    }));
-    let own = {
-        let kept = kept.clone();
-        async move {
-            match kept.await {
-                Some(kept) => Some(kept.0.clone()),
-                None => own_by_git(root).await,
-            }
-        }
-    };
-    // NUL between names (-z): a line each would come quoted for any letter outside ASCII, and
-    // a quoted name is not the file's. Each new file's part is written here, while the commits'
-    // listings are read.
-    let untracked = async {
-        let listed = match kept.await {
-            Some(kept) => kept.1.clone(),
-            None => run(root, ["ls-files", "-z", "--others", "--exclude-standard"])
-                .await
-                .map_or_default(|o| o.stdout),
-        };
-        let files: Vec<String> = String::from_utf8_lossy(&listed)
-            .split('\0')
-            .filter(|f| !f.is_empty())
-            .map(str::to_owned)
-            .collect();
-        added_files(root, files).await
-    };
-    let ((mut pieces, writer), added) =
-        tokio::join!(Box::pin(tracked_files(root, &args, own)), untracked);
-    // A file the commits deleted that is back on disk, untracked: its one entry is what it is
-    // now against the base's, so the deletion's own entry goes.
-    let back: HashSet<String> = if added.is_empty() {
-        HashSet::new()
-    } else {
-        let untracked: HashSet<&str> = added.iter().map(|(f, _)| f.as_str()).collect();
-        ReviewPatch::drop_deleted(&mut pieces, &untracked)
-            .into_iter()
-            .collect()
-    };
-    // What nit couldn't write, git does: one process per file (git has no way to ask for
-    // several), a few at a time, in order, so hundreds of them don't start at once.
-    let written: Vec<Option<Vec<u8>>> =
-        futures_util::stream::iter(added.into_iter().map(|(file, part)| {
-            let deleted = back.contains(&file);
-            async move {
-                match part {
-                    Some(part) if !deleted => Some(part),
-                    _ => added_file(root, base, ignore_space, file, deleted)
-                        .await
-                        .map(|o| o.stdout),
-                }
-            }
-        }))
-        .buffered(UNTRACKED_AT_ONCE)
-        .collect()
-        .await;
-    for part in written.into_iter().flatten() {
-        let text = String::from_utf8_lossy(&part);
-        pieces.extend(
-            crate::review_patch::parts_of(&text)
-                .into_iter()
-                .filter_map(|p| Piece::written(&text[p.at])),
-        );
-    }
-    Arc::new(ReviewPatch::new(pieces, writer))
-}
-
-/// The file a part of a patch deletes, from its header: `None` for any other part.
-pub(crate) fn deleted_by(head: &str) -> Option<&str> {
-    deletions(head).first().map(|(name, _)| *name)
+    attrs
 }
 
 /// `path` resolved against `root` without touching the disk, as Node's `path.resolve` does.
@@ -1404,7 +855,7 @@ pub fn blob(root: &Path, spec: &str) -> Option<Vec<u8>> {
 
 /// The file the object `id` (full hex) is.
 #[must_use]
-pub fn blob_by_id(root: &Path, id: &str) -> Option<Vec<u8>> {
+pub(crate) fn blob_by_id(root: &Path, id: &str) -> Option<Vec<u8>> {
     let id = gix::ObjectId::from_hex(id.as_bytes()).ok()?;
     with_repo(root, |r| {
         let object = r.find_object(id).ok()?;
@@ -1416,19 +867,26 @@ pub fn blob_by_id(root: &Path, id: &str) -> Option<Vec<u8>> {
 /// thread; a source file's bases are a few KiB, and each reading thread has its own.
 const DELTA_BASES: usize = 8 * 1024 * 1024;
 
+/// The repositories kept open: nit runs in the background across every review opened.
+const REPOSITORIES_OPEN: usize = 8;
+
 /// The repository at `root`, opened once for every thread: they share its packs, which a large
 /// repository maps by the gigabyte, and the indexes loaded of them.
 fn shared_repo(root: &Path) -> Option<gix::Repository> {
-    static OPENED: LazyLock<std::sync::Mutex<HashMap<PathBuf, gix::ThreadSafeRepository>>> =
-        LazyLock::new(Default::default);
-    let mut opened = OPENED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(r) = opened.get(root) {
+    static OPENED: LazyLock<std::sync::Mutex<Recent<PathBuf, gix::ThreadSafeRepository>>> =
+        LazyLock::new(|| std::sync::Mutex::new(Recent::new(REPOSITORIES_OPEN)));
+    if let Some(r) = lock(&OPENED).get(root) {
         return Some(r.to_thread_local());
     }
+    // Opened with nothing locked: opening reads the repository's config and packs.
     let r = repo(root)?;
-    opened.insert(root.to_owned(), r.clone().into_sync());
+    let sync = r.clone().into_sync();
+    let mut opened = lock(&OPENED);
+    // Another thread opened it meanwhile: theirs is kept, so every thread shares one set of packs.
+    if let Some(theirs) = opened.get(root) {
+        return Some(theirs.to_thread_local());
+    }
+    opened.insert(root.to_owned(), sync);
     Some(r)
 }
 
@@ -1518,6 +976,7 @@ pub async fn ls_files(root: &Path) -> Vec<String> {
 
 /// One commit, as a list of them shows it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Commit {
     pub sha: String,
     pub subject: String,
@@ -1535,6 +994,7 @@ pub struct Commit {
 
 /// What a commit changed: its files, and the lines added and removed in all; none for a merge.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct CommitSize {
     pub add: u32,
     pub del: u32,
@@ -1543,6 +1003,11 @@ pub struct CommitSize {
 
 /// A branch or a tag, by the name people call it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "CommitRef")
+)]
 pub struct Ref {
     pub name: String,
     pub at: RefAt,
@@ -1550,6 +1015,7 @@ pub struct Ref {
 
 /// Where a name is kept: a branch here, one on a remote, or a tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum RefAt {
     Here,
@@ -1582,6 +1048,7 @@ fn refs(decoration: &str) -> Vec<Ref> {
 
 /// A file a commit changed, under the name the commit left it with.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct CommitFile {
     pub path: String,
     pub add: u32,
@@ -1687,20 +1154,19 @@ fn commit_files(stat: &str) -> Vec<CommitFile> {
 
 /// What one commit changed, against the commit it was made on, as a patch. `sha` is hex.
 pub async fn commit_patch(root: &Path, sha: &str) -> String {
-    let patch = async |from: &str| run(root, PATCH.into_iter().chain(["-M", from, sha])).await;
-    let printed = match patch(&format!("{sha}^")).await {
-        Some(o) if o.status.success() => Some(o),
+    let patch = async |from: &str| stdout(root, PATCH.into_iter().chain(["-M", from, sha])).await;
+    let mut printed = patch(&format!("{sha}^")).await;
+    if printed.is_none() {
         // The first commit of all: made on nothing.
-        _ => {
-            let nothing = out(root, ["hash-object", "-t", "tree", "/dev/null"]).await;
-            patch(&nothing).await
-        }
-    };
-    printed.map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        let nothing = out(root, ["hash-object", "-t", "tree", "/dev/null"]).await;
+        printed = patch(&nothing).await;
+    }
+    printed.map_or_default(|p| String::from_utf8_lossy(&p).into_owned())
 }
 
 /// The commit that last changed each line of a file, as the checkout has it.
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Blame {
     pub commits: Vec<Blamed>,
     /// For each line, its place in `commits`; none for a line that isn't committed.
@@ -1708,6 +1174,7 @@ pub struct Blame {
 }
 
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct Blamed {
     pub sha: String,
     pub subject: String,
@@ -1761,30 +1228,6 @@ fn blamed(porcelain: &str) -> Blame {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    /// The rows each repository's lists wrote, not kept.
-    static WRITTEN: LazyLock<std::sync::Mutex<HashMap<PathBuf, usize>>> =
-        LazyLock::new(Default::default);
-
-    pub(crate) fn count_written(root: &Path, rows: usize) {
-        *WRITTEN.lock().unwrap().entry(root.to_owned()).or_default() += rows;
-    }
-
-    /// The rows `root`'s lists wrote.
-    pub(crate) fn written(root: &Path) -> usize {
-        WRITTEN
-            .lock()
-            .unwrap()
-            .get(root)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// Forgets what this run kept of `root`'s lists in memory, as a restart does.
-    pub(crate) fn restart(root: &Path) {
-        crate::review_patch::kept_rows(root);
-        COMMITTED.lock().unwrap().remove(root);
-    }
 
     #[tokio::test]
     async fn a_merge_names_both_the_commits_it_joins_and_a_commit_the_names_on_it() {
@@ -1944,96 +1387,6 @@ pub(crate) mod tests {
         assert_eq!(follow_line(1, &vec![((0, 0), (1, 3))]), Some(4));
     }
 
-    #[tokio::test]
-    async fn a_patch_cut_into_runs_by_folder_is_the_one_patch() {
-        use std::fmt::Write as _;
-        let dir = repo();
-        let d = dir.path();
-        let write = |p: &str, text: &str| {
-            let file = d.join(p);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, text).unwrap();
-        };
-        let body = |i: usize, edit: &str| {
-            (0..30).fold(String::new(), |mut out, n| {
-                let _ = writeln!(out, "line {i} {n}{}", if n == 5 { edit } else { "" });
-                out
-            })
-        };
-        let names: Vec<String> = (0..60)
-            .map(|i| match i % 6 {
-                0 => format!("a/f{i}.ts"),
-                1 => format!("a/b/f{i}.ts"),
-                2 => format!("c/f{i}.ts"),
-                3 => format!("sp ace/f{i}.ts"),
-                4 => format!("e-f/f{i}.ts"),
-                _ => format!("f{i}.ts"),
-            })
-            .collect();
-        for (i, n) in names.iter().enumerate() {
-            write(n, &body(i, ""));
-        }
-        write("e", "a file that becomes a folder\n");
-        git(d, &["add", "."]);
-        git(d, &["commit", "-q", "-m", "base"]);
-        let base = git(d, &["rev-parse", "HEAD"]).trim().to_owned();
-        for (i, n) in names.iter().enumerate().skip(1) {
-            // Some only gain a trailing space: under -w git writes nothing for them.
-            write(n, &body(i, if i % 5 == 0 { " " } else { " changed" }));
-        }
-        // Renamed into another folder, deleted, and a file turned into a folder: "e" is a
-        // pathspec that takes "e/" too, and git puts "e-f/" between them.
-        git(d, &["mv", &names[0], "c/moved.ts"]);
-        git(d, &["rm", "-q", "-f", &names[7]]);
-        git(d, &["rm", "-q", "e"]);
-        write("e/inside.ts", "now a folder\n");
-        git(d, &["add", "."]);
-        git(d, &["commit", "-q", "-m", "change"]);
-        let mut args: Vec<String> = PATCH.iter().map(|a| (*a).to_owned()).collect();
-        args.extend(["-M".to_owned(), base.clone(), "HEAD".to_owned()]);
-        let whole = run(d, &args).await.unwrap().stdout;
-        let listed = run(
-            d,
-            ["diff", "--no-ext-diff", "--raw", "-z", "-M", &base, "HEAD"],
-        )
-        .await
-        .unwrap()
-        .stdout;
-        let entries = raw_entries(&listed);
-        assert!(entries.iter().any(|e| e.len() == 2), "a rename");
-        let mut spaced = args.clone();
-        spaced.insert(spaced.len() - 2, "-w".to_owned());
-        let whole_spaced = run(d, &spaced).await.unwrap().stdout;
-        assert!(whole_spaced.len() < whole.len(), "-w leaves files out");
-        for cores in [2, 3, 4, 7] {
-            for (args, whole) in [(&args, &whole), (&spaced, &whole_spaced)] {
-                let cut = in_folders(d, args, &entries, cores, 1).await;
-                assert_eq!(
-                    String::from_utf8_lossy(&cut.expect("cut into runs")),
-                    String::from_utf8_lossy(whole),
-                    "{cores} cores, {args:?}"
-                );
-            }
-        }
-        // A small change stays one run.
-        assert_eq!(in_folders(d, &args, &entries, 4, 1000).await, None);
-        // So does one with a name git quotes: its part's first line isn't the listing's.
-        write("c/q\"uote.ts", "quoted\n");
-        git(d, &["add", "."]);
-        git(d, &["commit", "-q", "-m", "quoted"]);
-        let listed = run(
-            d,
-            ["diff", "--no-ext-diff", "--raw", "-z", "-M", &base, "HEAD"],
-        )
-        .await
-        .unwrap()
-        .stdout;
-        assert_eq!(
-            in_folders(d, &args, &raw_entries(&listed), 4, 1).await,
-            None
-        );
-    }
-
     /// A throwaway repo with one commit on main.
     pub(crate) fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -2044,8 +1397,8 @@ pub(crate) mod tests {
         dir
     }
 
-    pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
-        let o = std::process::Command::new("git")
+    fn run_git(dir: &Path, args: &[&str]) -> std::process::Output {
+        std::process::Command::new("git")
             .args([
                 "-c",
                 "commit.gpgsign=false",
@@ -2057,13 +1410,34 @@ pub(crate) mod tests {
             .args(args)
             .current_dir(dir)
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// git in `dir`, unsigned, with a name: whether it succeeded, for a step that may fail.
+    pub(crate) fn git_succeeds(dir: &Path, args: &[&str]) -> bool {
+        run_git(dir, args).status.success()
+    }
+
+    /// git in `dir`, unsigned, with a name, failing loudly: what it printed.
+    pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+        let o = run_git(dir, args);
         assert!(
             o.status.success(),
             "git {args:?}: {}",
             String::from_utf8_lossy(&o.stderr)
         );
         String::from_utf8(o.stdout).unwrap()
+    }
+
+    #[tokio::test]
+    async fn git_never_asks_a_question_on_a_terminal_nobody_is_at() {
+        let dir = repo();
+        let said = out(
+            dir.path(),
+            ["-c", "alias.asks=!echo $GIT_TERMINAL_PROMPT", "asks"],
+        )
+        .await;
+        assert_eq!(said, "0");
     }
 
     #[test]
@@ -2212,101 +1586,6 @@ pub(crate) mod tests {
         assert_eq!(names, ["edited.ts", "gone.ts", "naïve.ts", "untracked.ts"]);
         // A commit this clone doesn't have says nothing, rather than that nothing differs.
         assert_eq!(unlike(d, &"0".repeat(40)).await, None);
-    }
-
-    #[tokio::test]
-    async fn diff_has_tracked_and_untracked_changes() {
-        let dir = repo();
-        let root = dir.path();
-        std::fs::write(root.join("a.txt"), "one  \ntwo\n").unwrap();
-        std::fs::write(root.join("new.txt"), "fresh\n").unwrap();
-        let d = diff(root, "main", false).await;
-        assert!(d.contains("+two"), "{d}");
-        assert!(d.contains("+fresh"), "{d}");
-        assert!(d.contains("b/new.txt"), "{d}");
-        std::fs::write(root.join("a.txt"), "one  \n").unwrap();
-        assert!(!diff(root, "main", true).await.contains("a.txt"));
-    }
-
-    /// A file deleted in a commit and back on disk untracked is one entry, not a deletion and
-    /// an addition of the same path (sidwebworks/nit#3).
-    #[tokio::test]
-    async fn a_file_the_branch_deleted_that_is_back_untracked_is_one_entry() {
-        let dir = repo();
-        let root = dir.path();
-        std::fs::create_dir(root.join("docs")).unwrap();
-        std::fs::write(root.join("docs/notes.md"), "original\n").unwrap();
-        std::fs::write(root.join("gone.md"), "gone\n").unwrap();
-        git(root, &["add", "."]);
-        git(root, &["commit", "-qm", "base"]);
-        git(root, &["branch", "was"]);
-        git(root, &["rm", "-q", "docs/notes.md", "gone.md"]);
-        git(root, &["commit", "-qm", "delete them"]);
-        let entries =
-            |d: &str, path: &str| d.matches(&format!("diff --git a/{path} b/{path}")).count();
-
-        // Back with other text: one entry, a change from the base's.
-        std::fs::create_dir(root.join("docs")).unwrap();
-        std::fs::write(root.join("docs/notes.md"), "recreated\n").unwrap();
-        let d = diff(root, "was", false).await;
-        assert_eq!(entries(&d, "docs/notes.md"), 1, "{d}");
-        assert!(d.contains("-original") && d.contains("+recreated"), "{d}");
-        assert!(
-            !d.contains("new file mode") && d.matches("deleted file mode").count() == 1,
-            "{d}"
-        );
-        // One only deleted is still a deletion.
-        assert_eq!(entries(&d, "gone.md"), 1, "{d}");
-        assert!(d.contains("-gone"), "{d}");
-
-        // Back as it was in the base: nothing changed, so no entry at all.
-        std::fs::write(root.join("docs/notes.md"), "original\n").unwrap();
-        let d = diff(root, "was", false).await;
-        assert_eq!(entries(&d, "docs/notes.md"), 0, "{d}");
-        // Back with only its spacing changed, and spacing left out: no entry either.
-        std::fs::write(root.join("docs/notes.md"), "original  \n").unwrap();
-        assert_eq!(entries(&diff(root, "was", true).await, "docs/notes.md"), 0);
-        assert_eq!(entries(&diff(root, "was", false).await, "docs/notes.md"), 1);
-    }
-
-    /// git quotes a name it prints when the name has letters outside ASCII: nit reads names
-    /// that are never quoted for that.
-    #[tokio::test]
-    async fn a_file_named_in_any_letters_is_in_the_patch_and_the_list() {
-        let dir = repo();
-        let root = dir.path();
-        std::fs::write(root.join("naïve.txt"), "one\n").unwrap();
-        git(root, &["add", "."]);
-        git(root, &["commit", "-qm", "named"]);
-        std::fs::write(root.join("naïve.txt"), "two\n").unwrap();
-        std::fs::write(root.join("café.txt"), "fresh\n").unwrap();
-        let d = diff(root, "HEAD", false).await;
-        assert!(d.contains("diff --git a/naïve.txt b/naïve.txt"), "{d}");
-        assert!(d.contains("diff --git a/café.txt b/café.txt"), "{d}");
-        assert!(d.contains("+fresh"), "an untracked one is read: {d}");
-        assert_eq!(ls_files(root).await, ["a.txt", "naïve.txt"]);
-    }
-
-    /// The patch is nit's to read, whatever your git config makes of a diff you read yourself.
-    #[tokio::test]
-    async fn the_patch_reads_the_same_whatever_your_diff_settings() {
-        let dir = repo();
-        let root = dir.path();
-        std::fs::write(root.join("a.txt"), "one\n\nthree\nfour\n").unwrap();
-        git(root, &["commit", "-qam", "more lines"]);
-        std::fs::write(root.join("a.txt"), "one\n\nthree\nFOUR\n").unwrap();
-        std::fs::write(root.join("new.txt"), "fresh\n").unwrap();
-        let plain = diff(root, "HEAD", false).await;
-        assert!(plain.contains("diff --git a/a.txt b/a.txt"), "{plain}");
-        for setting in [
-            "diff.mnemonicPrefix",
-            "diff.noprefix",
-            "diff.suppressBlankEmpty",
-        ] {
-            git(root, &["config", setting, "true"]);
-            assert_eq!(diff(root, "HEAD", false).await, plain, "{setting}");
-            git(root, &["config", "--unset", setting]);
-        }
     }
 
     #[tokio::test]

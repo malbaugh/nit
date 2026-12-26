@@ -1,12 +1,13 @@
 import { Popover } from "@base-ui/react/popover";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { INTEL_ASKED, type IntelProvider } from "~/shared/server/api";
+import { onDidAskIntel } from "~/shared/server/api";
+import type { IntelProvider } from "~/shared/server/nit";
 import { intelStatusQuery } from "~/shared/server/query";
 import { Switch } from "~/ui/Field";
 import { WarningTriangle } from "~/ui/icons";
-import { POPUP } from "~/ui/Menu";
 import { statusItem } from "~/ui/marks";
+import { StatusPopup } from "~/ui/StatusPopover";
 import { Tooltip } from "~/ui/Tooltip";
 import { InstallMenu, type ReadProviders, useServerSwitch } from "./server-controls";
 
@@ -53,7 +54,7 @@ export const Dot = ({ of }: { of: Pick<IntelProvider, "state" | "installFailed">
   <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${of.installFailed ? "bg-red" : DOT[of.state]}`} />
 );
 
-/** Languages by the ending of their files, for the ones nit reads the symbols of. */
+/** Language names by the ending of their files, to name the open file's language: more than nit reads. */
 const LANGUAGE: Record<string, string> = Object.fromEntries(
   Object.entries({
     TypeScript: "ts mts cts",
@@ -107,9 +108,8 @@ export function IntelStatus({ path }: { path: string | undefined }) {
   const { refetch } = status;
   // A question may have started a server: ask again.
   useEffect(() => {
-    const again = () => void refetch();
-    window.addEventListener(INTEL_ASKED, again);
-    return () => window.removeEventListener(INTEL_ASKED, again);
+    const listening = onDidAskIntel(() => void refetch());
+    return () => listening.dispose();
   }, [refetch]);
 
   // Not known yet is not "none": nothing is said until it is.
@@ -140,23 +140,17 @@ export function IntelStatus({ path }: { path: string | undefined }) {
           <WarningTriangle aria-label={answering.warning} width={12} height={12} className="shrink-0 text-orange" />
         ) : null}
       </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50">
-          <Popover.Popup
-            className={`max-h-[min(70vh,var(--available-height))] w-[min(320px,calc(100vw-16px))] overflow-y-auto overscroll-y-none p-1 @container ${POPUP}`}
-          >
-            <div className="flex items-baseline justify-between gap-2 px-2 pt-1 pb-1 text-micro text-ink-3">
-              <Popover.Title className="shrink-0 font-medium">Language servers</Popover.Title>
-              <span className="@max-[200px]:hidden">this repository</span>
-            </div>
-            <ul>
-              {providers.map((p) => (
-                <ServerRow key={p.id} server={p} isAnswering={p.id === answering?.id} read={read} />
-              ))}
-            </ul>
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
+      <StatusPopup className="max-h-[min(70vh,var(--available-height))] w-[min(320px,calc(100vw-16px))] overflow-y-auto overscroll-y-none p-1 @container">
+        <div className="flex items-baseline justify-between gap-2 px-2 pt-1 pb-1 text-micro text-ink-3">
+          <Popover.Title className="shrink-0 font-medium">Language servers</Popover.Title>
+          <span className="@max-[200px]:hidden">this repository</span>
+        </div>
+        <ul>
+          {providers.map((p) => (
+            <ServerRow key={p.id} server={p} isAnswering={p.id === answering?.id} read={read} />
+          ))}
+        </ul>
+      </StatusPopup>
     </Popover.Root>
   );
 }

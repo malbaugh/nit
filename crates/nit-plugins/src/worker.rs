@@ -40,6 +40,17 @@ pub(crate) enum Outcome {
     Stopped(Reason),
 }
 
+impl Outcome {
+    /// It threw something that isn't a `NitError`: the plugin's bug, or nit's.
+    pub(crate) fn bug(message: impl Into<String>) -> Self {
+        Self::Threw {
+            kind: None,
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reason {
     Cancelled = 1,
@@ -210,11 +221,7 @@ fn serve(
                     Err(why) => {
                         let outcome = match job.stop.reason() {
                             Some(reason) => Outcome::Stopped(reason),
-                            None => Outcome::Threw {
-                                kind: None,
-                                message: why,
-                                retry_after: None,
-                            },
+                            None => Outcome::bug(why),
                         };
                         let _ = job.reply.send(outcome);
                         continue;
@@ -304,19 +311,11 @@ async fn run(vm: Rc<Vm>, job: Job) {
             match (job.stop.reason(), answer) {
                 (Some(reason), _) => Outcome::Stopped(reason),
                 (None, Some(Ok(t))) => outcome(&t),
-                (None, Some(Err(e))) => Outcome::Threw {
-                    kind: None,
-                    message: first_line(&e.to_string()),
-                    retry_after: None,
-                },
+                (None, Some(Err(e))) => Outcome::bug(first_line(&e.to_string())),
                 (None, None) => Outcome::Stopped(Reason::Cancelled),
             }
         }
-        Err(e) => Outcome::Threw {
-            kind: None,
-            message: e.to_string(),
-            retry_after: None,
-        },
+        Err(e) => Outcome::bug(e.to_string()),
     };
     let _ = job.reply.send(outcome);
 }
@@ -354,6 +353,18 @@ fn outcome(t: &Table) -> Outcome {
 fn raw(lua: &Lua, name: &str, host: &Arc<dyn Host>, calls: &Calls) -> mlua::Result<Table> {
     let raw = lua.create_table()?;
     raw.set("plugin", name)?;
+    raw.set(
+        "known_kind",
+        lua.create_function(|_, kind: mlua::Value| {
+            let known = match kind {
+                mlua::Value::String(kind) => kind
+                    .to_str()
+                    .is_ok_and(|kind| super::raised(&kind).is_some()),
+                _ => false,
+            };
+            Ok(known)
+        })?,
+    )?;
     let (h, plugin) = (host.clone(), name.to_string());
     raw.set(
         "log",
@@ -402,6 +413,7 @@ fn raw(lua: &Lua, name: &str, host: &Arc<dyn Host>, calls: &Calls) -> mlua::Resu
         })?,
     )?;
     let (h, c) = (host.clone(), calls.clone());
+    // `ctx:progress` takes a fraction done, which the page doesn't show yet: only its text is kept.
     raw.set(
         "progress",
         lua.create_function(

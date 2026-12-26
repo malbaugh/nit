@@ -20,7 +20,7 @@ type Panel = "files" | "outline";
 export const DEFAULT_WIDTHS: Widths = { files: 272, outline: 320 };
 /** Below this window width the file tree and the outline open over the code instead of beside it. */
 export const NARROW_WINDOW_QUERY = "(max-width: 1099px)";
-const MIN_PANEL_WIDTH_PX = 240;
+export const MIN_PANEL_WIDTH_PX = 240;
 const MAX_PANEL_WIDTH_PX = 640;
 /** The diff between the panels never drops below this. */
 const MIN_CODE_WIDTH_PX = 480;
@@ -29,24 +29,14 @@ const OVERLAY_MARGIN_PX = 48;
 /** A resize drags through hundreds of widths: the last one, this long after the drag stops, is saved. */
 const SAVE_PAUSE_MS = 400;
 
-const readStored = (key: string) => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-};
-
 /** The layout as the page starts: the saved one the server put in the boot script. */
 export function initialLayout(): LayoutSlice {
-  const saved = (globalThis as { nitLayout?: Partial<SavedLayout> | null }).nitLayout ?? {};
-  // Before the layout moved to the database it lived in browser storage; read once as a fallback.
-  const storedStyle: Style = readStored("nit.style") === "unified" ? "unified" : "split";
+  const saved = globalThis.nitLayout ?? {};
   return {
-    style: saved.style ?? storedStyle,
+    style: saved.style ?? "split",
     imageDiff: saved.imageDiff ?? false,
     sidebar: saved.sidebar ?? true,
-    outlineOpen: saved.outlineOpen ?? readStored("nit.outline") !== "0",
+    outlineOpen: saved.outlineOpen ?? true,
     narrow: matchMedia(NARROW_WINDOW_QUERY).matches,
     overlay: null,
     focusMode: false,

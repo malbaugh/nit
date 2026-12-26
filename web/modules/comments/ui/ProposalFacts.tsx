@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import { Note } from "~/modules/ai/ui/AgentPanel";
+import { Note } from "~/modules/ai/ui/agent-parts";
 import { INavigationService } from "~/modules/review/navigation-service";
-import type { Proposal } from "~/shared/server/types";
+import { basename } from "~/shared/lib/words";
+import type { Proposal } from "~/shared/server/wire";
 import { useService } from "~/shared/state/service";
 import { ArrowUpRight, Book, Page, WarningTriangle } from "~/ui/icons";
 import { Tooltip } from "~/ui/Tooltip";
@@ -35,7 +36,7 @@ export function ProposalFacts({ proposal, said }: { proposal: Proposal; said: st
                 const m = /^(.+?):(\d+)/.exec(e);
                 return m ? (
                   <SourceChip key={e} title={e} onOpen={() => open(m[1], Number(m[2]))}>
-                    {m[1].split("/").pop()}:{m[2]}
+                    {basename(m[1])}:{m[2]}
                   </SourceChip>
                 ) : null;
               })}
@@ -47,7 +48,7 @@ export function ProposalFacts({ proposal, said }: { proposal: Proposal; said: st
         <ContextCard icon={<Book />} title="Guideline">
           <span className="text-ink-2">{proposal.guideline.quote}</span>
           <span className="mt-1.5 flex">
-            <SourceChip title={proposal.guideline.file}>{proposal.guideline.file.split("/").pop()}</SourceChip>
+            <SourceChip title={proposal.guideline.file}>{basename(proposal.guideline.file)}</SourceChip>
           </span>
         </ContextCard>
       ) : null}

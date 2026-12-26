@@ -191,11 +191,6 @@ impl Wire {
         Ok(Self { client, provider })
     }
 
-    #[must_use]
-    pub fn provider(&self) -> &Provider {
-        &self.provider
-    }
-
     fn target(&self, model: &str) -> ServiceTarget {
         // OpenAI and the servers that copy it: its chat API, the one they all speak.
         let kind = match self.provider.kind {

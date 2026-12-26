@@ -6,24 +6,12 @@
 
 use std::collections::HashSet;
 
-use serde_json::{json, Value};
-
-use super::{blocking, Navigator};
+use super::{local_place, Location, Navigator};
 use crate::patch::{FileDiff, Kind, Part};
 use nit_app::types::Side;
 
 /// A place in the working tree: path, line, column.
 pub type Place = (String, u32, u32);
-
-/// Lines that bring names in from another module, in the languages nit reads.
-fn is_import(line: &str) -> bool {
-    let line = line.trim_start();
-    [
-        "import ", "import{", "from ", "use ", "using ", "#include", "require", "export ",
-    ]
-    .iter()
-    .any(|k| line.starts_with(k))
-}
 
 /// The file of the diff whose base path is `path`.
 fn diff_of<'a>(files: &'a [FileDiff], path: &str) -> Option<&'a FileDiff> {
@@ -69,10 +57,9 @@ fn new_lines(file: &FileDiff, old: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Extensions tried for a relative import with none, as the languages' resolvers would.
-const EXTENSIONS: [&str; 10] = [
-    "ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs", "py", "rs",
-];
+/// Extensions tried for a relative import with none, as JavaScript's resolvers would: only
+/// JavaScript and TypeScript imports are relative paths.
+const EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
 
 /// `spec` relative to the file `from`, normalised; `None` when it isn't relative.
 fn relative_to(from: &str, spec: &str) -> Option<String> {
@@ -137,7 +124,7 @@ impl Navigator {
         }
         // Still imported: the import is where a language server can be asked about it.
         let new_path = {
-            let info = self.diff_info(diff);
+            let info = self.diff_info(diff).await;
             match diff_of(&info.files, path) {
                 Some(f) if f.kind == Kind::Deleted => return None,
                 Some(f) => f.name.clone(),
@@ -146,12 +133,13 @@ impl Navigator {
         };
         let file = self.parsed(&new_path, Side::Additions).await?;
         file.import(name)?;
+        // Every line of the import statements, as a name may sit alone on one of several.
         let lines: Vec<u32> = file
-            .source
-            .split('\n')
-            .enumerate()
-            .filter(|(_, text)| is_import(text) && text.contains(name))
-            .filter_map(|(i, _)| u32::try_from(i + 1).ok())
+            .shape
+            .import_lines
+            .iter()
+            .flat_map(|&(first, last)| first..=last)
+            .filter(|&at| file.line(at).contains(name))
             .collect();
         for at in lines {
             if let Some(col) = self.column_of(&new_path, Side::Additions, at, name).await {
@@ -166,7 +154,7 @@ impl Navigator {
     /// else the file's own declaration of the name. `None` when the change removed it.
     async fn live(&self, name: &str, path: &str, line: u32, diff: &str) -> Option<Place> {
         let (new_path, candidates) = {
-            let info = self.diff_info(diff);
+            let info = self.diff_info(diff).await;
             match diff_of(&info.files, path) {
                 None => (path.to_owned(), vec![line]),
                 Some(f) if f.kind == Kind::Deleted => return None,
@@ -186,25 +174,19 @@ impl Navigator {
     /// nit's own definition of `name` on a removed line, read in the base and following the base's
     /// imports. A declaration still in the branch is given where it is now; one this change removed
     /// is given in the base with `side: "deletions"` and `removed: true`.
-    pub async fn base_definition(&self, name: &str, path: &str, line: u32, diff: &str) -> Value {
-        let info = self.diff_info(diff);
-        // Declarations in the base: (path, name line, location there).
-        let mut found: Vec<(String, u32, Value)> = Vec::new();
+    pub async fn base_definition(
+        &self,
+        name: &str,
+        path: &str,
+        line: u32,
+        diff: &str,
+    ) -> Vec<Location> {
+        let info = self.diff_info(diff).await;
+        // Declarations in the base, each at its name.
+        let mut found: Vec<Location> = Vec::new();
         if let Some(here) = self.parsed(path, Side::Deletions).await {
-            let (source, lang, wanted) = (here.source.clone(), here.lang, name.to_owned());
-            if let Ok(Some((at, col))) =
-                blocking(move || nit_core::local_definition(&source, lang, line, &wanted)).await
-            {
-                let text = here
-                    .source
-                    .split('\n')
-                    .nth(at.saturating_sub(1) as usize)
-                    .unwrap_or("");
-                found.push((
-                    path.to_owned(),
-                    at,
-                    json!(info.location(path, at, col, text)),
-                ));
+            if let Some((at, col)) = local_place(&here, line, name).await {
+                found.push(info.location(path, at, col, here.line(at)));
             }
             if found.is_empty() {
                 let via = match self
@@ -215,14 +197,12 @@ impl Navigator {
                     None => self.through_base_import(name, path, &here).await,
                 };
                 if let Some(via) = via {
-                    let loc = info.definition(&via.path, &via.sym, &via.file.source);
-                    found.push((via.path.clone(), via.sym.name_line, json!(loc)));
+                    found.push(info.definition(&via.path, &via.sym, &via.file.source));
                 }
             }
             if found.is_empty() {
                 for sym in here.symbols.iter().filter(|s| s.name == name) {
-                    let loc = info.definition(path, sym, &here.source);
-                    found.push((path.to_owned(), sym.name_line, json!(loc)));
+                    found.push(info.definition(path, sym, &here.source));
                 }
             }
         }
@@ -235,49 +215,45 @@ impl Navigator {
         }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        for (at_path, at_line, mut base) in found {
+        for base in found {
             let loc = if let Some((now, now_line, now_col)) =
-                self.live(name, &at_path, at_line, diff).await
+                self.live(name, &base.path, base.line, diff).await
             {
                 let Some(file) = self.parsed(&now, Side::Additions).await else {
                     continue;
                 };
-                let text = file
-                    .source
-                    .split('\n')
-                    .nth(now_line.saturating_sub(1) as usize);
                 let declared = file
                     .symbols
                     .iter()
                     .find(|s| s.name == name && s.name_line == now_line);
-                match declared {
-                    Some(sym) => json!(info.definition(&now, sym, &file.source)),
-                    None => json!(info.location(&now, now_line, now_col, text.unwrap_or(""))),
+                if let Some(sym) = declared {
+                    info.definition(&now, sym, &file.source)
+                } else {
+                    info.location(&now, now_line, now_col, file.line(now_line))
                 }
             } else {
-                if let Some(obj) = base.as_object_mut() {
-                    obj.insert("side".into(), json!("deletions"));
-                    obj.insert("removed".into(), json!(true));
+                Location {
+                    side: Some(Side::Deletions),
+                    removed: true,
+                    ..base
                 }
-                base
             };
-            if seen.insert((loc["path"].to_string(), loc["line"].to_string())) {
+            if seen.insert((loc.path.clone(), loc.line)) {
                 out.push(loc);
             }
         }
-        Value::Array(out)
+        out
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::process::Command;
 
-    use serde_json::Value;
-
-    use super::super::Navigator;
     use nit_app::types::Side;
+
+    use super::super::tests::git;
+    use super::super::{Location, Navigator};
 
     /// A repo whose base commit has `before` and whose working tree has `after` (`None` deletes).
     async fn changed(
@@ -286,48 +262,30 @@ mod tests {
     ) -> (tempfile::TempDir, Navigator, String) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(args)
-                .current_dir(root)
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@t")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@t")
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git {args:?}");
-        };
         let write = |path: &str, text: &str| {
             let p = root.join(path);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         };
-        git(&["init", "-q", "-b", "main"]);
+        git(root, &["init", "-q", "-b", "main"]);
         for (path, text) in before {
             write(path, text);
         }
-        git(&["add", "."]);
-        git(&["commit", "-qm", "base"]);
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "base"]);
         for (path, text) in after {
             match text {
                 Some(text) => write(path, text),
                 None => std::fs::remove_file(root.join(path)).unwrap(),
             }
         }
-        let out = Command::new("git")
-            .args(["diff", "--no-color", "--no-ext-diff", "HEAD"])
-            .current_dir(root)
-            .output()
-            .unwrap();
-        let patch = String::from_utf8(out.stdout).unwrap();
+        let patch = git(root, &["diff", "--no-color", "--no-ext-diff", "HEAD"]);
         let nav = Navigator::open(Path::new(root), "HEAD").await.unwrap();
         (dir, nav, patch)
     }
 
-    fn at(l: &Value) -> String {
-        format!("{}:{}", l["path"].as_str().unwrap(), l["line"])
+    fn at(l: &Location) -> String {
+        format!("{}:{}", l.path, l.line)
     }
 
     const PRICES: &str = "export function price(qty: number) {\n  return qty * 2;\n}\n\nexport function discount(qty: number) {\n  return qty > 10 ? 0.1 : 0;\n}\n";
@@ -346,11 +304,8 @@ mod tests {
         );
         // And the definition the base gives is the live one.
         let d = nav.base_definition("price", "cart.ts", 3, &patch).await;
-        assert_eq!(
-            d.as_array().unwrap().iter().map(at).collect::<Vec<_>>(),
-            ["prices.ts:1"]
-        );
-        assert_eq!(d[0]["removed"], Value::Null);
+        assert_eq!(d.iter().map(at).collect::<Vec<_>>(), ["prices.ts:1"]);
+        assert!(!d[0].removed);
     }
 
     #[tokio::test]
@@ -379,20 +334,14 @@ mod tests {
             None
         );
         let d = nav.base_definition("discount", "cart.ts", 3, &patch).await;
-        assert_eq!(
-            d.as_array().unwrap().iter().map(at).collect::<Vec<_>>(),
-            ["prices.ts:5"]
-        );
-        assert_eq!(
-            (&d[0]["side"], &d[0]["removed"]),
-            (&"deletions".into(), &true.into())
-        );
+        assert_eq!(d.iter().map(at).collect::<Vec<_>>(), ["prices.ts:5"]);
+        assert_eq!((d[0].side, d[0].removed), (Some(Side::Deletions), true));
         // On the removed declaration itself, the same.
         let here = nav
             .base_definition("discount", "prices.ts", 5, &patch)
             .await;
         assert_eq!(at(&here[0]), "prices.ts:5");
-        assert_eq!(here[0]["removed"], true);
+        assert!(here[0].removed);
     }
 
     #[tokio::test]
@@ -411,25 +360,43 @@ mod tests {
         assert_eq!(nav.new_side_of("price", "prices.ts", 1, &patch).await, None);
         let d = nav.base_definition("price", "prices.ts", 2, &patch).await;
         assert_eq!(at(&d[0]), "prices.ts:1");
-        assert_eq!(d[0]["removed"], true);
+        assert!(d[0].removed);
         // From a file that imported it, through the base's import of the deleted file.
         let d = nav.base_definition("price", "cart.ts", 3, &patch).await;
         assert_eq!(at(&d[0]), "prices.ts:1");
-        assert_eq!(d[0]["removed"], true);
+        assert!(d[0].removed);
         // Its uses that remain are the working tree's: cart.ts still calls price.
         let refs = nav.references("price", &patch).await;
-        let places: Vec<String> = ["changed", "untouched"]
-            .iter()
-            .flat_map(|k| {
-                refs[k]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(at)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        assert!(places.contains(&"cart.ts:3".to_owned()), "{refs}");
+        let places: Vec<String> = refs.changed.iter().chain(&refs.untouched).map(at).collect();
+        assert!(places.contains(&"cart.ts:3".to_owned()), "{refs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_name_in_a_long_import_is_found_on_its_own_line() {
+        let names = (0..20_000)
+            .map(|i| format!("  n{i},\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        let import = format!("import {{\n{names}  price,\n}} from \"./prices\";\n");
+        let (_d, nav, patch) = changed(
+            &[
+                ("prices.ts", PRICES),
+                (
+                    "cart.ts",
+                    &format!("{import}\nexport const total = price(1);\n"),
+                ),
+            ],
+            &[(
+                "cart.ts",
+                Some(&format!("{import}\nexport const total = 2;\n")),
+            )],
+        )
+        .await;
+        let used = 20_000 + 5;
+        assert_eq!(
+            nav.new_side_of("price", "cart.ts", used, &patch).await,
+            Some(("cart.ts".into(), 20_000 + 2, 2))
+        );
     }
 
     #[tokio::test]
@@ -441,7 +408,6 @@ mod tests {
         // `n` on removed line 3: declared on line 2, which the change kept.
         let d = nav.base_definition("n", "f.ts", 3, &patch).await;
         assert_eq!(at(&d[0]), "f.ts:2");
-        assert_eq!(d[0]["removed"], Value::Null);
-        let _ = Side::Additions;
+        assert!(!d[0].removed);
     }
 }

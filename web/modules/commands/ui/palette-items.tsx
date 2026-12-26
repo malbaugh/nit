@@ -1,17 +1,21 @@
 import { useDebouncedValue } from "@tanstack/react-pacer/debouncer";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-import { type BaseChoice, baseChoices, baseName, IBaseService, UNCOMMITTED } from "~/modules/review/base-service";
+import { type BaseChoice, baseChoices, baseName, UNCOMMITTED } from "~/modules/review/base";
+import { IBaseService } from "~/modules/review/base-service";
 import { stats } from "~/modules/review/lines";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf } from "~/modules/review/review-service";
+import { useOutline } from "~/modules/symbols/outline-model";
+import type { Kept } from "~/shared/lib/storage";
+import { basename, count, folderOf } from "~/shared/lib/words";
 import { api } from "~/shared/server/api";
-import { basesQuery, useOutline } from "~/shared/server/query";
+import { basesQuery, keptQuery } from "~/shared/server/query";
 import { IActionRegistry } from "~/shared/services/action-registry";
 import { IKeybindingService } from "~/shared/services/keybinding-service";
 import { useServices } from "~/shared/state/service";
 import { getState, type State, setState, useStore } from "~/shared/state/state";
-import { basename, dirname, LineCounts } from "~/ui/files";
+import { LineCounts } from "~/ui/files";
 import { fuzzyMatch } from "~/ui/fuzzy-match";
 import { Code, CodeBracketsSquare, EditPencil, GitBranch, Page, Search } from "~/ui/icons";
 import { available } from "../actions";
@@ -41,18 +45,16 @@ const MAX_RECENT = 5;
 /** The changed files listed before anything is typed. */
 const FILE_ROWS = 500;
 /** What you last ran from the palette, newest first. Kept per browser: a convenience, not state. */
-function recent(): string[] {
+function recent(kept: Kept): string[] {
   try {
-    const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    const v = JSON.parse(kept.read(RECENT_KEY) ?? "[]");
     return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
   } catch {
     return [];
   }
 }
-export function remember(id: string) {
-  try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify([id, ...recent().filter((x) => x !== id)].slice(0, MAX_RECENT)));
-  } catch {}
+export function remember(kept: Kept, id: string) {
+  kept.keep(RECENT_KEY, JSON.stringify([id, ...recent(kept).filter((x) => x !== id)].slice(0, MAX_RECENT)));
 }
 
 export type Mode = "all" | "files" | "commands" | "symbols" | "repo" | "line" | "bases";
@@ -87,6 +89,7 @@ export function parse(query: string, opened: Opened): { mode: Mode; needle: stri
 export function usePaletteSources(query: string, opened: Opened) {
   const { mode, needle } = parse(query, opened);
   const services = useServices();
+  const { data: kept } = useSuspenseQuery(keptQuery);
   const files = useStore((s) => s.files);
   const current = useStore((s) => currentFileOf(s));
   // What is searched, said in the headings: this branch's folder as it is on disk, and the base.
@@ -163,6 +166,7 @@ export function usePaletteSources(query: string, opened: Opened) {
       removed,
       removedIsOld,
       bases,
+      kept,
     }),
     [
       opened,
@@ -179,6 +183,7 @@ export function usePaletteSources(query: string, opened: Opened) {
       removed,
       removedIsOld,
       bases,
+      kept,
     ],
   );
   return {
@@ -261,12 +266,12 @@ function itemsBeforeTyping(mode: Mode, line: number | undefined, of: Sources): I
   if (mode === "files") {
     if (files.length <= FILE_ROWS) return files;
     // A big review's every file would be a list nobody scrolls: the first, and the way to the rest.
-    const group = `Changed files · ${FILE_ROWS} of ${files.length.toLocaleString("en")}, type to find the rest`;
+    const group = `Changed files · ${FILE_ROWS} of ${count(files.length)}, type to find the rest`;
     return files.slice(0, FILE_ROWS).map((it) => ({ ...it, group }));
   }
   const actions = actionItems(of);
   const known = new Map([...files, ...actions].map((it) => [it.id, it]));
-  const recents = recent().flatMap((id) => {
+  const recents = recent(of.kept).flatMap((id) => {
     const it = known.get(id) ?? (id.startsWith("open:") ? repositoryItem(id.slice(5), line, of) : null);
     return it ? [{ ...it, id: `recent:${it.id}`, group: "Recent", remember: it.id }] : [];
   });
@@ -360,8 +365,6 @@ function lineItems(line: number | undefined, { current, services }: Sources): It
     },
   ];
 }
-
-const folderOf = (path: string) => dirname(path).replace(/\/$/, "");
 
 function fileItems(line: number | undefined, { files, services }: Sources): Item[] {
   const navigation = services.get(INavigationService);
@@ -463,7 +466,7 @@ const searchItem = (query: string, { services }: Sources): Item => ({
   id: "search-repo",
   group: "Search",
   label: `Search the repository for “${query}”`,
-  keys: [...services.get(IKeybindingService).getKeys({ id: "search", keys: ["Mod+Shift+f"] })],
+  keys: [...services.get(IKeybindingService).keysOf("search")],
   icon: <Search />,
   run: () => {
     setState({ search: { query, regex: false, caseSensitive: false } });

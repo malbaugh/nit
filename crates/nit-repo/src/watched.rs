@@ -5,12 +5,14 @@
 //! events it was read at: after a restart the OS says what changed since, and only that is asked
 //! of git ([`restore`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+
+use crate::listing::names;
 use std::time::Duration;
 
-use nit_app::sync::lock;
+use nit_app::sync::{lock, Recent};
 
 /// Where git keeps what a review depends on: the worktree's own git dir (its HEAD) and the common
 /// dir (refs and packed-refs, shared by every worktree).
@@ -19,7 +21,7 @@ pub struct GitDirs {
     pub common: std::path::PathBuf,
 }
 
-pub async fn git_dirs(root: &std::path::Path) -> Option<GitDirs> {
+async fn git_dirs(root: &std::path::Path) -> Option<GitDirs> {
     // One run: the review's first patch read waits for the watcher.
     let both = crate::git::out(
         root,
@@ -55,7 +57,7 @@ pub struct Filter {
     /// Each folder's own `.gitignore`, read when something under it first changes (`None`
     /// where there is none), and forgotten when a `.gitignore` changes.
     folders: std::sync::Mutex<
-        std::collections::HashMap<std::path::PathBuf, Option<ignore::gitignore::Gitignore>>,
+        std::collections::HashMap<std::path::PathBuf, Option<Arc<ignore::gitignore::Gitignore>>>,
     >,
 }
 
@@ -83,19 +85,23 @@ impl Filter {
     pub fn ignored(&self, path: &std::path::Path) -> bool {
         use ignore::Match;
         let is_dir = path.is_dir();
-        let mut folders = lock(&self.folders);
         if path.file_name().is_some_and(|n| n == ".gitignore") {
-            folders.clear();
+            lock(&self.folders).clear();
         }
         let above = path.ancestors().skip(1);
         for folder in above.take_while(|folder| folder.starts_with(&self.root)) {
-            let own = folders.entry(folder.to_owned()).or_insert_with(|| {
+            let cached = lock(&self.folders).get(folder).cloned();
+            // Read and compiled with nothing locked: other events wait for no file.
+            let own = cached.unwrap_or_else(|| {
                 let mut own = ignore::gitignore::GitignoreBuilder::new(folder);
                 // No .gitignore here, or one that can't be read: nothing is ignored by it.
-                own.add(folder.join(".gitignore"))
+                let built = own
+                    .add(folder.join(".gitignore"))
                     .is_none()
-                    .then(|| own.build().ok())
-                    .flatten()
+                    .then(|| own.build().ok().map(Arc::new))
+                    .flatten();
+                let mut folders = lock(&self.folders);
+                folders.entry(folder.to_owned()).or_insert(built).clone()
             });
             match own
                 .as_ref()
@@ -160,14 +166,14 @@ impl Filter {
 }
 
 /// The longest a watch may take to start: a huge tree is walked, on inotify.
-pub const WATCH_START: Duration = Duration::from_secs(30);
+const WATCH_START: Duration = Duration::from_secs(30);
 
 /// A watcher that calls `heard` for each change to a file (not yet watching any). By default Linux
 /// also reports a file being opened or read, which nit does itself each time it looks.
 ///
 /// # Errors
 /// When the OS won't make a watcher.
-pub fn file_watcher(
+fn file_watcher(
     heard: impl Fn(notify::Result<notify::Event>) + Send + 'static,
 ) -> notify::Result<notify::RecommendedWatcher> {
     let changes = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
@@ -283,11 +289,9 @@ pub struct Watched {
     _watcher: notify::RecommendedWatcher,
 }
 
-/// A repository watched, and when it was last asked for.
-type Used = (Arc<Watched>, std::time::Instant);
-
-/// The repositories watched, each with when it was last asked for.
-static WATCHED: LazyLock<Mutex<HashMap<PathBuf, Used>>> = LazyLock::new(Default::default);
+/// The repositories watched.
+static WATCHED: LazyLock<Mutex<Recent<PathBuf, Arc<Watched>>>> =
+    LazyLock::new(|| Mutex::new(Recent::new(MOST_WATCHED)));
 
 /// How many file events a reader may fall behind by before it is told it missed some.
 const EVENTS_KEPT: usize = 4096;
@@ -308,51 +312,73 @@ impl Watched {
 
     /// Takes in one file event: what it may have changed is looked at again on the next read.
     fn hear(&self, path: &Path, rescan: bool) {
+        // Decided before the lock: it reads ignore files and the index.
+        let change = if rescan {
+            Change::All
+        } else {
+            self.change_of(path)
+        };
         let mut heard = lock(&self.heard);
-        if rescan {
-            heard.all = true;
-            return;
+        match change {
+            Change::Nothing => {}
+            Change::Index => heard.index = true,
+            Change::All => heard.all = true,
+            Change::Path(name) => {
+                heard.paths.insert(name);
+            }
         }
+    }
+
+    /// What a file event at `path` changes of what is read.
+    fn change_of(&self, path: &Path) -> Change {
         let git = &self.filter.git;
         if path.parent() == Some(git.own.as_path()) {
-            if path.file_name().is_some_and(|n| n == "index") {
-                heard.index = true;
-            }
             // HEAD's commit is read again each time; refs, objects and logs change no file.
-            return;
+            return if path.file_name().is_some_and(|n| n == "index") {
+                Change::Index
+            } else {
+                Change::Nothing
+            };
         }
         if path == git.common.join("info/exclude") {
-            heard.all = true;
-            return;
+            return Change::All;
         }
         if path.starts_with(&git.own) || path.starts_with(&git.common) {
-            return;
+            return Change::Nothing;
         }
         let Ok(inside) = path.strip_prefix(&self.root) else {
-            return;
+            return Change::Nothing;
         };
         if inside.components().any(|c| c.as_os_str() == ".git") {
-            return;
+            return Change::Nothing;
         }
         if path.file_name().is_some_and(|n| n == ".gitignore") {
-            heard.all = true;
-            return;
+            return Change::All;
         }
         let Some(name) = inside.to_str().map(|n| n.replace('\\', "/")) else {
-            heard.all = true;
-            return;
+            return Change::All;
         };
         if name.is_empty() {
-            heard.all = true;
-            return;
+            return Change::All;
         }
         // A build writing where git ignores changes no file of the review, unless git tracks
         // the file all the same.
         if self.filter.ignored(path) && !tracked(&self.root, &name) {
-            return;
+            return Change::Nothing;
         }
-        heard.paths.insert(name);
+        Change::Path(name)
     }
+}
+
+/// What one file event changes of what the next read looks at.
+enum Change {
+    Nothing,
+    /// The index was written.
+    Index,
+    /// Everything is read again.
+    All,
+    /// One path in the tree, relative to it.
+    Path(String),
 }
 
 /// Watches the repository at `root` and reads its checkout now, apart from any review's first
@@ -387,33 +413,17 @@ pub async fn watch(root: &Path) -> Option<Arc<Watched>> {
     .ok()??;
     let mut all = lock(&WATCHED);
     // Another read started one meanwhile: that one is kept.
-    if let Some((w, used)) = all.get_mut(root) {
-        *used = std::time::Instant::now();
+    if let Some(w) = all.get(root) {
         return Some(Arc::clone(w));
     }
-    if all.len() >= MOST_WATCHED {
-        let oldest = all
-            .iter()
-            .min_by_key(|(_, (_, used))| *used)
-            .map(|(root, _)| root.clone());
-        if let Some(oldest) = oldest {
-            all.remove(&oldest);
-        }
-    }
-    all.insert(
-        root.to_owned(),
-        (Arc::clone(&made), std::time::Instant::now()),
-    );
+    all.insert(root.to_owned(), Arc::clone(&made));
     drop(all);
     Some(made)
 }
 
 /// The repository at `root`, while it is watched.
 fn watched(root: &Path) -> Option<Arc<Watched>> {
-    let mut all = lock(&WATCHED);
-    let (w, used) = all.get_mut(root)?;
-    *used = std::time::Instant::now();
-    Some(Arc::clone(w))
+    lock(&WATCHED).get(root).map(Arc::clone)
 }
 
 /// Sets up the OS's watch of the tree and of the git dirs outside it. Blocking: on inotify a
@@ -731,22 +741,11 @@ async fn read_whole(w: &Watched) -> Option<Checkout> {
     let root = &w.root;
     let (r, index) = (root.clone(), w.filter.git.own.join("index"));
     let facts = tokio::task::spawn_blocking(move || (head_of(&r), tracked_paths(&r, &index)));
-    let changed = crate::git::run(
-        root,
-        [
-            "diff",
-            "--no-ext-diff",
-            "--raw",
-            "-z",
-            "--no-abbrev",
-            "HEAD",
-        ],
-    );
-    let untracked = crate::git::run(root, ["ls-files", "-z", "--others", "--exclude-standard"]);
+    let changed = crate::listing::changed_from_head(root, &[]);
+    let untracked = crate::listing::untracked(root, &[]);
     let (facts, changed, untracked) = tokio::join!(facts, changed, untracked);
     let (head, tracked) = facts.ok()?;
-    let ok = |o: Option<std::process::Output>| o.filter(|o| o.status.success()).map(|o| o.stdout);
-    let (changed, untracked) = (ok(changed)?, ok(untracked)?);
+    let (changed, untracked) = (changed?, untracked?);
     Some(Checkout {
         head: Some(head?),
         tracked: tracked?,
@@ -757,33 +756,13 @@ async fn read_whole(w: &Watched) -> Option<Checkout> {
 
 /// The checkout's records for these paths (and anything under them), read again by git.
 async fn read_paths(root: &Path, kept: &mut Checkout, paths: &BTreeSet<String>) -> Option<()> {
-    let asked = |first: &[&str]| -> Vec<String> {
-        first
-            .iter()
-            .map(|a| (*a).to_owned())
-            .chain(["--".to_owned()])
-            .chain(paths.iter().cloned())
-            .collect()
-    };
+    let asked: Vec<String> = paths.iter().cloned().collect();
     let (changed, untracked) = tokio::join!(
-        crate::git::run(
-            root,
-            asked(&[
-                "diff",
-                "--no-ext-diff",
-                "--raw",
-                "-z",
-                "--no-abbrev",
-                "HEAD"
-            ])
-        ),
-        crate::git::run(
-            root,
-            asked(&["ls-files", "-z", "--others", "--exclude-standard"])
-        ),
+        crate::listing::changed_from_head(root, &asked),
+        crate::listing::untracked(root, &asked),
     );
-    let ok = |o: Option<std::process::Output>| o.filter(|o| o.status.success()).map(|o| o.stdout);
-    let (changed, untracked) = (records(&ok(changed)?)?, names(&ok(untracked)?)?);
+    let changed = records(&changed?)?;
+    let untracked: BTreeSet<String> = names(&untracked?)?;
     for path in paths {
         // Sorted, a path's own and those under it come together: from it to just past "path/".
         let end = format!("{path}0");
@@ -809,14 +788,6 @@ fn under<'a>(keys: impl Iterator<Item = &'a String>, path: &str) -> Vec<String> 
     let folder = format!("{path}/");
     keys.filter(|k| *k == path || k.starts_with(&folder))
         .cloned()
-        .collect()
-}
-
-/// The names in NUL-separated output; `None` when one isn't text.
-fn names(out: &[u8]) -> Option<BTreeSet<String>> {
-    out.split(|b| *b == 0)
-        .filter(|n| !n.is_empty())
-        .map(|n| String::from_utf8(n.to_vec()).ok())
         .collect()
 }
 
@@ -855,18 +826,7 @@ mod tests {
 
     use super::*;
 
-    fn git(dir: &Path, args: &[&str]) {
-        assert!(
-            Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap()
-                .status
-                .success(),
-            "git {args:?}"
-        );
-    }
+    use crate::git::tests::git;
 
     fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -1065,10 +1025,12 @@ mod tests {
     }
 
     /// Stops watching `root` and forgets what was read of it, as a restart does.
+    #[cfg(target_os = "macos")]
     fn stop(root: &Path) {
         lock(&WATCHED).remove(root);
     }
 
+    #[cfg(target_os = "macos")]
     fn whole_reads(root: &Path) -> usize {
         watched(root)
             .unwrap()
@@ -1112,6 +1074,7 @@ mod tests {
         assert_eq!(whole_reads(&root), 0);
     }
 
+    #[cfg(target_os = "macos")]
     fn kept_mark(root: &Path) -> u64 {
         Checkout::decode(&crate::kept::checkout(root).unwrap())
             .unwrap()

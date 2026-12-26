@@ -8,9 +8,10 @@ use serde_json::{json, Value};
 use super::api::{fail, ok, valid_node_id, ApiResult, Q};
 use super::state::Shared;
 use nit_app::term;
+use nit_repo::github::types::ReviewEvent;
 
 pub(super) async fn github_state(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    ok(s.github.state(query.contains_key("fresh")).await)
+    ok(&*s.github.current(query.contains_key("fresh")).await)
 }
 
 #[derive(Deserialize)]
@@ -33,15 +34,16 @@ pub(super) async fn github_review(state: State<Shared>, body: Json<ReviewBody>) 
 }
 
 async fn post_to_the_end(State(s): State<Shared>, Json(body): Json<ReviewBody>) -> ApiResult {
+    // Read here, not by the body's type: an unknown event is a 400, as a missing one is.
     let event = body
         .event
-        .filter(|e| matches!(e.as_str(), "COMMENT" | "APPROVE" | "REQUEST_CHANGES"));
+        .and_then(|e| serde_json::from_value::<ReviewEvent>(Value::String(e)).ok());
     let Some(event) = event else {
         return Err(fail(400, "invalid review"));
     };
     let drafts = s.drafts_to_send(body.ids.as_ref());
     // A single comment is one draft and no verdict.
-    if body.single && (drafts.len() != 1 || event != "COMMENT") {
+    if body.single && (drafts.len() != 1 || event != ReviewEvent::Comment) {
         return Err(fail(
             400,
             "a single comment is one comment, with no verdict",
@@ -55,7 +57,7 @@ async fn post_to_the_end(State(s): State<Shared>, Json(body): Json<ReviewBody>) 
         .unwrap_or_default();
     match s
         .github
-        .post_review(&drafts, &event, summary, body.single)
+        .post_review(&drafts, event, summary, body.single)
         .await
     {
         Ok(result) => {
@@ -71,7 +73,7 @@ async fn post_to_the_end(State(s): State<Shared>, Json(body): Json<ReviewBody>) 
             }
             let n = result.posted.len();
             let comments = if n == 1 { "comment" } else { "comments" };
-            let line = match result.json["submitError"].as_str() {
+            let line = match result.submit_error.as_deref() {
                 // The comments are in the pending review on GitHub; the verdict was refused.
                 Some(why) => format!(
                     "{} GitHub took {n} {comments} into a pending review and didn't publish it: {why}",
@@ -83,7 +85,7 @@ async fn post_to_the_end(State(s): State<Shared>, Json(body): Json<ReviewBody>) 
                 ),
             };
             term::log(&line, &[]);
-            ok(result.json)
+            ok(result)
         }
         Err(e) => {
             term::log(

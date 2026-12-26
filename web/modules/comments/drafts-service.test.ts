@@ -1,28 +1,23 @@
 import { expect, test } from "bun:test";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { noop } from "~/shared/lib/lifecycle";
-import type { Draft } from "~/shared/server/types";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import type { Kept } from "~/shared/lib/storage";
+import { onTestClock, wait } from "~/shared/lib/test-clock";
+import type { Draft } from "~/shared/server/wire";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import { Store } from "~/shared/state/service";
 import { NOTHING_POSTED } from "~/shared/state/state";
-import type { DraftBackups } from "./draft-saver";
-import {
-  createId,
-  type DraftsApi,
-  DraftsService,
-  type DraftsSlice,
-  hasDraftToGoTo,
-  orderFindings,
-} from "./drafts-service";
+import { hasDraftToGoTo, orderFindings } from "./drafts";
+import { type DraftsApi, DraftsService, type DraftsSlice } from "./drafts-service";
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+onTestClock();
 
 function fakeBackups() {
   const items = new Map<string, string>();
-  const backups: DraftBackups = {
-    getItem: (key) => items.get(key) ?? null,
-    setItem: (key, value) => void items.set(key, value),
-    removeItem: (key) => void items.delete(key),
+  const backups: Kept = {
+    read: (key) => items.get(key) ?? null,
+    keep: (key, value) => void (value === null ? items.delete(key) : items.set(key, value)),
     keys: () => [...items.keys()],
   };
   return { backups, items };
@@ -44,11 +39,9 @@ function setUp(saveDraft: (d: Draft) => Promise<unknown>, more: Partial<DraftsAp
     files: [{ name: "a.ts" } as FileDiffMetadata],
     current: 0,
     settingsOpen: false,
-    reviewOpen: false,
-    prOpen: false,
-    agentOpen: false,
+    beside: null,
+    page: "files",
     narrow: false,
-    commitsOpen: false,
     data: { repo: "r", branch: "b" } as DraftsSlice["data"],
     github: null,
   });
@@ -70,9 +63,9 @@ function setUp(saveDraft: (d: Draft) => Promise<unknown>, more: Partial<DraftsAp
   };
   const inFlight = { unsaved: new Set<string>(), deleted: new Set<string>() };
   const { backups, items } = fakeBackups();
-  const manager = { add: () => "", close: noop } as unknown as ToastManager;
+  const { manager, toasts } = fakeToasts();
   const drafts = new DraftsService(store, api, review, new NotificationService(manager), inFlight, backups);
-  return { drafts, store, sent, inFlight, items };
+  return { drafts, store, sent, inFlight, items, review, toasts };
 }
 
 test("a comment's edits send one save after the pause, kept in storage until the server has it", async () => {
@@ -193,7 +186,7 @@ test("a review posts the comments on screen, each saved first as it stands", asy
   drafts.updateDraft(id, { body: "typed a moment ago" });
   // AI's proposal isn't yours until accepted, and an empty comment says nothing.
   const proposed = { ...store.get().drafts[0], id: "p", start: 2, end: 2, body: "from AI", proposal: {} } as Draft;
-  const empty = { ...proposed, id: "e", start: 4, end: 4, body: " ", proposal: undefined } as Draft;
+  const empty = { ...proposed, id: "e", start: 4, end: 4, body: " ", proposal: null } as Draft;
   store.set((s) => ({ drafts: [...s.drafts, proposed, empty] }));
   expect(await drafts.readyToPost()).toEqual([id]);
   expect(sent).toEqual(["typed a moment ago"]);
@@ -208,7 +201,7 @@ test("nothing posts while a comment can't be saved", async () => {
   });
   drafts.startFileComment();
   drafts.updateDraft(store.get().editing as string, { body: "x" });
-  expect(drafts.readyToPost()).rejects.toThrow();
+  await expect(drafts.readyToPost()).rejects.toThrow();
   drafts.dispose();
 });
 
@@ -223,6 +216,9 @@ test("a backup newer than the server's copy comes back and is saved; an older on
     body: "newer",
     suggestion: null,
     anchor: [],
+    replyTo: null,
+    proposal: null,
+    replies: [],
     createdAt: 1,
     updatedAt: 9,
   } as Draft;
@@ -410,19 +406,19 @@ test("a comment is being written until it is closed with its last words saved", 
 });
 
 test("a comment shows in its file once that file is open, wherever you were", async () => {
-  const { drafts, store } = setUp(async () => ({}));
+  const { drafts, store, review } = setUp(async () => ({}));
   drafts.startComment();
   const first = store.get().drafts[0];
   const there = { ...first, id: "there", path: "b.ts", side: "deletions" as const, start: 8, end: 9, body: "x" };
   store.set({
     drafts: [first, there],
     files: [{ name: "a.ts" }, { name: "b.ts" }] as FileDiffMetadata[],
-    prOpen: true,
+    page: "overview",
     editing: null,
   });
   // Its part of a big patch is still on its way: opening it resets the cursor when it comes.
   let arrive = noop;
-  Reflect.get(drafts, "_review").openFile = (index: number) =>
+  review.openFile = (index: number) =>
     new Promise<void>((resolve) => {
       arrive = () => {
         store.set({ current: index, cursor: { side: "additions", line: 1 }, focused: null });
@@ -430,7 +426,7 @@ test("a comment shows in its file once that file is open, wherever you were", as
       };
     });
   drafts.focusDraft("there");
-  expect(store.get().prOpen).toBe(false);
+  expect(store.get().page).toBe("files");
   arrive();
   await wait(0);
   expect(store.get().current).toBe(1);
@@ -440,23 +436,14 @@ test("a comment shows in its file once that file is open, wherever you were", as
 });
 
 test("a comment put back shows where it is, not where you went meanwhile", async () => {
-  const { drafts, store } = setUp(async () => ({}));
-  let undo = noop;
-  const toastManager = {
-    add: (t: { actionProps?: { onClick: () => void } }) => {
-      undo = t.actionProps?.onClick ?? undo;
-      return "";
-    },
-    close: noop,
-  };
-  Object.assign(Reflect.get(drafts, "_notifications"), { toastManager });
+  const { drafts, store, toasts } = setUp(async () => ({}));
   drafts.startComment();
   const mine = { ...store.get().drafts[0], body: "keep" };
   store.set({ drafts: [mine], files: [{ name: "a.ts" }, { name: "b.ts" }] as FileDiffMetadata[] });
   drafts.removeDraft(mine.id);
   expect(store.get().drafts).toEqual([]);
   store.set({ current: 1 });
-  undo();
+  toasts.at(-1)?.actionProps?.onClick?.();
   expect(store.get().drafts.map((d) => d.id)).toEqual([mine.id]);
   expect(store.get().current).toBe(0);
   expect(store.get().focused).toBe(mine.id);
@@ -535,10 +522,4 @@ test("] and [ go round the comments past a dismissed finding, from nowhere to th
   drafts.focusAdjacentDraft(-1);
   expect(store.get().focused).toBe("two");
   drafts.dispose();
-});
-
-test("ids are 21 URL-safe characters and don't repeat", () => {
-  const ids = new Set(Array.from({ length: 1000 }, createId));
-  expect(ids.size).toBe(1000);
-  for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]{21}$/);
 });

@@ -296,28 +296,6 @@ impl AgentSession for ApiSession {
     }
 }
 
-fn outcome(status: Status, failure: Option<Failure>, structured: Option<Value>) -> Outcome {
-    Outcome {
-        status,
-        failure,
-        structured,
-        reusable: true,
-        cost_usd: None,
-    }
-}
-
-fn failed(class: FailureClass, message: impl Into<String>) -> Outcome {
-    outcome(
-        Status::Failed,
-        Some(Failure {
-            class,
-            message: message.into(),
-            retryable: false,
-        }),
-        None,
-    )
-}
-
 /// One turn: model calls and tool calls until the model ends it, it fails, or it is stopped.
 async fn run(
     work: &Work,
@@ -326,16 +304,16 @@ async fn run(
 ) -> Outcome {
     let tools = match tools(work).await {
         Ok(tools) => tools,
-        Err(e) => return failed(FailureClass::Transport, e),
+        Err(e) => return Outcome::failed(FailureClass::Transport, e),
     };
     for step in 0..MOST_STEPS {
         if *stopped.borrow() {
-            return outcome(Status::Stopped, None, None);
+            return Outcome::ended(Status::Stopped, None, None);
         }
         let answer = match ask(work, history, &tools, step, &mut stopped).await {
             Ok(Some(answer)) => answer,
-            Ok(None) => return outcome(Status::Stopped, None, None),
-            Err(failure) => return outcome(Status::Failed, Some(failure), None),
+            Ok(None) => return Outcome::ended(Status::Stopped, None, None),
+            Err(failure) => return Outcome::ended(Status::Failed, Some(failure), None),
         };
         history.answered(&answer);
         let _ = work
@@ -352,7 +330,7 @@ async fn run(
                 let mut results = Vec::new();
                 for c in &answer.calls {
                     if *stopped.borrow() {
-                        return outcome(Status::Stopped, None, None);
+                        return Outcome::ended(Status::Stopped, None, None);
                     }
                     let (text, error) = call(work, c, &mut stopped).await;
                     results.push((c.id.clone(), text, error));
@@ -361,10 +339,10 @@ async fn run(
             }
             Stop::Done => {
                 return match &work.config.output {
-                    None => outcome(Status::Done, None, None),
+                    None => Outcome::ended(Status::Done, None, None),
                     Some(_) => match serde_json::from_str::<Value>(answer.text.trim()) {
-                        Ok(value) => outcome(Status::Done, None, Some(value)),
-                        Err(_) => failed(
+                        Ok(value) => Outcome::ended(Status::Done, None, Some(value)),
+                        Err(_) => Outcome::failed(
                             FailureClass::Invalid,
                             "The answer wasn't the JSON nit asked for.",
                         ),
@@ -372,23 +350,26 @@ async fn run(
                 };
             }
             Stop::Cut => {
-                return failed(
+                return Outcome::failed(
                     FailureClass::Invalid,
                     "The answer was cut off at the most it may write.",
                 )
             }
             Stop::Refused => {
-                return failed(FailureClass::Provider, "The model declined to answer this.")
+                return Outcome::failed(
+                    FailureClass::Provider,
+                    "The model declined to answer this.",
+                )
             }
             Stop::Other(other) => {
-                return failed(
+                return Outcome::failed(
                     FailureClass::Unknown,
                     format!("The model stopped for a reason nit doesn't know: {other}."),
                 )
             }
         }
     }
-    failed(
+    Outcome::failed(
         FailureClass::Invalid,
         format!("Stopped after {MOST_STEPS} steps without an answer."),
     )
@@ -522,7 +503,6 @@ async fn call(work: &Work, c: &Call, stopped: &mut watch::Receiver<bool>) -> (St
             id: id.to_owned(),
             kind: kind.clone(),
             status,
-            native: None,
         })
     };
     let _ = work.tx.send(item(Status::Running)).await;
@@ -640,13 +620,13 @@ fn refused(e: WireError) -> Failure {
         (Some(_), _) | (_, Some("overloaded_error" | "api_error")) => FailureClass::Provider,
         (None, _) => FailureClass::Transport,
     };
-    let retryable = matches!(e.status, Some(429 | 500..=599))
-        || matches!(e.code.as_deref(), Some("overloaded_error"));
-    Failure {
-        class,
-        message: e.message,
-        retryable,
-    }
+    Failure::new(class, e.message)
+}
+
+/// Whether the provider was only busy, so asking again in a moment may be answered.
+fn busy(e: &WireError) -> bool {
+    matches!(e.status, Some(429 | 500..=599))
+        || matches!(e.code.as_deref(), Some("overloaded_error"))
 }
 
 /// The next answer, streamed: its text to nit as it is written, tried again while the provider
@@ -696,23 +676,20 @@ async fn ask(
                     }
                     return Ok(Some(reply));
                 }
-                Some(Err(e)) => break (e.wait, refused(e)),
+                Some(Err(e)) => break (e.wait, busy(&e), refused(e)),
                 None => {
                     break (
                         None,
-                        Failure {
-                            class: FailureClass::Transport,
-                            message: "The answer broke off.".into(),
-                            retryable: true,
-                        },
+                        true,
+                        Failure::new(FailureClass::Transport, "The answer broke off."),
                     )
                 }
             }
         };
-        let (wait, failure) = failure;
+        let (wait, again, failure) = failure;
         let wait = wait.unwrap_or(Duration::from_secs(2u64.pow(tries + 1)));
         // Once text was shown, a second answer would repeat it: the failure stands.
-        if !failure.retryable || !text.is_empty() || tries >= RETRIES || wait > LONGEST_WAIT {
+        if !again || !text.is_empty() || tries >= RETRIES || wait > LONGEST_WAIT {
             return Err(failure);
         }
         tries += 1;
@@ -728,7 +705,6 @@ fn text_item(item: &str, text: &str) -> AgentEvent {
         id: item.to_owned(),
         kind: ItemKind::Text(text.to_owned()),
         status: Status::Done,
-        native: None,
     })
 }
 

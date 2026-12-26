@@ -1,5 +1,5 @@
-import type { RecentReview } from "~/shared/server/api";
-import { count } from "~/ui/files";
+import { count } from "~/shared/lib/words";
+import type { RecentReview } from "~/shared/server/nit";
 import { GitBranch, GitPullRequest } from "~/ui/icons";
 import { Tooltip } from "~/ui/Tooltip";
 
@@ -15,14 +15,6 @@ export const RUNNING = {
   learn: "Reading past reviews",
   apply: "Applying comments",
 };
-
-export function ago(ms: number) {
-  const m = Math.round((Date.now() - ms) / 60_000);
-  if (m < 1) return "now";
-  if (m < 60) return `${m}m`;
-  if (m < 1440) return `${Math.round(m / 60)}h`;
-  return `${Math.round(m / 1440)}d`;
-}
 
 /** The mark at the row's start: what it is, and whether it's live. */
 export function Mark({ pr, live, ring = "ring-surface" }: { pr: boolean; live: boolean; ring?: string }) {

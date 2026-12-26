@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::REMEMBERED;
+use nit_app::error::explained;
 use nit_app::progress::Say;
 use nit_app::store::data_dir;
-use nit_app::term::{self, explained};
+use nit_app::term;
 use nit_app::types::now_ms;
 use nit_repo::{checkout, git};
 
@@ -164,6 +165,12 @@ pub fn specs() -> Vec<Spec> {
         .unwrap_or_default();
     specs.sort_by_key(|s| std::cmp::Reverse(s.opened_at));
     specs
+}
+
+/// The remembered review `id`.
+#[must_use]
+pub fn find(id: &str) -> Option<Spec> {
+    specs().into_iter().find(|s| s.id == id)
 }
 
 pub(super) fn remember(spec: &Spec) {

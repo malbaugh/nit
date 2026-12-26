@@ -4,23 +4,24 @@ use nit_repo::review_patch::ReviewPatch;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
+use super::api::{fail, internal, q, ApiError};
 use super::servers::Servers;
-use nit_ai::coreview::locate_lines;
 use nit_ai::jobs::Agent;
-use nit_app::conf::{self, ConfigFile};
+use nit_app::conf::{self, file::ConfigFile};
 use nit_app::store::Store;
 use nit_app::sync::lock;
 use nit_app::types::{AskThread, Draft, LiveEvent, Side};
 use nit_code::navigate::Navigator;
+use nit_code::patch::locate_lines;
 use nit_repo::{git, github};
 
-/// How long a patch serves without asking whether the tree changed.
+/// How long a patch serves where nothing watches the tree for changes.
 const FRESH: Duration = Duration::from_secs(2);
 /// How long a patch serves while the watcher has seen no change. Not for ever: a tracked file
 /// that `.gitignore` names sends no event that counts.
@@ -33,10 +34,13 @@ struct Kept {
     files: Arc<nit_repo::review_patch::ReviewPatch>,
 }
 
-/// Whether a patch read `age` ago is still the patch; `unchanged` when a watcher has seen nothing
-/// change since.
-fn serves(age: Duration, unchanged: bool) -> bool {
-    age < FRESH || (unchanged && age < UNCHANGED)
+/// Whether a patch read `age` ago is still the patch. `changed` is whether the watcher has seen
+/// the tree change since, `None` without a watcher.
+fn serves(age: Duration, changed: Option<bool>) -> bool {
+    match changed {
+        Some(changed) => !changed && age < UNCHANGED,
+        None => age < FRESH,
+    }
 }
 
 /// The lock is held while git reads the patch, so one read serves every request waiting for it.
@@ -109,8 +113,6 @@ pub struct AppState {
     pub review: String,
     pub store: Arc<Store>,
     pub nav: Navigator,
-    /// Exact answers from the project's language server, when there is one; started on the
-    /// first question about a file it serves.
     /// The language servers nit knows and those you declared, shared by a checkout's reviews. None
     /// answers until it is turned on for the repository ([`AppState::server_for`]).
     pub intel: Servers,
@@ -121,11 +123,14 @@ pub struct AppState {
     pub agent: Agent,
     /// What every open page hears, as JSON lines.
     pub live: broadcast::Sender<String>,
-    pub port: OnceLock<u16>,
+    /// The port nit serves on.
+    pub port: u16,
     /// The repository as config.toml names it in `[repo."…"]`: its origin, or its path.
-    pub repo: OnceLock<String>,
-    /// Your plugins, shared by every review: set as the review opens.
-    pub plugins: OnceLock<Arc<nit_plugins::Plugins>>,
+    pub repo: String,
+    /// Your plugins, shared by every review.
+    pub plugins: Arc<nit_plugins::Plugins>,
+    /// What this review tells the nit that holds it.
+    pub nit: Arc<crate::notes::Nit>,
     /// Trivy's scan of the review (`trivy.rs`).
     pub trivy: super::trivy::Scans,
     /// Set when nit stops serving (a restart): every live connection closes, so pages reconnect
@@ -135,47 +140,25 @@ pub struct AppState {
     /// decides it is idle (`daemon::idle`).
     pub last_used: Mutex<Instant>,
     pub sockets: AtomicUsize,
-    /// How many connected pages are visible: the pull request is polled only while one is.
-    pub visible: AtomicUsize,
-    /// The one poller of this review's pull request, while it runs (`watch.rs`).
-    pub poller: Mutex<Option<tokio::task::AbortHandle>>,
-    /// The pull request as a poller last saw it. Kept here, not by the poller: pollers come
-    /// and go with the pages' visibility, and each goes on from what the last one saw.
-    pub remote: tokio::sync::Mutex<nit_repo::poll::Watch>,
-    /// The pull request's state as it was when nit last looked for what to notify you of
-    /// (`watch.rs`): what the next look's is compared with.
-    pub notified: Mutex<Option<serde_json::Value>>,
     /// Opened as a pull request in its own worktree: a moved head on GitHub is a change to the
     /// code under review. For a local branch it isn't, until it is pulled.
-    pub pr_review: AtomicBool,
+    pub pr_review: bool,
     /// The base is the origin's default branch, taken because the host wasn't asked which
     /// branch the pull request is against: the page says so.
-    pub base_assumed: AtomicBool,
-    /// HEAD when a page last loaded the review, the fingerprint of the patch the page last loaded, and the
-    /// last change the pages were told of: what the working tree is compared with (`watch.rs`).
-    pub opened_head: Mutex<String>,
+    pub base_assumed: bool,
     /// Definitions outside the checkout the language servers gave lately, by id: the only files
     /// outside it the page can have read (`/api/outside`), and only by id, never by path.
     pub outside: Mutex<Vec<(u64, nit_lsp::code_intel::Place)>>,
-    pub served: Mutex<Option<String>>,
-    pub told: Mutex<Option<nit_app::types::CodeChange>>,
-    /// When nit last wrote a file in the tree itself, so its own events don't raise a marker.
-    pub own_write: Mutex<Option<Instant>>,
-    /// The patch's fingerprint when an AI pass started: once the pass is over, what it left
-    /// counts as the page's if the page had this one (`watch.rs`).
-    pub pass_from: Mutex<Option<String>>,
     /// Your coding agent's place in this review (`desk.rs`).
     pub desk: Mutex<super::desk::Desk>,
-    /// Wakes the working-tree watcher: a page became visible.
-    pub nudge: Arc<tokio::sync::Notify>,
-    /// The working tree's changes, counted by the watcher.
-    pub tree: Arc<Tree>,
+    /// What the watcher keeps of the pull request, the tree and the page (`watch.rs`).
+    pub watched: super::watch::Watched,
     /// The patch as last read, with and without whitespace changes: `[plain, ignore_space]`.
     patches: [KeptPatch; 2],
     /// What each commit listed changed, by its id.
     pub commit_sizes: tokio::sync::Mutex<HashMap<String, git::CommitSize>>,
-    /// The last review's sorted files, for the next load of the same patch.
-    pub sorted: Mutex<Option<Arc<super::review::Sorted>>>,
+    /// The review's sorted files, for the next load of the same patch.
+    pub sorted: super::review::SortedReviews,
     sent_settings: Mutex<String>,
     /// Your viewed marks kept the same here and on the pull request.
     pub marks: super::marks::Sync,
@@ -186,6 +169,8 @@ pub struct AppState {
     pub shown: tokio::sync::Notify,
     /// Who knows the code the review changes, as read so far (`people.rs`).
     pub people: super::people::People,
+    /// The extensions of the checkout's own code, and when they were read (`intel.rs`).
+    pub own_extensions: Mutex<Option<(Instant, Arc<std::collections::BTreeSet<String>>)>>,
 }
 
 /// The first of `servers` that would answer, else the first.
@@ -200,22 +185,59 @@ async fn first_usable(mut servers: Vec<Arc<nit_lsp::Lsp>>) -> Option<Arc<nit_lsp
     (!servers.is_empty()).then(|| servers.swap_remove(0))
 }
 
+/// What a review is, as the daemon opened it: none of it changes while it is open.
+pub struct Opened {
+    pub id: String,
+    pub root: PathBuf,
+    pub base: String,
+    pub branch: String,
+    /// `project:branch`.
+    pub review: String,
+    pub repo: String,
+    pub port: u16,
+    pub plugins: Arc<nit_plugins::Plugins>,
+    pub nit: Arc<crate::notes::Nit>,
+    pub pr_review: bool,
+    pub base_assumed: bool,
+    /// HEAD as the review opened.
+    pub head: String,
+}
+
+/// What a review is read with, made for it as it opens.
+pub struct Parts {
+    pub intel: Servers,
+    pub store: Arc<Store>,
+    pub nav: Navigator,
+    pub github: github::GitHub,
+    pub agent: Agent,
+    pub live: broadcast::Sender<String>,
+}
+
 impl AppState {
-    #[allow(clippy::too_many_arguments)]
     #[must_use]
-    pub fn new(
-        id: String,
-        intel: Servers,
-        root: PathBuf,
-        base: String,
-        branch: String,
-        review: String,
-        store: Arc<Store>,
-        nav: Navigator,
-        github: github::GitHub,
-        agent: Agent,
-        live: broadcast::Sender<String>,
-    ) -> Self {
+    pub fn new(opened: Opened, parts: Parts) -> Self {
+        let Opened {
+            id,
+            root,
+            base,
+            branch,
+            review,
+            repo,
+            port,
+            plugins,
+            nit,
+            pr_review,
+            base_assumed,
+            head,
+        } = opened;
+        let Parts {
+            intel,
+            store,
+            nav,
+            github,
+            agent,
+            live,
+        } = parts;
         let state = Self {
             id,
             intel,
@@ -229,38 +251,31 @@ impl AppState {
             github,
             agent,
             live,
-            port: OnceLock::new(),
-            repo: OnceLock::new(),
-            plugins: OnceLock::new(),
+            port,
+            repo,
+            plugins,
+            nit,
             trivy: super::trivy::Scans::default(),
             stopping: tokio::sync::watch::Sender::new(false),
             last_used: Mutex::new(Instant::now()),
             sockets: AtomicUsize::new(0),
-            visible: AtomicUsize::new(0),
-            poller: Mutex::new(None),
-            remote: tokio::sync::Mutex::default(),
-            notified: Mutex::new(None),
-            pr_review: AtomicBool::new(false),
-            base_assumed: AtomicBool::new(false),
-            opened_head: Mutex::new(String::new()),
+            pr_review,
+            base_assumed,
             outside: Mutex::new(Vec::new()),
-            served: Mutex::new(None),
-            told: Mutex::new(None),
-            own_write: Mutex::new(None),
-            pass_from: Mutex::new(None),
             desk: Mutex::default(),
-            nudge: Arc::new(tokio::sync::Notify::new()),
-            tree: Arc::default(),
+            watched: super::watch::Watched::new(head),
             patches: [tokio::sync::Mutex::new(None), tokio::sync::Mutex::new(None)],
             commit_sizes: tokio::sync::Mutex::default(),
-            sorted: Mutex::new(None),
+            sorted: super::review::SortedReviews::default(),
             sent_settings: Mutex::new(String::new()),
             marks: super::marks::Sync::default(),
             rating: tokio::sync::Mutex::new(()),
             shown: tokio::sync::Notify::new(),
             people: super::people::People::default(),
+            own_extensions: Mutex::new(None),
         };
-        *lock(&state.sent_settings) = state.settings_now().to_string();
+        *lock(&state.sent_settings) =
+            serde_json::to_string(&state.settings_now()).unwrap_or_default();
         state
     }
 
@@ -292,7 +307,7 @@ impl AppState {
         files
             .files()
             .iter()
-            .flat_map(|f| nit_ai::guidelines::changed_paths(f.head()))
+            .flat_map(|f| nit_code::patch::changed_paths(f.head()))
             .filter(|p| seen.insert(p.clone()))
             .collect()
     }
@@ -303,17 +318,18 @@ impl AppState {
     }
 
     async fn read_files(&self, ignore_space: bool, now: bool) -> Arc<ReviewPatch> {
-        self.tree.settled().await;
+        self.watched.tree.settled().await;
         let mut kept = self.patches[usize::from(ignore_space)].lock().await;
         // Counted before git runs: a change during the read makes the next request read again.
-        let change = self.tree.changes.load(Ordering::SeqCst);
+        let change = self.watched.tree.changes.load(Ordering::SeqCst);
         if let Some(k) = kept.as_ref().filter(|_| !now) {
-            let watched = self.tree.watched.load(Ordering::SeqCst);
-            if serves(k.at.elapsed(), watched && k.change == change) {
+            let watched = self.watched.tree.watched.load(Ordering::SeqCst);
+            if serves(k.at.elapsed(), watched.then_some(k.change != change)) {
                 return Arc::clone(&k.files);
             }
         }
-        let files = git::review_patch(&self.root, &self.merge_base(), ignore_space).await;
+        let files =
+            nit_repo::assemble::review_patch(&self.root, &self.merge_base(), ignore_space).await;
         *kept = Some(Kept {
             at: Instant::now(),
             change,
@@ -333,10 +349,10 @@ impl AppState {
     /// Says how many changes to the tree it includes ([`Tree`]), or `None` when it can't follow:
     /// another branch is checked out, whose review is another one (Refresh opens it).
     pub async fn follow_branch(&self) -> Option<u64> {
-        let change = self.tree.changes.load(Ordering::SeqCst);
+        let change = self.watched.tree.changes.load(Ordering::SeqCst);
         let (branch, now) = tokio::join!(
             git::current_branch(&self.root),
-            crate::watch::where_it_stands(&self.root, &self.base),
+            super::watch::where_it_stands(&self.root, &self.base),
         );
         let (head, merge_base) = now.filter(|_| branch == self.branch)?;
         if *merge_base != *self.merge_base() {
@@ -346,21 +362,25 @@ impl AppState {
                 *kept.lock().await = None;
             }
         }
-        *lock(&self.opened_head) = head;
+        *lock(&self.watched.opened_head) = head;
         Some(change)
     }
 
     /// How many changes to the tree the watcher has seen.
     #[must_use]
     pub fn changes_seen(&self) -> u64 {
-        self.tree.changes.load(Ordering::SeqCst)
+        self.watched.tree.changes.load(Ordering::SeqCst)
     }
 
-    /// The page has the patch with this fingerprint ([`ReviewPatch::rev`]) now: changes
-    /// in the working tree are counted from here.
-    pub fn loaded(&self, fingerprint: String) {
-        *lock(&self.served) = Some(fingerprint);
-        *lock(&self.told) = None;
+    /// The page has the patch with this fingerprint ([`ReviewPatch::rev`]) now, read when the
+    /// tree had seen `included` changes: later ones are looked for, whether or not the watcher
+    /// already looked while this load was on its way.
+    pub fn loaded(&self, fingerprint: String, included: Option<u64>) {
+        lock(&self.watched.page).loaded(fingerprint);
+        if included != Some(self.changes_seen()) {
+            self.watched.unlooked.store(true, Ordering::SeqCst);
+            self.watched.nudge.notify_one();
+        }
         // A permit: the warm-up may start waiting after this.
         self.shown.notify_one();
     }
@@ -371,14 +391,14 @@ impl AppState {
     pub async fn own_write<T>(&self, write: impl std::future::Future<Output = T>) -> T {
         // The kept patch, unless a change since was heard: the one the page may have.
         let before = self.files(false).await.rev().to_owned();
-        *lock(&self.own_write) = Some(Instant::now());
+        *lock(&self.watched.own_write) = Some(Instant::now());
         let out = write.await;
         // Again from its end: the watcher must not look before what it left is recorded.
-        *lock(&self.own_write) = Some(Instant::now());
+        *lock(&self.watched.own_write) = Some(Instant::now());
         // Read whole: the OS may not have reported what nit just wrote yet.
         nit_repo::watched::forget(&self.root);
         let after = self.files_now().await.rev().to_owned();
-        crate::watch::seen_own_write(&mut lock(&self.served), &before, &after);
+        lock(&self.watched.page).nit_wrote(&before, &after);
         out
     }
 
@@ -389,25 +409,27 @@ impl AppState {
         }
     }
 
-    fn settings_now(&self) -> Value {
+    fn settings_now(&self) -> LiveEvent {
         let config = &ConfigFile::shared().get().config;
-        json!({"prefs": conf::prefs(config), "theme": conf::theme(self.store.setting("theme"), config)})
+        LiveEvent::Settings {
+            prefs: Box::new(conf::page::prefs(config)),
+            theme: conf::page::theme(self.store.setting("theme"), config),
+        }
     }
 
     /// Tells every page when the shared settings changed, here or in another nit.
     pub fn push_settings(&self) {
         let now = self.settings_now();
-        let key = now.to_string();
+        let Ok(key) = serde_json::to_string(&now) else {
+            return;
+        };
         let mut sent = lock(&self.sent_settings);
         if *sent == key {
             return;
         }
         *sent = key;
         drop(sent);
-        self.publish(&LiveEvent::Settings {
-            prefs: serde_json::from_value(now["prefs"].clone()).unwrap_or_default(),
-            theme: now["theme"].clone(),
-        });
+        self.publish(&now);
     }
 
     /// The repository's id: what the language servers turned on for it are kept under.
@@ -424,9 +446,12 @@ impl AppState {
     /// on, and the choice is kept.
     #[must_use]
     pub fn intel_on(&self) -> Vec<String> {
-        self.repo
+        ConfigFile::shared()
             .get()
-            .and_then(|r| ConfigFile::shared().get().config.repo.get(r).cloned())
+            .config
+            .repo
+            .get(&self.repo)
+            .cloned()
             .map_or_else(Vec::new, |r| r.language_servers)
     }
 
@@ -440,20 +465,18 @@ impl AppState {
     }
 
     /// The config key for this repository's language servers.
-    fn intel_config_key(&self) -> Option<String> {
-        let repo = self.repo.get()?;
-        Some(conf::dotted(&[
-            "repo".into(),
-            repo.clone(),
-            "language-servers".into(),
-        ]))
+    fn intel_config_key(&self) -> String {
+        conf::schema::dotted(&["repo".into(), self.repo.clone(), "language-servers".into()])
     }
 
     /// Moves this repository's language servers from nit's database into config.toml, once.
     pub fn migrate_intel(&self) {
-        if let Some(repo) = self.repo.get() {
-            conf::migrate_repo(ConfigFile::shared(), &self.store, &self.intel_key(), repo);
-        }
+        conf::migrate::repo(
+            ConfigFile::shared(),
+            &self.store,
+            &self.intel_key(),
+            &self.repo,
+        );
     }
 
     /// Turns the language server `id` on or off for this repository; off stops it.
@@ -466,9 +489,7 @@ impl AppState {
         if on {
             enabled.push(id.to_owned());
         }
-        let key = self
-            .intel_config_key()
-            .ok_or("the review's repository isn't known yet")?;
+        let key = self.intel_config_key();
         let value = if enabled.is_empty() {
             Value::Null
         } else {
@@ -501,6 +522,50 @@ impl AppState {
 
     pub fn valid_path(&self, path: &str) -> bool {
         !path.is_empty() && git::safe_path(&self.root, path).is_ok()
+    }
+
+    /// The query's `path`, when it is a file inside the checkout.
+    ///
+    /// # Errors
+    /// 400 when it isn't.
+    pub fn path_in<'q>(&self, query: &'q HashMap<String, String>) -> Result<&'q str, ApiError> {
+        let path = q(query, "path");
+        if self.valid_path(path) {
+            Ok(path)
+        } else {
+            Err(fail(400, "invalid path"))
+        }
+    }
+
+    /// A file's two sides the query names (`path`, and `prev` at the base, `path` when not
+    /// given), when both are files inside the checkout.
+    ///
+    /// # Errors
+    /// 400 when either isn't.
+    pub fn sides_in<'q>(
+        &self,
+        query: &'q HashMap<String, String>,
+    ) -> Result<(&'q str, &'q str), ApiError> {
+        let path = q(query, "path");
+        let prev = Some(q(query, "prev"))
+            .filter(|p| !p.is_empty())
+            .unwrap_or(path);
+        if self.valid_path(path) && self.valid_path(prev) {
+            Ok((path, prev))
+        } else {
+            Err(fail(400, "invalid path"))
+        }
+    }
+
+    /// The draft `id`.
+    ///
+    /// # Errors
+    /// 404 when there is none, 500 when the store can't be read.
+    pub fn draft_or_404(&self, id: &str) -> Result<Draft, ApiError> {
+        self.store
+            .draft(id)
+            .map_err(internal)?
+            .ok_or_else(|| fail(404, "draft not found"))
     }
 
     /// Drafts a request names (all without `ids`) that say something and are the reviewer's own.
@@ -538,8 +603,8 @@ impl AppState {
         if !drafts.iter().any(on_removed_lines) {
             return drafts;
         }
-        let github = self.github.state(false).await;
-        let Some(own) = github["pr"]["mergeBase"].as_str() else {
+        let github = self.github.current(false).await;
+        let Some(own) = github.ready().and_then(|r| r.pr.merge_base.as_deref()) else {
             return drafts;
         };
         if *own == *self.merge_base() {
@@ -588,6 +653,54 @@ impl AppState {
 }
 
 pub type Shared = Arc<AppState>;
+
+/// A review of the repository at `root`, against its own HEAD, as the daemon opens one: its
+/// store and plugins in `data`, AI never locked.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "only tests call it")]
+pub async fn for_tests(root: &std::path::Path, data: &std::path::Path) -> Shared {
+    let head = git::out(root, ["rev-parse", "HEAD"]).await;
+    let branch = git::current_branch(root).await;
+    let store = Arc::new(Store::at(&data.join("nit.db"), "p:b").unwrap());
+    let (live, _) = broadcast::channel(16);
+    let license = nit_app::license::License::unlocked_for_tests(Arc::clone(&store));
+    let opened = Opened {
+        id: "test".into(),
+        root: root.to_owned(),
+        base: "HEAD".into(),
+        branch: branch.clone(),
+        review: "p:b".into(),
+        repo: root.display().to_string(),
+        port: 0,
+        plugins: nit_plugins::Plugins::new(
+            data.join("plugins"),
+            nit_plugins::Limits::default(),
+            |_| {},
+            |_| {},
+        ),
+        nit: Arc::new(crate::notes::Nit {
+            notify: Box::new(|_| false),
+        }),
+        pr_review: false,
+        base_assumed: false,
+        head: head.clone(),
+    };
+    let parts = Parts {
+        intel: Servers::new(&Arc::default(), root),
+        agent: Agent::new(
+            root,
+            "p",
+            Arc::clone(&store),
+            live.clone(),
+            Arc::new(license),
+        ),
+        store,
+        nav: Navigator::open(root, &head).await.unwrap(),
+        github: github::GitHub::new(root, &branch, None),
+        live,
+    };
+    Arc::new(AppState::new(opened, parts))
+}
 
 /// A comment of its own (not a reply) on lines the change removed.
 fn on_removed_lines(d: &Draft) -> bool {
@@ -663,11 +776,12 @@ mod tests {
     #[test]
     fn a_patch_serves_until_the_tree_changes_and_not_for_ever() {
         let secs = Duration::from_secs;
-        assert!(serves(secs(1), false), "two seconds without a watcher");
-        assert!(!serves(secs(3), false));
-        assert!(serves(secs(20), true), "nothing changed since");
+        assert!(serves(secs(1), None), "two seconds without a watcher");
+        assert!(!serves(secs(3), None));
+        assert!(serves(secs(20), Some(false)), "nothing changed since");
+        assert!(!serves(secs(0), Some(true)), "a change was seen");
         assert!(
-            !serves(secs(31), true),
+            !serves(secs(31), Some(false)),
             "an ignored tracked file sends no event"
         );
     }

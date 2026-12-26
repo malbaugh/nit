@@ -9,15 +9,14 @@
 //! What you edit while it works counts as its own: nit can't tell the two apart.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::Json;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::api::{fail, internal, ok, ApiResult};
 use super::state::{AppState, Shared};
@@ -129,10 +128,30 @@ impl Desk {
         }
     }
 
-    fn event(&self) -> LiveEvent {
-        LiveEvent::Desk {
+    fn now(&self) -> Now {
+        Now {
             listening: self.waiting > 0 || !self.working.is_empty(),
             working: self.working.iter().cloned().collect(),
+        }
+    }
+
+    fn event(&self) -> LiveEvent {
+        self.now().into()
+    }
+}
+
+/// Whether the agent is listening, and the comments it is on: `/api/desk`, and the page's news.
+#[derive(Serialize)]
+struct Now {
+    listening: bool,
+    working: Vec<String>,
+}
+
+impl From<Now> for LiveEvent {
+    fn from(now: Now) -> Self {
+        Self::Desk {
+            listening: now.listening,
+            working: now.working,
         }
     }
 }
@@ -176,7 +195,7 @@ impl Drop for Waiting<'_> {
 impl AppState {
     /// `comments`: the open ones, taken by the agent; with `wait`, waits for one when none is.
     pub(super) async fn desk_comments(&self, wait: bool) -> Result<String, String> {
-        if self.pr_review.load(Ordering::Relaxed) {
+        if self.pr_review {
             return Ok(nit_ai::desk::NOT_HERE.into());
         }
         let mut found = open(self)?;
@@ -288,10 +307,8 @@ impl AppState {
 
 /// `/api/desk`: whether the agent is listening, and the comments it is on.
 pub(super) async fn state(State(s): State<Shared>) -> ApiResult {
-    let LiveEvent::Desk { listening, working } = lock(&s.desk).event() else {
-        unreachable!("a desk's event is a desk")
-    };
-    ok(json!({"listening": listening, "working": working}))
+    let now = lock(&s.desk).now();
+    ok(now)
 }
 
 /// `/api/drafts/{id}/reply`: your answer to the agent, which gives the comment back to it.
@@ -304,11 +321,7 @@ pub(super) async fn reply(
     if text.is_empty() {
         return Err(fail(400, "an empty reply"));
     }
-    let mut d = s
-        .store
-        .draft(&id)
-        .map_err(internal)?
-        .ok_or_else(|| fail(404, "draft not found"))?;
+    let mut d = s.draft_or_404(&id)?;
     d.replies.push(Reply {
         from: "you".into(),
         body: text.to_owned(),
@@ -337,11 +350,7 @@ pub(super) async fn changes(
     UrlPath(id): UrlPath<String>,
     Query(q): Query<ChangesQuery>,
 ) -> ApiResult {
-    let d = s
-        .store
-        .draft(&id)
-        .map_err(internal)?
-        .ok_or_else(|| fail(404, "draft not found"))?;
+    let d = s.draft_or_404(&id)?;
     let (Some(before), Some(after)) = d
         .replies
         .get(q.at)

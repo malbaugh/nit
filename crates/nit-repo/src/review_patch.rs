@@ -6,8 +6,10 @@
 //! untracked file, a file nit leaves to git) is kept as git wrote it.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use nit_app::sync::lock;
 
 use rayon::prelude::*;
 
@@ -21,40 +23,67 @@ pub struct Part {
     pub del: u32,
 }
 
-/// Each file's part of a git patch, as the page splits it: from one `diff --git` line to the
-/// next, the header up to the first hunk, and the hunks' lines that start with `+` and `-`.
+/// Where each file's part of a patch is: from one `diff --git ` line to the next. Text before the
+/// first is no file's.
+pub fn part_ranges(patch: &[u8]) -> impl Iterator<Item = Range<usize>> + '_ {
+    let first = patch.starts_with(b"diff --git ").then_some(0);
+    let mut starts = first
+        .into_iter()
+        .chain(memchr::memmem::find_iter(patch, b"\ndiff --git ").map(|p| p + 1))
+        .peekable();
+    std::iter::from_fn(move || {
+        let start = starts.next()?;
+        Some(start..starts.peek().copied().unwrap_or(patch.len()))
+    })
+}
+
+/// Each file's part of a patch, with its first line.
+pub(crate) fn parts_by_header(patch: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> + '_ {
+    part_ranges(patch).map(|at| {
+        let part = &patch[at];
+        let header = part.split(|&b| b == b'\n').next().unwrap_or_default();
+        (header, part)
+    })
+}
+
+/// Each file's part of a git patch, as the page splits it ([`part_ranges`]): the header up to the
+/// first hunk, and the hunks' lines that start with `+` and `-`.
 #[must_use]
 pub fn parts_of(patch: &str) -> Vec<Part> {
     let b = patch.as_bytes();
-    let starts: Vec<usize> = b
-        .starts_with(b"diff --git")
-        .then_some(0)
-        .into_iter()
-        .chain(memchr::memmem::find_iter(b, b"\ndiff --git").map(|p| p + 1))
-        .collect();
-    let mut parts = Vec::with_capacity(starts.len());
-    for (i, &start) in starts.iter().enumerate() {
-        let end = starts.get(i + 1).copied().unwrap_or(b.len());
-        let head = memchr::memmem::find(&b[start..end], b"\n@@ ").map_or(end, |p| start + p + 1);
-        let (mut add, mut del) = (0, 0);
-        // The newline before each of the hunks' lines, the first hunk's own included.
-        if head < end {
-            for p in memchr::memchr_iter(b'\n', &b[head - 1..end - 1]) {
-                match b[head + p] {
-                    b'+' => add += 1,
-                    b'-' => del += 1,
-                    _ => {}
+    part_ranges(b)
+        .map(|at| {
+            let (start, end) = (at.start, at.end);
+            let head =
+                memchr::memmem::find(&b[start..end], b"\n@@ ").map_or(end, |p| start + p + 1);
+            let (mut add, mut del) = (0, 0);
+            // The newline before each of the hunks' lines, the first hunk's own included.
+            if head < end {
+                for p in memchr::memchr_iter(b'\n', &b[head - 1..end - 1]) {
+                    match b[head + p] {
+                        b'+' => add += 1,
+                        b'-' => del += 1,
+                        _ => {}
+                    }
                 }
             }
-        }
-        parts.push(Part {
-            at: start..end,
-            head,
-            add,
-            del,
-        });
+            Part { at, head, add, del }
+        })
+        .collect()
+}
+
+/// The file a part of a patch deletes, from its header: `None` for any other part. A name git had
+/// to quote is left out: nit asks for names unquoted, so that is one with a quote or a control
+/// character.
+pub(crate) fn deleted_path(header: &str) -> Option<&str> {
+    let mut lines = header.lines();
+    let names = lines.next()?.strip_prefix("diff --git a/")?;
+    if !lines.next()?.starts_with("deleted file mode ") {
+        return None;
     }
-    parts
+    // `a/<name> b/<name>`, the same name twice.
+    let name = names.get(..names.len().saturating_sub(3) / 2)?;
+    (names.len() > 3 && names == format!("{name} b/{name}")).then_some(name)
 }
 
 /// Whether a file's part of a patch changes nothing but spacing: its old lines and its new ones
@@ -105,7 +134,9 @@ pub struct Piece {
     size: usize,
     /// What its part is written from, for one nit writes; none for one git wrote.
     entry: Option<Owned>,
-    text: OnceLock<Arc<str>>,
+    /// Its part, while it is kept here: one git wrote, or one asked for. Once the whole patch is
+    /// written the part is read from there, and none is kept here.
+    text: Mutex<Option<Arc<str>>>,
 }
 
 impl Piece {
@@ -113,7 +144,7 @@ impl Piece {
     #[must_use]
     pub fn written(text: &str) -> Option<Self> {
         let mut piece = Self::listed(text)?;
-        piece.text = OnceLock::from(Arc::<str>::from(text));
+        piece.text = Mutex::new(Some(Arc::from(text)));
         Some(piece)
     }
 
@@ -127,7 +158,7 @@ impl Piece {
             spacing_only: changes_only_spacing(text, &part),
             size: text.len(),
             entry: None,
-            text: OnceLock::new(),
+            text: Mutex::default(),
         })
     }
 
@@ -163,7 +194,7 @@ impl Piece {
     fn deletes(&self) -> Option<&str> {
         match &self.entry {
             Some(e) => (e.entry().status == b'D').then(|| e.entry().from),
-            None => crate::git::deleted_by(&self.head),
+            None => deleted_path(&self.head),
         }
     }
 }
@@ -178,7 +209,7 @@ impl Piece {
             spacing_only: self.spacing_only,
             size: self.size,
             entry: None,
-            text: OnceLock::new(),
+            text: Mutex::default(),
         }
     }
 }
@@ -206,6 +237,15 @@ impl Row {
 
     pub(crate) fn start(&self) -> Option<(String, Arc<[u8]>)> {
         self.start.clone()
+    }
+
+    /// About how many bytes it keeps.
+    pub(crate) fn weight(&self) -> usize {
+        self.piece.as_ref().map_or(0, |p| p.head.len())
+            + self
+                .start
+                .as_ref()
+                .map_or(0, |(path, start)| path.len() + start.len())
     }
 
     /// The row as bytes, for keeping it on disk ([`Row::decode`] reads them).
@@ -254,7 +294,7 @@ impl Row {
                 spacing_only: flags & 2 == 2,
                 size,
                 entry: None,
-                text: OnceLock::new(),
+                text: Mutex::default(),
             }))
         } else {
             None
@@ -272,16 +312,9 @@ impl Row {
     }
 }
 
-/// The rows of the files each repository's last list had, by what each is written from
-/// ([`row_key`]). A file the next list has unchanged isn't written again for it: a save in the
-/// checkout lists every file of the review again, and a big one has 13,000.
-static ROWS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<PathBuf, std::collections::HashMap<String, Row>>>,
-> = std::sync::LazyLock::new(Default::default);
-
 /// What a file's part is written from: the entry (its ids, abbreviated as the header shows them,
 /// modes, status and names), the config's way of writing, and the drivers of its paths.
-pub(crate) fn row_key(how: &How, e: &crate::patch::Entry<'_>, drivers: &Drivers) -> String {
+pub(crate) fn row_key(how: &How, e: &crate::listing::Entry<'_>, drivers: &Drivers) -> String {
     format!(
         "{}\0{}\0{} {}\0{:?} {:?}",
         how.key(),
@@ -291,21 +324,6 @@ pub(crate) fn row_key(how: &How, e: &crate::patch::Entry<'_>, drivers: &Drivers)
         drivers.get(e.from),
         drivers.get(e.to),
     )
-}
-
-/// The rows `root`'s last list kept, taken: the caller keeps the next list's ([`keep_rows`]).
-pub(crate) fn kept_rows(root: &Path) -> std::collections::HashMap<String, Row> {
-    ROWS.lock()
-        .ok()
-        .and_then(|mut rows| rows.remove(root))
-        .unwrap_or_default()
-}
-
-/// Keeps a list's rows for the next list of `root`: only its own, so what is kept is one list.
-pub(crate) fn keep_rows(root: &Path, rows: std::collections::HashMap<String, Row>) {
-    if let Ok(mut kept) = ROWS.lock() {
-        kept.insert(root.to_owned(), rows);
-    }
 }
 
 /// How the files nit writes are written again, when asked for.
@@ -320,13 +338,14 @@ pub struct ReviewPatch {
     pieces: Vec<Piece>,
     rev: String,
     writer: Option<Writer>,
-    whole: tokio::sync::OnceCell<Arc<String>>,
+    /// The whole patch once something read it, and where each file's part starts in it.
+    whole: tokio::sync::OnceCell<(Arc<String>, Vec<usize>)>,
 }
 
 impl ReviewPatch {
     /// The files of a patch read whole, by git.
     #[must_use]
-    pub fn of_text(patch: &str) -> Self {
+    pub(crate) fn of_text(patch: &str) -> Self {
         let pieces = parts_of(patch)
             .into_iter()
             .filter_map(|p| Piece::written(&patch[p.at]))
@@ -348,7 +367,7 @@ impl ReviewPatch {
         }
         for p in &pieces {
             hash.update(b"\0");
-            match (&p.entry, p.text.get()) {
+            match (&p.entry, lock(&p.text).as_deref()) {
                 (Some(e), _) => {
                     hash.update(e.key().as_bytes());
                     let driver = |path: &str| writer.as_ref().and_then(|w| w.drivers.get(path));
@@ -420,21 +439,27 @@ impl ReviewPatch {
     /// place the list doesn't have.
     pub async fn parts(self: &Arc<Self>, at: Vec<usize>) -> Vec<Option<Arc<str>>> {
         let me = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            at.par_iter()
-                .map(|&i| {
-                    let piece = me.pieces.get(i)?;
-                    Some(Arc::clone(piece.text.get_or_init(|| me.write(piece))))
-                })
-                .collect()
-        })
-        .await
-        .unwrap_or_default()
+        tokio::task::spawn_blocking(move || at.par_iter().map(|&i| me.part(i)).collect())
+            .await
+            .unwrap_or_default()
     }
 
-    /// The part of the file at place `i` as nit or git wrote it, not kept.
+    /// The part of the file at place `i`, kept once written; `None` for a place the list doesn't
+    /// have.
+    fn part(&self, i: usize) -> Option<Arc<str>> {
+        let piece = self.pieces.get(i)?;
+        if let Some((whole, starts)) = self.whole.get() {
+            return Some(Arc::from(&whole[starts[i]..starts[i + 1]]));
+        }
+        // Written with the part unlocked: `write` reads a kept one itself. Two asking at once may
+        // both write it, and the first kept is the one both get.
+        let written = self.write(piece);
+        Some(Arc::clone(lock(&piece.text).get_or_insert(written)))
+    }
+
+    /// The part of `piece` as nit or git wrote it, not kept.
     fn write(&self, piece: &Piece) -> Arc<str> {
-        if let Some(text) = piece.text.get() {
+        if let Some(text) = lock(&piece.text).as_ref() {
             return Arc::clone(text);
         }
         let written = piece
@@ -449,10 +474,11 @@ impl ReviewPatch {
         )
     }
 
-    /// The whole patch, written once, for what reads every file: kept while this list is.
+    /// The whole patch, written once, for what reads every file: kept while this list is, and
+    /// the only copy of its parts from then on.
     pub async fn whole(self: &Arc<Self>) -> Arc<String> {
         let me = Arc::clone(self);
-        let made = self
+        let (made, _) = self
             .whole
             .get_or_init(|| async move {
                 let all = Arc::clone(&me);
@@ -460,15 +486,165 @@ impl ReviewPatch {
                     let parts: Vec<Arc<str>> =
                         all.pieces.par_iter().map(|p| all.write(p)).collect();
                     let mut text = String::with_capacity(parts.iter().map(|p| p.len()).sum());
+                    let mut starts = Vec::with_capacity(parts.len() + 1);
                     for p in parts {
+                        starts.push(text.len());
                         text.push_str(&p);
                     }
-                    Arc::new(text)
+                    starts.push(text.len());
+                    for p in &all.pieces {
+                        lock(&p.text).take();
+                    }
+                    (Arc::new(text), starts)
                 })
                 .await
                 .unwrap_or_default()
             })
             .await;
         Arc::clone(made)
+    }
+
+    /// The bytes of parts kept outside the whole patch.
+    #[cfg(test)]
+    fn held(&self) -> usize {
+        self.pieces
+            .iter()
+            .map(|p| lock(&p.text).as_ref().map_or(0, |t| t.len()))
+            .sum()
+    }
+}
+
+/// A patch's fingerprint, to tell whether a page has this one. Kept in memory only, never
+/// stored, so it needn't be a cryptographic hash: SHA-256 took 0.15 s for a 100,000-file patch
+/// (88 MB), and this takes a few milliseconds.
+#[must_use]
+pub fn patch_hash(patch: &str) -> String {
+    format!("{:032x}", xxhash_rust::xxh3::xxh3_128(patch.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    #[tokio::test]
+    async fn a_big_patch_read_whole_is_kept_once() {
+        let mut patch = String::new();
+        for i in 0..20_000 {
+            let _ = write!(
+                patch,
+                "diff --git a/f{i} b/f{i}\nindex 1..2 100644\n--- a/f{i}\n+++ b/f{i}\n@@ -1 +1 @@\n-x{i}\n+y{i}\n"
+            );
+        }
+        let files = Arc::new(ReviewPatch::of_text(&patch));
+        assert_eq!(
+            files.held(),
+            patch.len(),
+            "each part git wrote, until it is read whole"
+        );
+        assert_eq!(files.whole().await.as_str(), patch);
+        assert_eq!(files.held(), 0, "the whole patch is the one copy");
+        let parts = files.parts(vec![7, 19_999]).await;
+        assert!(parts[0]
+            .as_deref()
+            .unwrap()
+            .starts_with("diff --git a/f7 b/f7\n"));
+        assert!(parts[1].as_deref().unwrap().ends_with("+y19999\n"));
+        assert_eq!(files.held(), 0);
+    }
+
+    #[test]
+    fn a_part_nit_writes_is_written_when_asked_for_and_kept() {
+        let text = "diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n";
+        let entry = crate::listing::Entry {
+            old_mode: "100644",
+            new_mode: "100644",
+            old: "1",
+            new: "2",
+            old_short: "1",
+            new_short: "2",
+            status: b'M',
+            score: "",
+            from: "a",
+            to: "a",
+        };
+        let lazy = ReviewPatch::lazy(
+            Owned::of(&entry),
+            ReviewPatch::listed(text.as_bytes()).unwrap(),
+        );
+        let files = ReviewPatch::new(vec![lazy], None);
+        // On a thread of its own: a part that locks itself never returns, and the test fails.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let asked = files.part(0);
+            let _ = tx.send((asked, files.part(0), files.held(), files.part(1)));
+        });
+        let (asked, again, held, missing) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("asking for a part nit writes returned");
+        // With no writer, nit has the header it listed and nothing more to write from.
+        let header = "diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n";
+        assert_eq!(asked.as_deref(), Some(header));
+        assert!(
+            Arc::ptr_eq(&asked.unwrap(), &again.unwrap()),
+            "kept, not written again"
+        );
+        assert_eq!(held, header.len());
+        assert!(missing.is_none());
+    }
+
+    #[test]
+    fn a_patch_is_cut_at_each_files_first_line() {
+        let patch = b"diff --git a/a b/a\n+x\ndiff --git a/b b/b\n-y\n";
+        let cut: Vec<_> = parts_by_header(patch).collect();
+        assert_eq!(cut.len(), 2);
+        assert_eq!(
+            cut[1],
+            (&b"diff --git a/b b/b"[..], &b"diff --git a/b b/b\n-y\n"[..])
+        );
+    }
+
+    #[test]
+    fn a_deleted_files_name_is_read_off_its_header() {
+        let header = "diff --git a/dir/x y.txt b/dir/x y.txt\ndeleted file mode 100644\n";
+        assert_eq!(deleted_path(header), Some("dir/x y.txt"));
+        assert_eq!(deleted_path("diff --git a/x b/x\nindex 1..2\n"), None);
+        assert_eq!(
+            deleted_path("diff --git a/é b/é\ndeleted file mode 100644\n"),
+            Some("é")
+        );
+        assert_eq!(
+            deleted_path("diff --git a/é b/x\ndeleted file mode 100644\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_row_reads_back_as_it_was_kept_and_other_bytes_dont() {
+        let row = Row::new(
+            ReviewPatch::listed(
+                b"diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n",
+            ),
+            Some(("a".to_owned(), b"y\n".to_vec())),
+        );
+        let read = Row::decode(&row.encode()).unwrap();
+        let piece = read.piece().unwrap();
+        assert_eq!(
+            (piece.head(), piece.add(), piece.del(), piece.spacing_only()),
+            (
+                "diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n",
+                1,
+                1,
+                false
+            )
+        );
+        assert_eq!(read.start().unwrap().1.as_ref(), b"y\n");
+        let git_writes = Row::decode(&Row::new(None, None).encode()).unwrap();
+        assert!(git_writes.piece().is_none() && git_writes.start().is_none());
+        assert!(Row::decode(b"").is_none());
+        assert!(Row::decode(&[1, 0, 0]).is_none());
+        let mut extra = Row::new(None, None).encode();
+        extra.push(9);
+        assert!(Row::decode(&extra).is_none());
     }
 }

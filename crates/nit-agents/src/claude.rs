@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +18,7 @@ use crate::agent::{
     Decision, Effort, Failure, FailureClass, Item, ItemKind, Model, Outcome, Probe, Request,
     RequestId, SessionConfig, Status, ToolServer, Turn, Usage,
 };
+use crate::rpc::{lock, next_frame};
 use crate::transport::{wire, ChildTransport, Launch, Spawner, TransportError, Wire};
 
 /// The `claude` versions the transcripts were recorded against.
@@ -75,15 +76,7 @@ impl AgentDriver for ClaudeDriver {
         // `initialize` costs no model call and reports the version, the login and the models.
         let hello = match initialize(&mut wire).await {
             Ok(hello) => hello,
-            Err(e) => {
-                return Probe {
-                    installed: true,
-                    version: None,
-                    auth: Auth::Unknown,
-                    models: Vec::new(),
-                    note: Some(e.to_string()),
-                }
-            }
+            Err(e) => return Probe::unknown(e.to_string()),
         };
         let version = hello["claude_code_version"].as_str().map(str::to_owned);
         let account = &hello["account"];
@@ -356,8 +349,7 @@ struct Shared {
 
 impl Shared {
     fn turn(&self) -> MutexGuard<'_, TurnState> {
-        // The state is plain flags and a map: still sound after a panic elsewhere.
-        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.turn)
     }
 }
 
@@ -470,14 +462,10 @@ struct Block {
 impl Reader {
     async fn run(mut self, mut inbound: mpsc::UnboundedReceiver<Result<String, TransportError>>) {
         let lost = loop {
-            let line = match inbound.recv().await {
-                Some(Ok(line)) => line,
-                Some(Err(e)) => break e,
-                None => break TransportError::Closed,
-            };
             // A line that is not JSON is the CLI talking to a human; nothing to act on.
-            let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                continue;
+            let message = match next_frame(&mut inbound).await {
+                Ok(message) => message,
+                Err(why) => break why,
             };
             for event in self.read(&message) {
                 if self.events.send(event).await.is_err() {
@@ -491,20 +479,11 @@ impl Reader {
             std::mem::take(&mut state.running)
         };
         if was_running {
-            let failure = Failure {
-                class: FailureClass::Transport,
-                message: lost.to_string(),
-                retryable: true,
-            };
-            let outcome = Outcome {
-                status: Status::Failed,
-                failure: Some(failure),
-                structured: None,
-                reusable: false,
-                cost_usd: None,
-            };
             // The session may already be gone; then nobody is waiting for this.
-            let _ = self.events.send(AgentEvent::Done(outcome)).await;
+            let _ = self
+                .events
+                .send(AgentEvent::Done(Outcome::lost(lost)))
+                .await;
         }
     }
 
@@ -728,7 +707,6 @@ fn item(id: &str, kind: ItemKind, status: Status) -> AgentEvent {
         id: id.to_owned(),
         kind,
         status,
-        native: None,
     })
 }
 
@@ -737,8 +715,9 @@ fn tool_kind(name: &str, input: &Value) -> ItemKind {
         "Edit" | "Write" | "NotebookEdit" => ItemKind::Edit {
             path: target_of(input),
         },
+        // nit's own tools by their own names, as every agent reports them.
         _ => ItemKind::Tool {
-            name: name.to_owned(),
+            name: name.strip_prefix(NIT_TOOLS).unwrap_or(name).to_owned(),
             target: target_of(input),
         },
     }
@@ -767,9 +746,5 @@ fn failure(result: &Value) -> Failure {
         None if result["subtype"] == "error_max_structured_output_retries" => FailureClass::Invalid,
         None => FailureClass::Unknown,
     };
-    Failure {
-        class,
-        message,
-        retryable: http.is_some_and(|status| status >= 500),
-    }
+    Failure::new(class, message)
 }

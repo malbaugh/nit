@@ -1,3 +1,5 @@
+import { type RefObject, useEffect } from "react";
+import { retryEachFrame } from "~/shared/lib/async";
 import { onDom } from "~/shared/lib/event";
 import { DisposableStore, type IDisposable } from "~/shared/lib/lifecycle";
 
@@ -48,4 +50,29 @@ export function followHand(): IDisposable {
   for (const type of ["pointermove", "pointerdown"] as const)
     listening.add(onDom(window, type, mark(false), { capture: true, passive: true }));
   return listening;
+}
+
+/** Pierre mounts what it draws a frame or two late: focusing it is tried this many frames. */
+const FOCUS_TRIES = 20;
+
+/**
+ * Focuses `ref` once it is drawn, trying each frame until focus lands or the tries run out; `then`
+ * runs on it once that is settled (a caret put at the end, a row scrolled into view).
+ */
+export function useFocusOnceDrawn<T extends HTMLElement>(ref: RefObject<T | null>, then?: (el: T) => void) {
+  // `then` is read when focus lands, not a reason to start again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above
+  useEffect(() => {
+    let tries = 0;
+    const focusing = retryEachFrame(() => {
+      const el = ref.current;
+      if (!el) return tries++ >= FOCUS_TRIES;
+      el.focus({ preventScroll: true });
+      const isDone = document.activeElement === el || tries >= FOCUS_TRIES;
+      tries += 1;
+      if (isDone) then?.(el);
+      return isDone;
+    }, FOCUS_TRIES);
+    return () => focusing.dispose();
+  }, [ref]);
 }

@@ -117,7 +117,7 @@ function KeyButton({
         e.currentTarget.focus();
         recorder.startRecording();
       }}
-      title={isFixed ? "This key is isFixed: it has to work everywhere, so it can't be changed" : undefined}
+      title={isFixed ? "This key is fixed: it has to work everywhere, so it can't be changed" : undefined}
       aria-label={`${label}: ${keys.map(keyLabel).join(" or ") || "no key"}. ${
         isFixed ? "This key can't be changed" : "Change the key"
       }`}

@@ -51,7 +51,6 @@ async fn a_read_only_turn_streams_refuses_changes_and_returns_the_structured_ans
             id: id.into(),
             kind,
             status,
-            native: None,
         })
     };
     let delta = |item: &str, text: &str| AgentEvent::Delta {
@@ -191,7 +190,6 @@ mod both_sides {
             id: id.into(),
             kind,
             status,
-            native: None,
         })
     }
 
@@ -540,8 +538,7 @@ async fn what_a_loaded_conversation_replays_is_not_part_of_the_next_answer() {
             AgentEvent::Item(Item {
                 id: "message-1".into(),
                 kind: ItemKind::Text("new".into()),
-                status: Status::Done,
-                native: None
+                status: Status::Done
             }),
         ]
     );

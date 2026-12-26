@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use nit_app::conf::{ConfigFile, Loaded};
+use nit_app::conf::file::{ConfigFile, Loaded};
 use nit_app::sync::lock;
 use nit_lsp::{Declared, Lsp, Server};
 use nit_repo::git;
@@ -88,7 +88,7 @@ mod tests {
     use super::*;
 
     fn config(text: &str) -> Arc<Loaded> {
-        let read = nit_app::conf::read(text, &Loaded::default());
+        let read = nit_app::conf::file::read(text, &Loaded::default());
         assert!(read.problems.is_empty(), "{:?}", read.problems);
         Arc::new(read)
     }

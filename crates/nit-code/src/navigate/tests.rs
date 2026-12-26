@@ -1,5 +1,5 @@
-//! `navigate.test.ts`, `imports.test.ts`, `symbols.test.ts` and the engine checks of
-//! `engine-parity.test.ts`, over temp repos.
+//! The navigator over temporary repositories: definitions, references, imports, outlines,
+//! token diffs and what a change can break.
 
 use std::path::Path;
 use std::process::Command;
@@ -8,23 +8,26 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::{Navigator, Parsed, SearchOptions};
+use crate::tokendiff::Noise;
 use nit_app::types::Side;
 
-/// What the navigator reads: the working tree, or `git show` at the merge base.
-pub(super) fn read(root: &Path, merge_base: &str, path: &str, side: Side) -> Option<String> {
-    match side {
-        Side::Additions => std::fs::read_to_string(root.join(path)).ok(),
-        Side::Deletions => {
-            let out = Command::new("git")
-                .args(["show", &format!("{merge_base}:{path}")])
-                .current_dir(root)
-                .output()
-                .ok()?;
-            out.status
-                .success()
-                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-        }
-    }
+/// `git args` in `root`, as a committer with no signing key; its output.
+pub(super) fn git(root: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 fn write(root: &Path, files: &[(&str, &str)]) {
@@ -380,6 +383,42 @@ async fn a_restated_sql_function_is_used_by_sql_text_and_exact_strings() {
     );
 }
 
+/// A removed declaration's lines are the base's: a use the change left in place that now stands
+/// on those line numbers is still a use.
+#[tokio::test]
+async fn a_use_now_on_a_removed_sql_functions_old_lines_is_still_a_use() {
+    let function = |name: &str, body: &str| {
+        format!("CREATE OR REPLACE FUNCTION public.{name}(p TEXT)\nRETURNS void\nLANGUAGE plpgsql\nAS $$\nBEGIN\n  {body}\nEND;\n$$;\n")
+    };
+    let (gone, caller) = (
+        function("old_fn", "PERFORM 1;"),
+        function("caller", "PERFORM old_fn(p);"),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, &[("db/m/20260101_a.sql", &format!("{gone}{caller}"))]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    write(root, &[("db/m/20260101_a.sql", &caller)]);
+    let patch = git(root, &["diff", "--no-color", "--no-ext-diff", "HEAD"]);
+    let nav = Navigator::open(root, "HEAD").await.unwrap();
+    let impact = nav.impact(&patch).await;
+    let symbols = impact["symbols"].as_array().unwrap();
+    let removed = symbols
+        .iter()
+        .find(|s| s["name"] == "old_fn")
+        .unwrap_or_else(|| panic!("{impact}"));
+    assert_eq!(
+        places(&removed["places"])
+            .iter()
+            .map(|p| p.rsplit_once(':').unwrap().0)
+            .collect::<Vec<_>>(),
+        ["db/m/20260101_a.sql:6"],
+        "{impact}"
+    );
+}
+
 /// A migration that restates a long function to change one statement is read as that one
 /// change, against the migration it was copied from.
 #[tokio::test]
@@ -558,31 +597,11 @@ async fn impact_spends_a_budget_on_a_slow_server_and_goes_on_next_time() {
 }
 
 #[tokio::test]
-async fn references_as_code_intel_are_the_uses_as_places() {
-    let (_dir, nav) = repo(&FILES).await;
-    // The same uses as places, when nit's reading answers for a language server.
-    let nit_lsp::code_intel::Answer::Found(found) =
-        nit_lsp::code_intel::CodeIntel::references(&nav, "src/use.ts", 4, 35).await
-    else {
-        panic!("no references")
-    };
-    let mut found: Vec<String> = found
-        .iter()
-        .map(|p| format!("{}:{}:{}", p.path, p.line, p.col))
-        .collect();
-    found.sort();
-    assert_eq!(
-        found,
-        ["src/token.ts:1:16", "src/use.ts:1:9", "src/use.ts:4:35"]
-    );
-}
-
-#[tokio::test]
 async fn navigation_over_a_repo() {
     let (_dir, nav) = repo(&FILES).await;
 
     // References: identifiers only, split by what the diff changed.
-    let r = nav.references("resolveToken", PATCH).await;
+    let r = json!(nav.references("resolveToken", PATCH).await);
     assert_eq!(places(&r["changed"]), ["src/use.ts:4:35"]);
     assert_eq!(
         places(&r["untouched"]),
@@ -601,9 +620,10 @@ async fn navigation_over_a_repo() {
     assert_eq!(r["truncated"], false);
 
     // Definition: found across the repo, with its snippet.
-    let d = &nav
-        .definition("resolveToken", "notes.conf", Side::Additions, 1, PATCH)
-        .await[0];
+    let d = &json!(
+        nav.definition("resolveToken", "notes.conf", Side::Additions, 1, PATCH)
+            .await
+    )[0];
     assert_eq!(
         (at(d), &d["kind"], &d["snippetStart"]),
         ("src/token.ts:1:16".into(), &json!("function"), &json!(1))
@@ -644,7 +664,10 @@ async fn navigation_over_a_repo() {
     );
 
     // The agent's tools: grep marks definitions, find_files ranks by name.
-    let grep = nav.grep_for_agent("resolveToken", false, |_| false).await;
+    let grep = nav
+        .grep_for_agent("resolveToken", false, |_| false)
+        .await
+        .unwrap();
     assert!(
         grep.contains("src/token.ts:1 [def]: export function resolveToken(cfg: Config) {"),
         "{grep}"
@@ -652,7 +675,7 @@ async fn navigation_over_a_repo() {
     assert_eq!(
         nav.grep_for_agent("nothingLikeThis", false, |_| false)
             .await,
-        "No matches for \"nothingLikeThis\"."
+        None
     );
     let multi = nav
         .multi_grep_for_agent(&["café".into(), "hook".into()], Some("*.conf"), |_| false)
@@ -738,12 +761,16 @@ async fn an_agents_grep_keeps_to_a_file_named_before_the_text() {
     .await;
     let grep = nav
         .grep_for_agent("src/occt.cc mesh", false, |_| false)
-        .await;
+        .await
+        .unwrap();
     assert!(
         grep.contains("src/occt.cc") && !grep.contains("src/view.ts"),
         "{grep}"
     );
-    let grep = nav.grep_for_agent("occt.cc mesh", false, |_| false).await;
+    let grep = nav
+        .grep_for_agent("occt.cc mesh", false, |_| false)
+        .await
+        .unwrap();
     assert!(
         grep.contains("src/occt.cc") && !grep.contains("src/view.ts"),
         "{grep}"
@@ -764,7 +791,10 @@ async fn an_agents_search_never_shows_a_guideline_file() {
         ("src/token.ts", "export const resolveToken = 1;\n"),
     ])
     .await;
-    let grep = nav.grep_for_agent("resolveToken", false, guideline).await;
+    let grep = nav
+        .grep_for_agent("resolveToken", false, guideline)
+        .await
+        .unwrap();
     let multi = nav
         .multi_grep_for_agent(
             &["resolveToken".into(), "resolve_token".into()],
@@ -779,7 +809,10 @@ async fn an_agents_search_never_shows_a_guideline_file() {
             "{found}"
         );
     }
-    let unhidden = nav.grep_for_agent("resolveToken", false, |_| false).await;
+    let unhidden = nav
+        .grep_for_agent("resolveToken", false, |_| false)
+        .await
+        .unwrap();
     assert!(
         unhidden.contains("AGENTS.md"),
         "the files are there to find: {unhidden}"
@@ -795,22 +828,11 @@ async fn an_agents_search_never_shows_a_guideline_file() {
 async fn a_merge_breaks_what_the_base_removed_or_changed_the_head_of() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
     let body = |name: &str, params: &str, result: &str| {
         format!("export function {name}({params}) {{\n  return {result};\n}}\n")
     };
     let id = "id: string";
-    git(&["init", "-q", "-b", "main"]);
+    git(root, &["init", "-q", "-b", "main"]);
     let lib = [
         body("load", id, "id"),
         body("drop", id, "id"),
@@ -819,9 +841,9 @@ async fn a_merge_breaks_what_the_base_removed_or_changed_the_head_of() {
     .concat();
     let used = "import { load, drop, keep } from \"./lib\";\nexport const a = keep(\"1\");\n";
     write(root, &[("lib.ts", &lib), ("use.ts", used)]);
-    git(&["add", "."]);
-    git(&["commit", "-qm", "base"]);
-    let merge_base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let merge_base = git(root, &["rev-parse", "HEAD"]).trim().to_owned();
 
     // The base: `load` takes one more, `drop` is gone, `keep` only works differently.
     let theirs = [
@@ -829,18 +851,21 @@ async fn a_merge_breaks_what_the_base_removed_or_changed_the_head_of() {
         body("keep", id, "id.trim()"),
     ];
     write(root, &[("lib.ts", &theirs.concat())]);
-    git(&["commit", "-qam", "theirs"]);
-    let their_patch = git(&["diff", "--no-ext-diff", "--no-color", &merge_base, "main"]);
+    git(root, &["commit", "-qam", "theirs"]);
+    let their_patch = git(
+        root,
+        &["diff", "--no-ext-diff", "--no-color", &merge_base, "main"],
+    );
 
     // The branch, from the merge base: three new lines that call all three.
-    git(&["checkout", "-qb", "work", &merge_base]);
+    git(root, &["checkout", "-qb", "work", &merge_base]);
     let more = "export const b = load(\"2\");\nexport const c = drop(\"3\");\nexport const d = keep(\"4\");\n";
     write(root, &[("use.ts", &format!("{used}{more}"))]);
-    git(&["commit", "-qam", "ours"]);
-    let patch = git(&["diff", "--no-ext-diff", "--no-color", &merge_base]);
+    git(root, &["commit", "-qam", "ours"]);
+    let patch = git(root, &["diff", "--no-ext-diff", "--no-color", &merge_base]);
 
     let nav = Navigator::open(root, &merge_base).await.unwrap();
-    let breaks = nav.merge_breaks(&patch, &their_patch, "main").await;
+    let breaks = json!(nav.merge_breaks(&patch, &their_patch, "main").await);
     let found: Vec<(&str, bool, String)> = breaks["symbols"]
         .as_array()
         .unwrap()
@@ -872,29 +897,12 @@ async fn changed_repo(
 ) -> (tempfile::TempDir, Navigator, String) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
-        String::from_utf8(out.stdout).unwrap()
-    };
-    git(&["init", "-q"]);
+    git(root, &["init", "-q"]);
     write(root, before);
-    git(&["add", "."]);
-    git(&["commit", "-qm", "base"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
     write(root, after);
-    let patch = git(&["diff", "--no-color", "--no-ext-diff", "HEAD"]);
+    let patch = git(root, &["diff", "--no-color", "--no-ext-diff", "HEAD"]);
     let nav = Navigator::open(root, "HEAD").await.unwrap();
     (dir, nav, patch)
 }
@@ -1077,74 +1085,33 @@ async fn a_body_only_change_is_said_in_a_line() {
 
 #[tokio::test]
 async fn the_old_side_comes_from_the_merge_base() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let git = |args: &[&str]| {
-        let ok = Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(root)
-            .status()
-            .unwrap();
-        assert!(ok.success());
-    };
-    git(&["init", "-q"]);
     let keep = "keep();\n".repeat(7);
-    write(
-        root,
-        &[(
-            "a.ts",
-            &format!("function foo(a, b) {{}}\nfoo(a, b);\n{keep}"),
-        )],
-    );
-    git(&["add", "."]);
-    git(&["commit", "-qm", "base"]);
-    write(
-        root,
-        &[(
-            "a.ts",
-            &format!("function foo(a, b) {{}}\nfoo(\n  a,\n  b,\n);\n{keep}"),
-        )],
-    );
-    let out = Command::new("git")
-        .args(["diff", "--no-color", "--no-ext-diff", "HEAD"])
-        .current_dir(root)
-        .output()
-        .unwrap();
-    let patch = String::from_utf8(out.stdout).unwrap();
-    let nav = Navigator::open(root, "HEAD").await.unwrap();
+    let before = format!("function foo(a, b) {{}}\nfoo(a, b);\n{keep}");
+    let after = format!("function foo(a, b) {{}}\nfoo(\n  a,\n  b,\n);\n{keep}");
+    let (_dir, nav, patch) = changed_repo(&[("a.ts", &before)], &[("a.ts", &after)]).await;
 
     let d = nav.token_diff("a.ts", &patch).await;
     assert_eq!(d["noise"], json!([["commas"]]));
     assert_eq!(nav.token_diff("missing.ts", &patch).await, Value::Null);
-    let noise = nav.noise_hunks(&patch, &["commas"]).await;
+    let noise = nav.noise_hunks(&patch, &[Noise::Commas]).await;
     assert_eq!(
         noise
             .get("a.ts")
             .map(|h| h.iter().copied().collect::<Vec<_>>()),
         Some(vec![0])
     );
-    assert_eq!(nav.noise_hunks(&patch, &["layout"]).await.len(), 0);
+    assert_eq!(nav.noise_hunks(&patch, &[Noise::Layout]).await.len(), 0);
     // The page, the noise and the rating read one comparison of a file, kept with its patch.
-    let kept = |nav: &Navigator| {
-        let info = nav.diff_info(&patch);
-        let diffs = nit_app::sync::lock(&info.token_diffs);
-        diffs.get("a.ts").cloned().flatten().unwrap()
-    };
-    let first = kept(&nav);
+    let info = nav.diff_info(&patch).await;
+    let first = info.token_diffs.get("a.ts").await.flatten().unwrap();
     assert_eq!(
         nav.moved_lines(&["a.ts", "missing.ts"], &patch).await,
         [0, 0]
     );
-    nav.noise_hunks(&patch, &["imports"]).await;
-    assert!(Arc::ptr_eq(&first, &kept(&nav)));
+    nav.noise_hunks(&patch, &[Noise::Imports]).await;
+    let again = nav.diff_info(&patch).await;
+    let kept = again.token_diffs.get("a.ts").await.flatten().unwrap();
+    assert!(Arc::ptr_eq(&first, &kept));
 
     let s = nav.symbols("a.ts", None, true).await;
     assert_eq!(
@@ -1153,9 +1120,10 @@ async fn the_old_side_comes_from_the_merge_base() {
     );
     assert_eq!(nav.symbols("a.ts", None, false).await["old"], Value::Null);
     // On the old side, the definition is read from the merge base.
-    let d = &nav
-        .definition("foo", "a.ts", Side::Deletions, 2, &patch)
-        .await[0];
+    let d = &json!(
+        nav.definition("foo", "a.ts", Side::Deletions, 2, &patch)
+            .await
+    )[0];
     assert_eq!((at(d), &d["inDiff"]), ("a.ts:1:9".into(), &json!(true)));
 }
 
@@ -1176,9 +1144,10 @@ const IMPORTS: [(&str, &str); 7] = [
 async fn go_to_definition_follows_imports() {
     let (_dir, nav) = repo(&IMPORTS).await;
     let first = async |name: &str| {
-        let r = &nav
-            .definition(name, "src/use.ts", Side::Additions, 5, "")
-            .await[0];
+        let r = &json!(
+            nav.definition(name, "src/use.ts", Side::Additions, 5, "")
+                .await
+        )[0];
         format!(
             "{}:{} {}",
             r["path"].as_str().unwrap(),
@@ -1326,7 +1295,7 @@ fn the_outline_says_which_module_level_declarations_are_exported() {
         parsed(path, source)
             .outline()
             .iter()
-            .map(super::symbol_json)
+            .map(super::search::symbol_json)
             .collect()
     };
     let got: serde_json::Map<String, Value> = outline("a.ts", source)
@@ -1419,13 +1388,15 @@ async fn a_local_shadows_an_import_but_not_a_member() {
         ),
     ])
     .await;
-    let local = nav
-        .definition("helper", "b.ts", Side::Additions, 5, "")
-        .await;
+    let local = json!(
+        nav.definition("helper", "b.ts", Side::Additions, 5, "")
+            .await
+    );
     assert_eq!(places(&local), ["b.ts:3:8"]);
-    let member = nav
-        .definition("helper", "b.ts", Side::Additions, 4, "")
-        .await;
+    let member = json!(
+        nav.definition("helper", "b.ts", Side::Additions, 4, "")
+            .await
+    );
     assert!(
         places(&member).iter().all(|p| p.starts_with("a.ts")),
         "{member}"
@@ -1449,7 +1420,9 @@ async fn a_name_leads_to_its_own_language_before_another_and_never_from_code_to_
     ])
     .await;
     let from = async |name: &str, path: &str, line: u32| {
-        places(&nav.definition(name, path, Side::Additions, line, "").await)
+        places(&json!(
+            nav.definition(name, path, Side::Additions, line, "").await
+        ))
     };
     assert!(
         from("body", "main.rs", 3).await.is_empty(),
@@ -1557,7 +1530,7 @@ async fn a_class_the_change_stops_building_for_some_cases_is_read_where_it_is_ch
 
 #[test]
 fn words_of_a_language_nit_has_no_grammar_for_have_utf16_columns() {
-    let words = super::words_in;
+    let words = super::parsed::words_in;
     let at = |name: &str, col| (name.to_owned(), col);
     assert_eq!(
         words("  a.foo-bar_2 = 3x;"),
@@ -1591,4 +1564,14 @@ async fn a_file_written_since_it_was_read_is_read_again() {
     );
     let now = nav.parsed("src/token.ts", Side::Additions).await.unwrap();
     assert_eq!(lines(now), 1);
+}
+
+/// A search with nothing to find is an empty page with no `next`, and says a regex error only
+/// when there was one.
+#[test]
+fn an_empty_search_is_an_empty_page() {
+    assert_eq!(
+        json!(super::search::SearchResult::default()),
+        json!({"matches": [], "truncated": false, "next": null})
+    );
 }

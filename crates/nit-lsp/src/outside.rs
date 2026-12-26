@@ -143,8 +143,10 @@ fn node(path: &Path, p: &[&str]) -> Option<Outside> {
     Some(found(package, version))
 }
 
-/// The installed version of `module` in `site`, from its `.dist-info` folder.
-fn dist_version(site: &Path, module: &str) -> Option<String> {
+/// The version of the Python module `module` that `site` (a `site-packages`) has installed,
+/// from its `.dist-info` folder.
+#[must_use]
+pub fn dist_version(site: &Path, module: &str) -> Option<String> {
     let want = module.to_lowercase().replace('-', "_");
     std::fs::read_dir(site).ok()?.flatten().find_map(|e| {
         let name = e.file_name().to_str()?.to_owned();

@@ -9,16 +9,15 @@ import { keyLabel } from "./keys";
 export function Tooltip({
   label,
   keys,
+  action,
   side = "bottom",
   children,
-}: {
+}: Hint & {
   label: string;
-  keys?: string;
   side?: "top" | "bottom" | "right";
   children: ReactElement<Record<string, unknown>>;
 }) {
-  // A button's key is an action's: after a rebind, the hint shows the key you chose.
-  const shown = useBinding(keys);
+  const shown = useHintKey({ keys, action });
   return (
     // Esc isn't a hint's to take: it goes on to what is open under it (a panel, the composer).
     <BaseTooltip.Root
@@ -48,12 +47,10 @@ export const TooltipProvider = ({ children }: { children: ReactNode }) => (
 
 /**
  * A key, with an edge round it: a sequence ("g d") is a key for each step, with "then" between. `quiet` draws the
- * label alone, for a hint in a row. With `bound`, `k` is an action's default key and the key you
- * bound to it shows instead.
+ * label alone, for a hint in a row. `k` is a key as written; `action` names an action, and the key it has now shows.
  */
-export function Kbd({ k, quiet = false, bound = false }: { k: string; quiet?: boolean; bound?: boolean }) {
-  const yours = useBinding(bound ? k : undefined);
-  const shown = bound ? yours : k;
+export function Kbd({ k, action, quiet = false }: { k?: string; action?: string; quiet?: boolean }) {
+  const shown = useHintKey({ keys: k, action });
   if (!shown) return null;
   const label = keyLabel(shown);
   const cap = `inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-chip px-1 font-sans text-micro font-medium ${
@@ -82,29 +79,26 @@ export function Kbd({ k, quiet = false, bound = false }: { k: string; quiet?: bo
 }
 
 /**
- * Which key a hint shows for an action's default key: yours if you bound another, none if you
- * unbound it. The keybinding service answers (shared/services/keybinding-service.tsx); a page without it,
- * or a test, shows keys as written.
+ * A hint's key: `keys` for a key no action owns (Esc, Enter in a box), as written; `action` for an
+ * action's, by its id, so the hint shows the key you bound to it, or none if you unbound it.
  */
-type BindingResolver = (k: string) => string | undefined;
+export type Hint = { keys?: string; action?: string };
 
-/** The resolver, and the keys it answers for: new keys are a new value, so every hint draws again. */
-const BindingContext = createContext<{ resolve: BindingResolver; keys: unknown }>({ resolve: (k) => k, keys: null });
+/** An action's keys now. The keybinding service answers (shared/services/keybinding-service.tsx). */
+type KeysOf = (action: string) => readonly string[];
 
-export function BindingProvider({
-  resolve,
-  keys,
-  children,
-}: {
-  resolve: BindingResolver;
-  keys: unknown;
-  children: ReactNode;
-}) {
-  return <BindingContext value={{ resolve, keys }}>{children}</BindingContext>;
+/**
+ * The answer, and the keys it answers for: new keys are a new value, so every hint draws again. A page
+ * without the service, or a test, shows no key for an action.
+ */
+const BindingContext = createContext<{ keysOf: KeysOf; keys: unknown }>({ keysOf: () => [], keys: null });
+
+export function BindingProvider({ keysOf, keys, children }: { keysOf: KeysOf; keys: unknown; children: ReactNode }) {
+  return <BindingContext value={{ keysOf, keys }}>{children}</BindingContext>;
 }
 
-/** The key a hint shows when it is written with an action's default key ("f", "Mod+\\"). */
-export function useBinding(k: string | undefined): string | undefined {
-  const { resolve } = use(BindingContext);
-  return k ? resolve(k) : k;
+/** The key a hint shows. */
+export function useHintKey({ keys, action }: Hint): string | undefined {
+  const { keysOf } = use(BindingContext);
+  return keys ?? (action ? keysOf(action)[0] : undefined);
 }

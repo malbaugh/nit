@@ -1,16 +1,14 @@
 import { useState } from "react";
-import { mergeSteps, type StepState } from "~/modules/comments/review";
 import { INavigationService } from "~/modules/review/navigation-service";
-import { useMergeCheck } from "~/shared/server/query";
-import type { Check, CheckAnnotation, GitHubState } from "~/shared/server/types";
+import { counted } from "~/shared/lib/words";
+import type { Check, CheckAnnotation } from "~/shared/server/github";
 import { useService } from "~/shared/state/service";
-import { getState, setState } from "~/shared/state/state";
+import { type ReadyGitHub, setState } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { Check as CheckMark, GitMerge, OpenNewWindow, Xmark } from "~/ui/icons";
 import { Spinner } from "~/ui/marks";
+import { mergeSteps, type StepState, useMergeCheck } from "../merge-steps";
 import { MyReviewLine, usePendingCount } from "./ReviewSubmit";
-
-type Ready = Extract<GitHubState, { status: "ready" }>;
 
 const NODE: Record<StepState, string> = {
   done: "text-green",
@@ -31,7 +29,7 @@ const NAME = { checks: "Checks", review: "Review", merge: "Merge" };
  * last: the checks, the review, and the merge itself, a hairline between. Each says how it stands and
  * holds what there is to do about it.
  */
-export function MergeTrack({ gh }: { gh: Ready }) {
+export function MergeTrack({ gh }: { gh: ReadyGitHub }) {
   const merge = useMergeCheck();
   return (
     <ol aria-label="Merge steps">
@@ -133,7 +131,7 @@ function Checks({ checks, annotations }: { checks: Check[]; annotations: CheckAn
                   className="shrink-0 text-caption text-ink-3 tabular-nums hover:text-ink hover:underline"
                   onClick={() => navigation.openLocation({ path: lines[0].path, line: lines[0].start })}
                 >
-                  {lines.length} {lines.length === 1 ? "line" : "lines"}
+                  {counted(lines.length, "line")}
                 </button>
               ) : null}
             </li>
@@ -154,7 +152,7 @@ function Checks({ checks, annotations }: { checks: Check[]; annotations: CheckAn
 }
 
 /** Your part of the review: what you said on GitHub, and what is still to be sent. */
-function YourReview({ gh }: { gh: Ready }) {
+function YourReview({ gh }: { gh: ReadyGitHub }) {
   const pending = usePendingCount();
   const isOpen = gh.pr.state === "OPEN";
   return (
@@ -162,7 +160,7 @@ function YourReview({ gh }: { gh: Ready }) {
       <MyReviewLine gh={gh} />
       {isOpen && pending ? (
         <Button size="sm" className="mt-1.5" onClick={() => setState({ submitOpen: true })}>
-          Submit {pending} pending {pending === 1 ? "comment" : "comments"}
+          Submit {counted(pending, "pending comment")}
         </Button>
       ) : null}
     </section>
@@ -170,7 +168,7 @@ function YourReview({ gh }: { gh: Ready }) {
 }
 
 /** What merging would do, worked out here before anyone merges. */
-function Merging({ gh }: { gh: Ready }) {
+function Merging({ gh }: { gh: ReadyGitHub }) {
   const navigation = useService(INavigationService);
   const merge = useMergeCheck();
   const conflicts = merge?.conflicts ?? [];
@@ -180,7 +178,7 @@ function Merging({ gh }: { gh: Ready }) {
     return (
       <p className="text-caption text-ink-3">
         No conflicts with {base}
-        {merge.behind ? `, ${merge.behind} ${merge.behind === 1 ? "commit" : "commits"} ahead of this branch` : ""}
+        {merge.behind ? `, ${counted(merge.behind, "commit")} ahead of this branch` : ""}
       </p>
     );
   return (
@@ -189,11 +187,7 @@ function Merging({ gh }: { gh: Ready }) {
         <li key={c.path}>
           <button
             type="button"
-            onClick={() => {
-              const index = getState().files.findIndex((f) => f.name === c.path);
-              if (index === -1) navigation.openLocation({ path: c.path, line: 1 });
-              else navigation.goToFile(index);
-            }}
+            onClick={() => navigation.openPath(c.path)}
             className="-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center rounded-control px-1.5 text-left text-body text-ink-2 hover:bg-hover hover:text-ink"
           >
             <span className="truncate">{c.path}</span>

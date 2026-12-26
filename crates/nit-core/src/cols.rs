@@ -20,6 +20,15 @@ pub(crate) fn utf16_col(source: &str, byte: usize, point: Point) -> u32 {
     }
 }
 
+/// `text`'s length in UTF-16 units.
+pub(crate) fn utf16_len(text: &str) -> u32 {
+    to_u32(if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    })
+}
+
 /// The UTF-16 offset of byte offset `byte` in `line`.
 pub(crate) fn utf16_at(line: &str, byte: usize) -> u32 {
     match line.get(..byte) {

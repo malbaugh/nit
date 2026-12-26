@@ -1,4 +1,4 @@
-import type { Browser } from "@e2e-dev/web";
+import type { Page } from "@playwright/test";
 import { expect, lines, newLine, test } from "../test.ts";
 
 const pay = (n: number) => `export const pay${n} = ${n};`;
@@ -9,15 +9,15 @@ const feat = {
 };
 
 /** Every answer takes a moment, and the `late` ones longer: what isn't waited for or kept a place moves the page. */
-const slowly = (browser: Browser, late: RegExp) =>
-  browser.route(/\/api\/(?!live)/, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, late.test(route.request.url) ? 200 : 20));
+const slowly = (page: Page, late: RegExp) =>
+  page.route(/\/api\/(?!live)/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, late.test(route.request().url()) ? 200 : 20));
     await route.continue();
   });
 
 /** How far things have moved on the page since it opened, as the browser counts it, and what did. */
-const shifts = (browser: Browser) =>
-  browser.evaluate(
+const shifts = (page: Page) =>
+  page.evaluate(
     () =>
       new Promise<{ total: number; moved: string[] }>((done) => {
         type Shift = PerformanceEntry & { value: number; sources: { node: Node | null }[] };
@@ -42,9 +42,7 @@ const STILL = { total: 0, moved: [] };
 test("nothing moves as a review you were in opens again, on its Overview or a file with comments", async ({
   shop,
   github,
-  app,
-  screen,
-  browser,
+  page,
 }) => {
   const repo = shop.repo(base, feat);
   github.description = "**Totals** round once.\n\n```ts\nconst total: number = 1;\n```";
@@ -56,41 +54,34 @@ test("nothing moves as a review you were in opens again, on its Overview or a fi
     author: "ann",
   });
   await shop.review(repo);
-  const review = await browser.evaluate(() => location.origin + location.pathname);
-  await slowly(browser, /rating|github|pull/);
+  const review = await page.evaluate(() => location.origin + location.pathname);
+  await slowly(page, /rating|github|pull/);
 
-  await app.open(`${review}?panel=pr`);
-  await expect(screen.getByRole("region", { name: "Review effort" })).toContainText("refund.ts");
-  expect(await shifts(browser)).toEqual(STILL);
+  await page.goto(`${review}?panel=pr`);
+  await expect(page.getByRole("region", { name: "Review effort" })).toContainText("refund.ts");
+  expect(await shifts(page)).toEqual(STILL);
 
-  await app.open(`${review}?file=src/pay.ts&line=300`);
-  await expect(browser.locator("[data-message-layer]")).toContainText("It reads twice.");
-  expect(await shifts(browser)).toEqual(STILL);
+  await page.goto(`${review}?file=src/pay.ts&line=300`);
+  await expect(page.locator("[data-message-layer]")).toContainText("It reads twice.");
+  expect(await shifts(page)).toEqual(STILL);
 });
 
-test("nothing moves as home opens, whatever is waiting for your review", async ({
-  shop,
-  github,
-  nit,
-  app,
-  screen,
-  browser,
-}) => {
+test("nothing moves as home opens, whatever is waiting for your review", async ({ shop, github, nit, page }) => {
   const repo = shop.repo(base, feat);
   github.waiting.push({ number: 21, title: "Totals round to cents" });
   await shop.review(repo);
-  await app.open(nit.url);
+  await page.goto(nit.url);
   // nit keeps what it read for 30 seconds, and a test before this one may have opened the Launchpad.
-  await screen.getByRole("button", { name: /^Refresh/ }).click();
-  const waiting = screen.getByRole("button", { name: /Totals round to cents #21/ });
+  await page.getByRole("button", { name: /^Refresh/ }).click();
+  const waiting = page.getByRole("button", { name: /Totals round to cents #21/ });
   await expect(waiting).toBeVisible();
 
   // What Refresh found is there on the next load too.
-  await app.open(nit.url);
+  await page.goto(nit.url);
   await expect(waiting).toBeVisible();
 
   // As the first time: nothing in the browser to draw it from.
-  await browser.evaluate(
+  await page.evaluate(
     () =>
       new Promise<null>((done, fail) => {
         const opening = indexedDB.open("nit");
@@ -102,23 +93,18 @@ test("nothing moves as home opens, whatever is waiting for your review", async (
         };
       }),
   );
-  await slowly(browser, /waiting/);
-  await app.open(nit.url);
+  await slowly(page, /waiting/);
+  await page.goto(nit.url);
   await expect(waiting).toBeVisible();
-  expect(await shifts(browser)).toEqual(STILL);
+  expect(await shifts(page)).toEqual(STILL);
 });
 
-test("a link to a folded line has it on screen from the first frame with code", async ({
-  shop,
-  app,
-  screen,
-  browser,
-}) => {
+test("a link to a folded line has it on screen from the first frame with code", async ({ shop, page }) => {
   await shop.open(base, feat);
-  const review = await browser.evaluate(() => location.origin + location.pathname);
-  await slowly(browser, /file|symbols/);
+  const review = await page.evaluate(() => location.origin + location.pathname);
+  await slowly(page, /file|symbols/);
   // After each painted frame with code in it, whether line 600 is one on screen.
-  await browser.addInitScript(() => {
+  await page.addInitScript(() => {
     const frames: boolean[] = [];
     Object.assign(window, { frames });
     const painted = new MessageChannel();
@@ -136,17 +122,17 @@ test("a link to a folded line has it on screen from the first frame with code", 
     };
     requestAnimationFrame(step);
   });
-  await app.open(`${review}?file=src/pay.ts&line=600`);
-  await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("pay.ts");
-  await expect(newLine(browser, 600)).toBeVisible();
-  const frames = await browser.evaluate(() => (window as unknown as { frames: boolean[] }).frames);
+  await page.goto(`${review}?file=src/pay.ts&line=600`);
+  await expect(page.getByRole("navigation", { name: "File path" })).toContainText("pay.ts");
+  await expect(newLine(page, 600)).toBeVisible();
+  const frames = await page.evaluate(() => (window as unknown as { frames: boolean[] }).frames);
   expect(frames.length).toBeGreaterThan(0);
   expect(frames).not.toContain(false);
 });
 
 /** Notes what `say` reads from the page after each painted frame, once until it changes. */
-const noteFrames = (browser: Browser, say: string) =>
-  browser.evaluate((say) => {
+const noteFrames = (page: Page, say: string) =>
+  page.evaluate((say) => {
     const read = new Function(`return ${say}`) as () => string;
     const noted: string[] = [];
     Object.assign(window, { noted });
@@ -162,12 +148,11 @@ const noteFrames = (browser: Browser, say: string) =>
     requestAnimationFrame(step);
     return null;
   }, say);
-const noted = (browser: Browser) => browser.evaluate(() => (window as unknown as { noted: string[] }).noted);
+const noted = (page: Page) => page.evaluate(() => (window as unknown as { noted: string[] }).noted);
 
 test("a file opened for the first time is drawn once, with what changed inside its lines marked", async ({
   shop,
-  screen,
-  browser,
+  page,
 }) => {
   const names = Array.from({ length: 9 }, (_, i) => `src/part${i}.ts`);
   const part = (total: string) =>
@@ -176,10 +161,10 @@ test("a file opened for the first time is drawn once, with what changed inside i
     Object.fromEntries(names.map((n) => [n, part("total")])),
     Object.fromEntries(names.map((n) => [n, part("amount")])),
   );
-  await expect(newLine(browser, 2)).toBeVisible();
-  await slowly(browser, /never/);
+  await expect(newLine(page, 2)).toBeVisible();
+  await slowly(page, /never/);
   await noteFrames(
-    browser,
+    page,
     `(() => {
       const root = document.querySelector("[data-diff-scroll] diffs-container")?.shadowRoot;
       const path = document.querySelector('nav[aria-label="File path"]')?.textContent;
@@ -187,44 +172,40 @@ test("a file opened for the first time is drawn once, with what changed inside i
     })()`,
   );
   // Neither the next file nor the one before, which nit has read ahead.
-  await screen.getByRole("treeitem", { name: /part5/ }).click();
-  await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("part5.ts");
-  await expect.poll(async () => (await noted(browser)).length).toBeGreaterThan(1);
+  await page.getByRole("treeitem", { name: /part5/ }).click();
+  await expect(page.getByRole("navigation", { name: "File path" })).toContainText("part5.ts");
+  await expect.poll(async () => (await noted(page)).length).toBeGreaterThan(1);
   await new Promise((resolve) => setTimeout(resolve, 300));
-  const frames = await noted(browser);
+  const frames = await noted(page);
   expect(frames).toHaveLength(2);
   expect(frames[1]).toMatch(/part5\.ts.* 8 [1-9]/);
 });
 
-test("Settings opens over a review drawn, with nothing coming in after", async ({ shop, screen, browser }) => {
+test("Settings opens over a review drawn, with nothing coming in after", async ({ shop, page }) => {
   await shop.open(base, feat);
   // Its answers are asked for once the page has nothing better to do.
   const isAsked = () =>
-    browser.evaluate(() => performance.getEntriesByType("resource").some((r) => /settings\/github/.test(r.name)));
+    page.evaluate(() => performance.getEntriesByType("resource").some((r) => /settings\/github/.test(r.name)));
   await expect.poll(isAsked).toBe(true);
-  await slowly(browser, /auth|account/);
+  await slowly(page, /auth|account/);
   await noteFrames(
-    browser,
+    page,
     `document.querySelector('[role="dialog"][aria-label="Settings"], [role="dialog"]')?.textContent.slice(0, 400) ?? ""`,
   );
-  await browser.keyboard.press("Meta+,");
-  await expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  await page.keyboard.press("Meta+,");
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
   await new Promise((resolve) => setTimeout(resolve, 500));
-  expect((await noted(browser)).filter(Boolean)).toHaveLength(1);
+  expect((await noted(page)).filter(Boolean)).toHaveLength(1);
 });
 
-test("the go-to box doesn't shrink and grow again while its first search is on the way", async ({
-  shop,
-  screen,
-  browser,
-}) => {
+test("the go-to box doesn't shrink and grow again while its first search is on the way", async ({ shop, page }) => {
   await shop.open(base, feat);
-  await slowly(browser, /files|search|definition/);
-  await browser.keyboard.press("Meta+K");
-  const list = browser.locator("#palette-list");
+  await slowly(page, /files|search|definition/);
+  await page.keyboard.press("Meta+K");
+  const list = page.locator("#palette-list");
   await expect(list).toBeVisible();
   // Each height it is painted at, once until it changes.
-  await browser.evaluate(() => {
+  await page.evaluate(() => {
     const heights: number[] = [];
     Object.assign(window, { heights });
     const painted = new MessageChannel();
@@ -239,8 +220,8 @@ test("the go-to box doesn't shrink and grow again while its first search is on t
     requestAnimationFrame(step);
     return null;
   });
-  await screen.getByRole("combobox").fill("pay1");
+  await page.getByRole("combobox").fill("pay1");
   await expect(list).toContainText("In the code");
-  const heights = await browser.evaluate(() => (window as unknown as { heights: number[] }).heights);
+  const heights = await page.evaluate(() => (window as unknown as { heights: number[] }).heights);
   expect(heights.length).toBeLessThanOrEqual(2);
 });

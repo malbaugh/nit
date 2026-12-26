@@ -1,24 +1,16 @@
+import { Effect } from "effect";
+import { isWaiting, orderFindings } from "~/modules/comments/drafts";
 import type { IDraftsService } from "~/modules/comments/drafts-service";
-import { isWaiting, orderFindings } from "~/modules/comments/drafts-service";
-import type { AgentEventHandler } from "~/modules/review/live-service";
 import { type INavigationService, NO_PANEL } from "~/modules/review/navigation-service";
-import { currentFileOf, type IReviewService } from "~/modules/review/review-service";
+import { currentFileOf, type IReviewService, type LineRange } from "~/modules/review/review-service";
 import { noop } from "~/shared/lib/lifecycle";
-import type { api as Api } from "~/shared/server/api";
-import {
-  type AgentEvent,
-  type AskThread,
-  CODEX_KEY_ERROR,
-  CODEX_SIGN_IN_ERROR,
-  type Draft,
-  GITHUB_SIGN_IN_ERROR,
-  type Job,
-  type Lens,
-  SIGN_IN_ERROR,
-} from "~/shared/server/types";
+import { counted, roundFrom } from "~/shared/lib/words";
+import type { api as Api, NotStarted } from "~/shared/server/api";
+import type { AskThread, Draft, Job, JobKind, Lens, LiveEvent } from "~/shared/server/wire";
 import { isFilesPanelShown } from "~/shared/services/layout-service";
 import type { INotificationService } from "~/shared/services/notification-service";
 import type { IPreferencesService } from "~/shared/services/preferences-service";
+import { atSettings, paneShown } from "~/shared/sheets";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
 import type { State } from "~/shared/state/state";
@@ -29,7 +21,10 @@ import { sayAiNotStarted } from "./license-service";
  * Claude's jobs: the co-review of the whole diff, the reading guide, and questions about lines,
  * each followed on the live stream until it ends.
  */
-export interface IJobService extends AgentEventHandler {
+export interface IJobService {
+  /** The connection is (back) up: pick its state up again, so nothing said while away is missed. */
+  catchUp(): void;
+  handleEvent(event: LiveEvent): void;
   /** Claude arranges the files into chapters, in the order to read them. */
   guide(): Promise<void>;
   /**
@@ -48,6 +43,10 @@ export interface IJobService extends AgentEventHandler {
   startAsk(): void;
   /** Sends the question; a follow-up continues the same conversation. */
   ask(question: string, lines?: State["asking"]): Promise<void>;
+  /** The current conversation about exactly these lines, if there is one (outdated ones aren't). */
+  findAskAt(at: ({ path: string } & LineRange) | null): AskThread | undefined;
+  /** Forgets a conversation. */
+  deleteAsk(id: string): void;
   /** Turns an answer into your draft comment on the same lines, open to edit. */
   commentFromAnswer(answer: string): void;
   /**
@@ -67,14 +66,14 @@ export interface IJobService extends AgentEventHandler {
 export const IJobService = createServiceId<IJobService>("jobService");
 
 /** What the service asks of nit's server. */
-export type JobApi = Pick<typeof Api, "job" | "asks" | "guide" | "learn" | "coreview" | "ask">;
+export type JobApi = Pick<typeof Api, "job" | "asks" | "guide" | "learn" | "coreview" | "ask" | "deleteAsk">;
 
 export class JobService implements IJobService {
   constructor(
     private readonly _state: IStore<State>,
     private readonly _api: JobApi,
     private readonly _notifications: INotificationService,
-    private readonly _review: Pick<IReviewService, "loadReview" | "getSelection" | "findAskAt">,
+    private readonly _review: Pick<IReviewService, "loadReview" | "getSelection">,
     private readonly _drafts: Pick<IDraftsService, "focusDraft" | "startComment" | "updateDraft" | "replaceDraft">,
     private readonly _navigation: Pick<INavigationService, "goToLine" | "openLocation">,
     private readonly _license: ILicenseService,
@@ -90,46 +89,40 @@ export class JobService implements IJobService {
     const path = selection.side === "deletions" ? (file.prevName ?? file.name) : file.name;
     this._state.set({ asking: { path, side: selection.side, start: selection.start, end: selection.end }, peek: null });
   };
-  readonly guide = async () => {
-    try {
-      const { job } = await this._api.guide();
-      // The order arrives in the file list, and its foot says it is being made: the list is shown.
-      this._started(job, this._showingFileList());
-    } catch (error) {
-      this._sayNotStarted(error, "Couldn't start the guide.");
-    }
-  };
-  readonly learn = async () => {
+  readonly guide = () =>
+    Effect.runPromise(
+      this._api.guide().pipe(
+        // The order arrives in the file list, and its foot says it is being made: the list is shown.
+        Effect.map(({ job }) => this._started(job, this._showingFileList())),
+        this._orSay("Couldn't start the guide."),
+      ),
+    );
+  readonly learn = () => {
     // Reading GitHub comes first and takes a while.
     this._notifications.notify("Reading the last 50 merged pull requests…");
-    try {
-      const { job } = await this._api.learn();
-      this._started(job);
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith(GITHUB_SIGN_IN_ERROR))
-        return this._notifications.notify("Sign in to GitHub to read past reviews.", {
-          label: "Sign in",
-          run: () => this._state.set({ settingsOpen: true, settingsSection: "github" }),
-        });
-      this._sayNotStarted(error, "Couldn't read past reviews.");
-    }
+    return Effect.runPromise(
+      this._api.learn().pipe(
+        Effect.map(({ job }) => this._started(job)),
+        Effect.catchTag("NeedsGitHub", () => Effect.sync(() => this._askForGitHub())),
+        this._orSay("Couldn't read past reviews."),
+      ),
+    );
   };
-  readonly coreview = async (lens: Lens = "general", scope: "new" | "all" = "new") => {
-    try {
-      const { job } = await this._api.coreview(lens, scope);
-      // Its progress is in the AI panel: shown in place of whatever panel the click came from.
-      this._started(job, { ...NO_PANEL, reviewOpen: false, agentOpen: true, peopleOpen: false });
-    } catch (error) {
-      this._sayNotStarted(error, "Couldn't start the co-review.");
-    }
-  };
+  readonly coreview = (lens: Lens = "general", scope: "new" | "all" = "new") =>
+    Effect.runPromise(
+      this._api.coreview(lens, scope).pipe(
+        // Its progress is in the AI panel: shown in place of whatever panel the click came from.
+        Effect.map(({ job }) => this._started(job, (s) => ({ ...NO_PANEL, ...paneShown(s, "ai") }))),
+        this._orSay("Couldn't start the co-review."),
+      ),
+    );
 
   catchUp() {
     // Through the job handler, so a job that ended while the connection was down still finishes here.
     void this._api.job().then(({ job }) => job && this._onJob(job), noop);
   }
 
-  handleEvent(event: AgentEvent) {
+  handleEvent(event: LiveEvent) {
     if (event.type === "job") return this._onJob(event.job);
     if (event.type === "delta")
       this._state.set((s) =>
@@ -142,7 +135,7 @@ export class JobService implements IJobService {
       .get()
       .files.findIndex((f) => (thread.side === "deletions" ? (f.prevName ?? f.name) : f.name) === thread.path);
     if (index === -1) return this._notifications.error(`${thread.path} isn't in this review any more.`);
-    this._state.set({ agentOpen: false });
+    this._state.set({ beside: null });
     void this._navigation.goToLine(index, thread.side, thread.end);
     this._state.set({
       asking: { path: thread.path, side: thread.side, start: thread.start, end: thread.end, thread: thread.id },
@@ -159,7 +152,7 @@ export class JobService implements IJobService {
     const s = this._state.get();
     const previous = s.job;
     const followUp =
-      this._review.findAskAt(at)?.sessionId ??
+      this.findAskAt(at)?.sessionId ??
       (previous?.kind === "ask" &&
       previous.at &&
       previous.at.path === at.path &&
@@ -168,12 +161,26 @@ export class JobService implements IJobService {
       !s.asks.some((t) => t.outdated && t.sessionId === previous.sessionId)
         ? previous.sessionId
         : null);
-    try {
-      const { job } = await this._api.ask({ ...at, question, followUp });
-      this._started(job);
-    } catch (error) {
-      this._sayNotStarted(error, "Couldn't ask AI.");
-    }
+    await Effect.runPromise(
+      this._api.ask({ ...at, question, followUp }).pipe(
+        Effect.map(({ job }) => this._started(job)),
+        this._orSay("Couldn't ask AI."),
+      ),
+    );
+  }
+
+  findAskAt(at: ({ path: string } & LineRange) | null) {
+    if (!at) return undefined;
+    return this._state
+      .get()
+      .asks.find(
+        (t) => !t.outdated && t.path === at.path && t.side === at.side && t.start === at.start && t.end === at.end,
+      );
+  }
+
+  deleteAsk(id: string) {
+    this._state.set((s) => ({ asks: s.asks.filter((t) => t.id !== id) }));
+    this._api.deleteAsk(id).catch(() => this._notifications.error("Couldn't delete it. Is nit still running?"));
   }
 
   commentFromAnswer(answer: string) {
@@ -193,7 +200,14 @@ export class JobService implements IJobService {
     const draft = this._state.get().drafts.find((d) => d.id === id);
     if (!draft || !isWaiting(draft)) return;
     const waiting = orderFindings(this._state.get());
-    const next = waiting[(waiting.findIndex((d) => d.id === id) + 1) % waiting.length];
+    const next =
+      waiting[
+        roundFrom(
+          waiting.length,
+          waiting.findIndex((d) => d.id === id),
+          1,
+        )
+      ];
     this._drafts.replaceDraft({ ...draft, proposal: null });
     if (next && next.id !== id) this._drafts.focusDraft(next.id);
     else this._sayAnswered();
@@ -224,10 +238,10 @@ export class JobService implements IJobService {
   openCoReview() {
     const s = this._state.get();
     const waiting = orderFindings(s);
-    if (!waiting.length) return this._openPanel({ agentOpen: true, reviewOpen: false, peopleOpen: false });
+    if (!waiting.length) return this._state.set((s) => paneShown(s, "ai"));
     // From anywhere else it starts at the first; on the last it comes round again.
     const at = waiting.findIndex((d) => d.id === s.focused);
-    this._drafts.focusDraft(waiting[(at + 1) % waiting.length].id);
+    this._drafts.focusDraft(waiting[roundFrom(waiting.length, at, 1)].id);
   }
 
   /** Every finding has its answer: what you accepted is in your review, a click away. */
@@ -238,15 +252,10 @@ export class JobService implements IJobService {
       kept
         ? {
             label: `Review ${kept}`,
-            run: () => this._openPanel({ reviewOpen: true, agentOpen: false, peopleOpen: false }),
+            run: () => this._state.set((s) => paneShown(s, "comments")),
           }
         : undefined,
     );
-  }
-
-  /** The conflict view takes the whole page, with no panels: a panel opens over the review instead. */
-  private _openPanel(panel: Partial<State>) {
-    this._state.set((s) => ({ ...(s.view === "conflicts" ? { view: "review" as const } : {}), ...panel }));
   }
 
   /** The file list shown, as its toggle does it: over the code in a narrow window, beside it else. */
@@ -256,18 +265,16 @@ export class JobService implements IJobService {
     return s.narrow ? { overlay: "files" } : { sidebar: true };
   }
 
-  /** Claude needs signing in; `retry` reruns what failed once it is (modules/ai/ui/SignIn.tsx asks). */
-  private _askToSignIn(retry: (() => void) | null) {
-    this._state.set({ signIn: { retry } });
-  }
-
   private _openReviewerSettings() {
-    this._state.set({ settingsOpen: true, settingsSection: "reviewer" });
+    this._state.set(atSettings("ai"));
   }
 
   /** The job a request started, unless the live stream already brought it (and maybe its end). */
-  private _started(job: Job, patch: Partial<State> = {}) {
-    this._state.set((s) => (s.job?.id === job.id ? patch : { job, agentActivity: [], ...patch }));
+  private _started(job: Job, patch: Partial<State> | ((s: State) => Partial<State>) = {}) {
+    this._state.set((s) => {
+      const shown = typeof patch === "function" ? patch(s) : patch;
+      return s.job?.id === job.id ? shown : { job, agentActivity: [], ...shown };
+    });
   }
 
   private _onJob(job: Job) {
@@ -277,77 +284,97 @@ export class JobService implements IJobService {
     if (previous?.id === job.id && previous.state === "running" && job.state !== "running") void this._jobFinished(job);
   }
 
-  private async _jobFinished(job: Job) {
-    if (job.error === SIGN_IN_ERROR)
-      return this._askToSignIn(
-        job.kind === "review"
-          ? () => void this.coreview()
-          : job.kind === "guide"
-            ? () => void this.guide()
-            : job.kind === "learn"
-              ? () => void this.learn()
-              : // The same question about the same lines, wherever you are by then.
-                () => {
-                  if (!job.at) return;
-                  this._state.set({ asking: job.at, peek: null });
-                  void this.ask(job.question ?? "", job.at);
-                },
-      );
-    // An open ask box shows its own error.
-    if (job.state === "failed")
-      return job.kind === "ask" && this._state.get().asking
-        ? undefined
-        : job.error === CODEX_SIGN_IN_ERROR || job.error === CODEX_KEY_ERROR
-          ? this._notifications.notify(`${job.error} Run \`codex login\`, or add an OpenAI key.`, {
-              label: "Settings",
-              run: () => this._openReviewerSettings(),
-            })
-          : this._notifications.error(job.error ? `AI couldn't finish: ${job.error}` : "AI couldn't finish.");
-    // A finished answer is saved with its lines' conversation: fetch those to show it there.
-    if (job.kind === "ask" && job.state === "done")
-      return void this._api.asks().then((asks) => this._state.set({ asks }), noop);
-    if (job.kind === "guide" && job.state === "done") {
-      this._preferences.updatePreferences({ guided: true });
-      await this._review.loadReview(); // the guide comes with the review
-      // Shown where the list is; a list closed meanwhile would show nothing.
-      if (!isFilesPanelShown(this._state.get()))
-        this._notifications.notify("Reading order ready", {
-          label: "Show",
-          run: () => this._state.set(this._showingFileList()),
+  /** What each kind of job does again once Claude is signed in, and once it is done. */
+  private readonly _kinds: Record<JobKind, { retry(job: Job): void; done(job: Job): void | Promise<void> }> = {
+    review: {
+      retry: () => void this.coreview(),
+      done: async (job) => {
+        await this._review.loadReview(); // the proposals are drafts now
+        const report = job.report;
+        const read = report ? ` · read ${report.covered.length} of ${report.files} files` : "";
+        // An empty review is a result: what it covered is a click away.
+        if (!job.found)
+          return this._notifications.notify(`AI found nothing to raise${read}`, {
+            label: "What it checked",
+            run: () => this._state.set((s) => paneShown(s, "ai")),
+          });
+        this._notifications.notify(`AI proposed ${counted(job.found, "comment")}${read}`, {
+          label: "Review",
+          run: () => {
+            const first = orderFindings(this._state.get())[0];
+            // Answered meanwhile, from the code or the review sheet.
+            if (first) this._drafts.focusDraft(first.id);
+            else this._sayAnswered();
+          },
         });
-      return;
-    }
-    if (job.kind === "learn" && job.state === "done") {
-      if (!job.found) return this._notifications.notify("No problem came up in more than one pull request");
-      await this._review.loadReview(); // REVIEW.md is in the diff now
-      return this._notifications.notify(`Added ${job.found} ${job.found === 1 ? "rule" : "rules"} to REVIEW.md`, {
-        label: "Show",
-        // In the diff when it changed there; else the file as it is, which has the rules all the same.
-        run: () => this._navigation.openLocation({ path: "REVIEW.md", line: 1 }),
-      });
-    }
-    if (job.state === "stopped" || job.kind !== "review") return;
-    await this._review.loadReview(); // the proposals are drafts now
-    const report = job.report;
-    const read = report ? ` · read ${report.covered.length} of ${report.files} files` : "";
-    // An empty review is a result: what it covered is a click away.
-    if (!job.found)
-      return this._notifications.notify(`AI found nothing to raise${read}`, {
-        label: "What it checked",
-        run: () => this._openPanel({ agentOpen: true, reviewOpen: false, peopleOpen: false }),
-      });
-    this._notifications.notify(`AI proposed ${job.found} ${job.found === 1 ? "comment" : "comments"}${read}`, {
-      label: "Review",
-      run: () => {
-        const first = orderFindings(this._state.get())[0];
-        // Answered meanwhile, from the code or the review sheet.
-        if (first) this._drafts.focusDraft(first.id);
-        else this._sayAnswered();
       },
+    },
+    guide: {
+      retry: () => void this.guide(),
+      done: async () => {
+        this._preferences.updatePreferences({ guided: true });
+        await this._review.loadReview(); // the guide comes with the review
+        // Shown where the list is; a list closed meanwhile would show nothing.
+        if (!isFilesPanelShown(this._state.get()))
+          this._notifications.notify("Reading order ready", {
+            label: "Show",
+            run: () => this._state.set(this._showingFileList()),
+          });
+      },
+    },
+    learn: {
+      retry: () => void this.learn(),
+      done: async (job) => {
+        if (!job.found) return this._notifications.notify("No problem came up in more than one pull request");
+        await this._review.loadReview(); // REVIEW.md is in the diff now
+        this._notifications.notify(`Added ${counted(job.found, "rule")} to REVIEW.md`, {
+          label: "Show",
+          // In the diff when it changed there; else the file as it is, which has the rules all the same.
+          run: () => this._navigation.openLocation({ path: "REVIEW.md", line: 1 }),
+        });
+      },
+    },
+    ask: {
+      // The same question about the same lines, wherever you are by then.
+      retry: (job) => {
+        if (!job.at) return;
+        this._state.set({ asking: job.at, peek: null });
+        void this.ask(job.question ?? "", job.at);
+      },
+      // A finished answer is saved with its lines' conversation: fetch those to show it there.
+      done: () => void this._api.asks().then((asks) => this._state.set({ asks }), noop),
+    },
+  };
+
+  private async _jobFinished(job: Job) {
+    const kind = this._kinds[job.kind];
+    // Claude needs signing in (modules/ai/ui/SignIn.tsx asks); the retry reruns what failed once it is.
+    if (job.needs === "claude-sign-in") return this._state.set({ signIn: { retry: () => kind.retry(job) } });
+    if (job.state === "failed") {
+      // An open ask box shows its own error.
+      if (job.kind === "ask" && this._state.get().asking) return;
+      if (job.needs === "codex-sign-in" || job.needs === "openai-key")
+        return this._notifications.notify(`${job.error} Run \`codex login\`, or add an OpenAI key.`, {
+          label: "Settings",
+          run: () => this._openReviewerSettings(),
+        });
+      return this._notifications.error(job.error ? `AI couldn't finish: ${job.error}` : "AI couldn't finish.");
+    }
+    if (job.state === "stopped") return;
+    await kind.done(job);
+  }
+
+  private _askForGitHub() {
+    this._notifications.notify("Sign in to GitHub to read past reviews.", {
+      label: "Sign in",
+      run: () => this._state.set(atSettings("connections")),
     });
   }
 
-  private _sayNotStarted(error: unknown, fallback: string) {
-    sayAiNotStarted(error, fallback, this._notifications, this._license);
+  /** A start that failed is said, whichever way it did: nothing is left for its caller to catch. */
+  private _orSay(fallback: string) {
+    return Effect.catch((failure: NotStarted) =>
+      Effect.sync(() => sayAiNotStarted(failure, fallback, this._notifications, this._license)),
+    );
   }
 }

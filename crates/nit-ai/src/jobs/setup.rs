@@ -8,10 +8,14 @@ use nit_agents::api::{Kind, Provider};
 use nit_agents::transport::TransportError;
 use nit_agents::{acp, catalog};
 use nit_agents::{AgentError, Credential, Effort, Failure, FailureClass};
+use serde::de::IntoDeserializer;
+use serde::Deserialize;
 
 use super::auth::{claude_status, codex_status};
-use nit_app::types::JobKind;
-use nit_app::{keychain, prefs};
+use nit_app::conf::page::prefs_now;
+use nit_app::conf::settings::Reviewer as Picked;
+use nit_app::keychain;
+use nit_app::types::{AiChoice, AiRuns, AiWay, Auth, JobKind, KeyProvider, Needs, Prefs};
 
 pub(super) const SIGN_IN_ERROR: &str = "Claude isn't signed in, or its sign-in expired.";
 pub(super) const API_KEY_ERROR: &str =
@@ -19,6 +23,41 @@ pub(super) const API_KEY_ERROR: &str =
 pub(super) const CODEX_SIGN_IN_ERROR: &str = "Codex isn't signed in, or its sign-in expired.";
 pub(super) const CODEX_KEY_ERROR: &str =
     "The OpenAI API key saved in nit was refused. Replace it in Settings → AI.";
+
+/// Why a job or pass couldn't start or didn't finish, in words for the page, and what it needs
+/// from you when the page can offer it (a sign-in, a new key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub text: String,
+    pub needs: Option<Needs>,
+}
+
+impl Failed {
+    fn needing(text: &str, needs: Needs) -> Self {
+        Self {
+            text: text.to_owned(),
+            needs: Some(needs),
+        }
+    }
+}
+
+impl From<String> for Failed {
+    fn from(text: String) -> Self {
+        Self { text, needs: None }
+    }
+}
+
+impl From<&str> for Failed {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
 
 /// Which agent works for the review: Settings' reviewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,49 +71,89 @@ pub enum Reviewer {
     Nit,
 }
 
-/// Codex's and an ACP agent's conversations are stored marked, so one is never resumed with
-/// another agent.
-const CODEX_MARK: &str = "codex-";
-const ACP_MARK: &str = "acp-";
-const NIT_MARK: &str = "nit-";
+/// Codex's, an ACP agent's and nit's own engine's conversations are stored marked, so one is
+/// never resumed with another agent; Claude Code's go unmarked, as they always have.
+fn mark_of(reviewer: Reviewer) -> &'static str {
+    match reviewer {
+        Reviewer::Claude => "",
+        Reviewer::Codex => "codex-",
+        Reviewer::Acp => "acp-",
+        Reviewer::Nit => "nit-",
+    }
+}
+
+const MARKED: [Reviewer; 3] = [Reviewer::Codex, Reviewer::Acp, Reviewer::Nit];
 
 pub(super) fn mark(reviewer: Reviewer, id: &str) -> String {
-    match reviewer {
-        Reviewer::Claude => id.to_owned(),
-        Reviewer::Codex => format!("{CODEX_MARK}{id}"),
-        Reviewer::Acp => format!("{ACP_MARK}{id}"),
-        Reviewer::Nit => format!("{NIT_MARK}{id}"),
-    }
+    format!("{}{id}", mark_of(reviewer))
 }
 
 /// The conversation `saved` names, when it is this reviewer's to resume.
 pub(super) fn resumable(reviewer: Reviewer, saved: Option<&str>) -> Option<String> {
     let saved = saved?;
-    match reviewer {
-        Reviewer::Codex => saved.strip_prefix(CODEX_MARK).map(str::to_owned),
-        Reviewer::Acp => saved.strip_prefix(ACP_MARK).map(str::to_owned),
-        Reviewer::Nit => saved.strip_prefix(NIT_MARK).map(str::to_owned),
-        Reviewer::Claude => {
-            let other = [CODEX_MARK, ACP_MARK, NIT_MARK]
-                .iter()
-                .any(|mark| saved.starts_with(mark));
-            (!other).then(|| saved.to_owned())
-        }
+    if reviewer == Reviewer::Claude {
+        let other = MARKED.iter().any(|&r| saved.starts_with(mark_of(r)));
+        return (!other).then(|| saved.to_owned());
     }
+    saved.strip_prefix(mark_of(reviewer)).map(str::to_owned)
+}
+
+/// Which agent runs a pass, with what only that agent takes.
+#[derive(Debug, Clone)]
+pub enum RunsOn {
+    Claude(Credential),
+    Codex(Credential),
+    /// The agent's command, and what to set on its sessions by category: its model, how hard it
+    /// thinks.
+    Acp {
+        command: Vec<String>,
+        choices: Vec<(String, String)>,
+    },
+    /// nit's own engine: where it sends its requests, and on what key.
+    Nit(Provider),
 }
 
 /// Who runs a pass, on whose login, and how hard it thinks: from Settings, as the pass starts.
+#[derive(Debug, Clone)]
 pub struct Setup {
-    pub reviewer: Reviewer,
-    /// Where nit's own engine sends its requests, and on what key; `None` for an agent.
-    pub provider: Option<Provider>,
-    pub credential: Credential,
+    pub runs: RunsOn,
     pub model: Option<String>,
     pub effort: Option<Effort>,
-    /// The ACP agent's command; empty for Claude and Codex.
-    pub command: Vec<String>,
-    /// What to set on the ACP agent's sessions, by category: its model, how hard it thinks.
-    pub choices: Vec<(String, String)>,
+}
+
+impl Setup {
+    #[must_use]
+    pub fn reviewer(&self) -> Reviewer {
+        match self.runs {
+            RunsOn::Claude(_) => Reviewer::Claude,
+            RunsOn::Codex(_) => Reviewer::Codex,
+            RunsOn::Acp { .. } => Reviewer::Acp,
+            RunsOn::Nit(_) => Reviewer::Nit,
+        }
+    }
+
+    /// The login a command-line agent runs on; an ACP agent and nit's own engine bring theirs.
+    #[must_use]
+    pub fn credential(&self) -> Credential {
+        match &self.runs {
+            RunsOn::Claude(c) | RunsOn::Codex(c) => c.clone(),
+            RunsOn::Acp { .. } | RunsOn::Nit(_) => Credential::External,
+        }
+    }
+
+    /// Whether a command-line agent runs on a key saved in nit rather than its own login.
+    #[must_use]
+    pub fn keyed(&self) -> bool {
+        matches!(self.credential(), Credential::Key(_))
+    }
+}
+
+/// What installs Codex, for the page to say when it is missing.
+const CODEX_INSTALL: &str = "npm i -g @openai/codex, or brew install codex";
+
+/// The driver for an ACP agent started by `command`.
+pub(super) fn acp_driver(command: &[String]) -> acp::AcpDriver {
+    acp::AcpDriver::new("acp", "ACP agent", command)
 }
 
 pub(super) fn effort(pref: &str) -> Option<Effort> {
@@ -132,10 +211,10 @@ pub async fn acp_choices(
     root: &Path,
     shown: Option<(&str, &str)>,
 ) -> Result<Vec<acp::Choice>, String> {
-    let p = prefs::now();
+    let p = prefs_now();
     let (agent, command) = shown.unwrap_or((&p.acp_agent, &p.acp_command));
     let command = acp_command(agent, command)?;
-    let driver = acp::AcpDriver::new("acp", "ACP agent", &command);
+    let driver = acp_driver(&command);
     match tokio::time::timeout(CHOICES_WAIT, driver.choices(root)).await {
         Ok(Ok(choices)) => Ok(choices),
         Ok(Err(e)) => Err(open_failure(Reviewer::Acp, &e)),
@@ -149,21 +228,12 @@ pub async fn acp_choices(
 /// # Errors
 /// In words for the page: that provider has nothing saved to ask with.
 pub fn provider_named(name: &str) -> Result<Provider, String> {
-    let kind = match name {
-        "anthropic" => Kind::Anthropic,
-        "openai" => Kind::OpenAi,
-        "compatible" => Kind::Compatible,
-        other => return Err(format!("nit knows no provider called {other}.")),
-    };
-    let p = prefs::now();
-    let here = Here {
-        anthropic_key: keychain::get(keychain::ANTHROPIC),
-        openai_key: keychain::get(keychain::OPENAI),
-        server: Some(p.nit_url.trim().to_owned())
-            .filter(|u| !u.is_empty())
-            .map(|url| (url, keychain::get(keychain::COMPATIBLE))),
-        ..Here::default()
-    };
+    let named: Result<KeyProvider, serde::de::value::Error> =
+        KeyProvider::deserialize(name.into_deserializer());
+    let kind = named
+        .map(kind_of)
+        .map_err(|_| format!("nit knows no provider called {name}."))?;
+    let here = Here::saved(&prefs_now());
     engine(Some(kind), &here)?.ok_or_else(|| "Nothing is saved for it yet.".to_owned())
 }
 
@@ -175,22 +245,21 @@ const CHOICES_WAIT: Duration = Duration::from_secs(20);
 /// # Errors
 /// The pass's failure, in words for the page: what is missing for the way Settings chose, and
 /// the cheapest fix.
-pub async fn setup(kind: Option<JobKind>) -> Result<Setup, String> {
-    let p = prefs::now();
+pub async fn setup(kind: Option<JobKind>) -> Result<Setup, Failed> {
+    let p = prefs_now();
     // Another agent reads and reviews. Applying comments edits the checkout, which nit can
     // confine only for an agent it knows: that stays with Claude Code.
-    if p.reviewer == "acp" && kind.is_some() {
+    if p.reviewer == Picked::Acp && kind.is_some() {
         let command = acp_command(&p.acp_agent, &p.acp_command)?;
         // Its own login always; its own model and effort unless Settings chose from what it
         // offers (`choices`).
         return Ok(Setup {
-            reviewer: Reviewer::Acp,
-            provider: None,
-            credential: Credential::External,
+            runs: RunsOn::Acp {
+                command,
+                choices: acp_choices_wanted(&p.acp_model, &p.acp_effort),
+            },
             model: None,
             effort: None,
-            command,
-            choices: acp_choices_wanted(&p.acp_model, &p.acp_effort),
         });
     }
     let (chosen, here) = weighed(&p).await;
@@ -200,56 +269,33 @@ pub async fn setup(kind: Option<JobKind>) -> Result<Setup, String> {
         openai_key,
         ..
     } = here;
-    let agent = |reviewer, credential, model, effort| Setup {
-        reviewer,
-        provider: None,
-        credential,
-        model,
-        effort,
-        command: Vec::new(),
-        choices: Vec::new(),
+    let credential = |key: Option<String>, keyed: bool| {
+        key.filter(|_| keyed)
+            .map_or(Credential::External, Credential::Key)
     };
     Ok(match way {
-        Way::Codex { key } => agent(
-            Reviewer::Codex,
-            openai_key
-                .filter(|_| key)
-                .map_or(Credential::External, Credential::Key),
-            Some(p.codex_model.trim().to_owned()).filter(|m| !m.is_empty()),
-            effort_for(&p.codex_effort, kind),
-        ),
-        Way::Claude { key } => agent(
-            Reviewer::Claude,
-            anthropic_key
-                .filter(|_| key)
-                .map_or(Credential::External, Credential::Key),
-            Some(p.model).filter(|m| m != "default"),
-            effort_for(&p.effort, kind),
-        ),
+        Way::Codex { key } => Setup {
+            runs: RunsOn::Codex(credential(openai_key, key)),
+            model: Some(p.codex_model.trim().to_owned()).filter(|m| !m.is_empty()),
+            effort: effort_for(&p.codex_effort, kind),
+        },
+        Way::Claude { key } => Setup {
+            runs: RunsOn::Claude(credential(anthropic_key, key)),
+            model: Some(p.model.trim().to_owned()).filter(|m| !m.is_empty() && m != "default"),
+            effort: effort_for(&p.effort, kind),
+        },
         Way::Nit(provider) => Setup {
-            provider: Some(provider),
-            ..agent(
-                Reviewer::Nit,
-                Credential::External,
-                Some(p.nit_model.trim().to_owned()).filter(|m| !m.is_empty()),
-                effort_for(&p.nit_effort, kind),
-            )
+            runs: RunsOn::Nit(provider),
+            model: Some(p.nit_model.trim().to_owned()).filter(|m| !m.is_empty()),
+            effort: effort_for(&p.nit_effort, kind),
         },
     })
 }
 
 /// What Settings → AI chose and what this machine has, as the router weighs them. Only the CLI
 /// that may run is asked about: `claude auth status` takes a second.
-async fn weighed(p: &nit_app::types::Prefs) -> (Chosen, Here) {
-    let compatible_key = keychain::get(keychain::COMPATIBLE);
-    let mut here = Here {
-        anthropic_key: keychain::get(keychain::ANTHROPIC),
-        openai_key: keychain::get(keychain::OPENAI),
-        server: Some(p.nit_url.trim().to_owned())
-            .filter(|u| !u.is_empty())
-            .map(|url| (url, compatible_key)),
-        ..Here::default()
-    };
+async fn weighed(p: &Prefs) -> (Chosen, Here) {
+    let mut here = Here::saved(p);
     let chosen = Chosen::of(p);
     match chosen {
         Chosen::Codex { .. } => here.codex = Cli::of(&codex_status().await),
@@ -261,38 +307,91 @@ async fn weighed(p: &nit_app::types::Prefs) -> (Chosen, Here) {
     (chosen, here)
 }
 
-/// How AI runs now and why, in a line for the page and `nit status`. `runs` is `nit` (an API
-/// key, on `provider`), `claude`, `codex` or `acp`; null when nothing can, and `why` says what's
-/// missing.
-pub async fn decided() -> serde_json::Value {
-    let p = prefs::now();
-    if p.reviewer == "acp" {
-        return serde_json::json!({"runs": "acp", "why": "Picked in Settings → AI."});
-    }
-    let (chosen, here) = weighed(&p).await;
-    let both = torn(chosen, &here);
-    let (runs, why, provider) = match route(chosen, &here) {
-        Ok(way) => {
-            let provider = match &way {
-                Way::Nit(p) => Some(p.name()),
-                _ => None,
-            };
-            let runs = match way {
-                Way::Nit(_) => "nit",
-                Way::Claude { .. } => "claude",
-                Way::Codex { .. } => "codex",
-            };
-            let why = match chosen {
-                _ if both => "Not picked: your subscription comes before a saved API key.",
-                Chosen::Auto { .. } if runs == "nit" => "Not picked: an API key is saved.",
-                Chosen::Auto { .. } => "Not picked: no API key is saved.",
-                _ => "Picked in Settings → AI.",
-            };
-            (Some(runs), why.to_owned(), provider)
+/// How AI runs now and why, for the page and `nit status`.
+pub async fn decided() -> AiRuns {
+    let p = prefs_now();
+    if p.reviewer == Picked::Acp {
+        AiRuns {
+            runs: Some(AiWay::Acp),
+            provider: None,
+            why: "Picked in Settings → AI.".into(),
+            chosen: AiChoice {
+                runs: AiWay::Acp,
+                key: None,
+            },
         }
-        Err(why) => (None, why, None),
+    } else {
+        let (chosen, here) = weighed(&p).await;
+        let both = torn(chosen, &here);
+        let (runs, why, provider) = match route(chosen, &here) {
+            Ok(way) => {
+                let why = match chosen {
+                    _ if both => "Not picked: your subscription comes before a saved API key.",
+                    Chosen::Auto { .. } if matches!(way, Way::Nit(_)) => {
+                        "Not picked: an API key is saved."
+                    }
+                    Chosen::Auto { .. } => "Not picked: no API key is saved.",
+                    _ => "Picked in Settings → AI.",
+                };
+                let provider = match &way {
+                    Way::Nit(p) => Some(p.name().to_owned()),
+                    _ => None,
+                };
+                (Some(way.ai()), why.to_owned(), provider)
+            }
+            Err(why) => (None, why.text, None),
+        };
+        AiRuns {
+            runs,
+            provider,
+            why,
+            chosen: picked(chosen, &here),
+        }
+    }
+}
+
+/// What `chosen` takes, whether or not it can run: as [`route`] decides, with what is missing
+/// left out. nit's own engine with nothing saved is on the provider named, else Anthropic.
+fn picked(chosen: Chosen, here: &Here) -> AiChoice {
+    let on = |runs, key| AiChoice { runs, key };
+    let saved = |provider| {
+        engine(provider, here)
+            .ok()
+            .flatten()
+            .map(|p| key_of(p.kind))
     };
-    serde_json::json!({"runs": runs, "provider": provider, "why": why})
+    match chosen {
+        Chosen::Auto { .. } if torn(chosen, here) => on(AiWay::Claude, None),
+        Chosen::Auto {
+            provider,
+            claude_key,
+        } => match saved(provider) {
+            Some(key) => on(AiWay::Nit, Some(key)),
+            None => on(AiWay::Claude, claude_key.then_some(KeyProvider::Anthropic)),
+        },
+        Chosen::Nit { provider } => on(
+            AiWay::Nit,
+            Some(provider.map_or_else(|| saved(None).unwrap_or(KeyProvider::Anthropic), key_of)),
+        ),
+        Chosen::Claude { key } => on(AiWay::Claude, key.then_some(KeyProvider::Anthropic)),
+        Chosen::Codex { key } => on(AiWay::Codex, key.then_some(KeyProvider::Openai)),
+    }
+}
+
+fn key_of(kind: Kind) -> KeyProvider {
+    match kind {
+        Kind::Anthropic => KeyProvider::Anthropic,
+        Kind::OpenAi => KeyProvider::Openai,
+        Kind::Compatible => KeyProvider::Compatible,
+    }
+}
+
+fn kind_of(key: KeyProvider) -> Kind {
+    match key {
+        KeyProvider::Anthropic => Kind::Anthropic,
+        KeyProvider::Openai => Kind::OpenAi,
+        KeyProvider::Compatible => Kind::Compatible,
+    }
 }
 
 /// Nothing picked, with both an API key saved and Claude Code signed in to its own account:
@@ -335,6 +434,20 @@ struct Here {
     server: Option<(String, Option<String>)>,
 }
 
+impl Here {
+    /// The keys and model server saved in nit; no command-line agent asked about yet.
+    fn saved(p: &Prefs) -> Self {
+        Self {
+            anthropic_key: keychain::get(keychain::ANTHROPIC),
+            openai_key: keychain::get(keychain::OPENAI),
+            server: Some(p.nit_url.trim().to_owned())
+                .filter(|u| !u.is_empty())
+                .map(|url| (url, keychain::get(keychain::COMPATIBLE))),
+            ..Self::default()
+        }
+    }
+}
+
 /// What Settings → AI chose, as the router reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Chosen {
@@ -355,25 +468,19 @@ enum Chosen {
 }
 
 impl Chosen {
-    fn of(p: &nit_app::types::Prefs) -> Self {
-        let provider = match p.nit_provider.as_str() {
-            "anthropic" => Some(Kind::Anthropic),
-            "openai" => Some(Kind::OpenAi),
-            "compatible" => Some(Kind::Compatible),
-            _ => None,
-        };
-        match p.reviewer.as_str() {
-            "nit" => Self::Nit { provider },
-            // Applying comments for another agent: Claude Code, as before.
-            "claude" | "acp" => Self::Claude {
-                key: p.auth == "apiKey",
-            },
-            "codex" => Self::Codex {
-                key: p.codex_auth == "apiKey",
-            },
-            _ => Self::Auto {
+    fn of(p: &Prefs) -> Self {
+        let provider = p.nit_provider.map(kind_of);
+        let claude_key = p.auth == Auth::ApiKey;
+        match p.reviewer {
+            Picked::Auto => Self::Auto {
                 provider,
-                claude_key: p.auth == "apiKey",
+                claude_key,
+            },
+            Picked::Nit => Self::Nit { provider },
+            // Applying comments for another agent: Claude Code, as before.
+            Picked::Claude | Picked::Acp => Self::Claude { key: claude_key },
+            Picked::Codex => Self::Codex {
+                key: p.codex_auth == Auth::ApiKey,
             },
         }
     }
@@ -385,6 +492,16 @@ enum Way {
     Nit(Provider),
     Claude { key: bool },
     Codex { key: bool },
+}
+
+impl Way {
+    fn ai(&self) -> AiWay {
+        match self {
+            Self::Nit(_) => AiWay::Nit,
+            Self::Claude { .. } => AiWay::Claude,
+            Self::Codex { .. } => AiWay::Codex,
+        }
+    }
 }
 
 const ADD_KEY: &str =
@@ -424,8 +541,8 @@ fn engine(provider: Option<Kind>, here: &Here) -> Result<Option<Provider>, Strin
 /// Settings chose a CLI or Claude Code is signed in and you haven't said which (`torn`); with
 /// none, Claude Code on its own sign-in, as before. Nothing else is
 /// tried behind your back: when the way chosen can't run, what is missing and the cheapest fix.
-fn route(chosen: Chosen, here: &Here) -> Result<Way, String> {
-    let claude = |key: bool| {
+fn route(chosen: Chosen, here: &Here) -> Result<Way, Failed> {
+    let claude = |key: bool| -> Result<Way, Failed> {
         let claude_fix = if here.claude.installed {
             "run claude, then /login"
         } else {
@@ -434,13 +551,14 @@ fn route(chosen: Chosen, here: &Here) -> Result<Way, String> {
         if key && here.anthropic_key.is_none() {
             Err("Settings → AI runs Claude Code on an API key, but none is saved. Add one there, or switch to your Claude sign-in.".into())
         } else if !here.claude.installed {
-            Err(format!("Claude Code isn't installed. To run AI, {ADD_KEY} (nothing to install), or {claude_fix}."))
+            Err(format!("Claude Code isn't installed. To run AI, {ADD_KEY} (nothing to install), or {claude_fix}.").into())
         } else if key || here.claude.signed_in {
             Ok(Way::Claude { key })
         } else {
-            Err(format!(
-                "Claude Code isn't signed in. To run AI, {claude_fix}, or {ADD_KEY}."
-            ))
+            Err(
+                format!("Claude Code isn't signed in. To run AI, {claude_fix}, or {ADD_KEY}.")
+                    .into(),
+            )
         }
     };
     match chosen {
@@ -448,38 +566,45 @@ fn route(chosen: Chosen, here: &Here) -> Result<Way, String> {
         Chosen::Auto {
             provider,
             claude_key,
-        } => match engine(provider, here)? {
-            Some(provider) => Ok(Way::Nit(provider)),
-            None => claude(claude_key),
+        } => match engine(provider, here) {
+            Ok(Some(provider)) => Ok(Way::Nit(provider)),
+            // Nothing saved for the provider named: as with none, Claude Code.
+            Ok(None) | Err(_) => claude(claude_key),
         },
         Chosen::Nit { provider } => engine(provider, here)?
             .map(Way::Nit)
-            .ok_or_else(|| format!("Nothing is saved to run AI on: {ADD_KEY}.")),
+            .ok_or_else(|| format!("Nothing is saved to run AI on: {ADD_KEY}.").into()),
         Chosen::Claude { key } => claude(key),
         Chosen::Codex { key } => {
             if key && here.openai_key.is_none() {
                 Err("Settings → AI is set to use an OpenAI API key for Codex, but none is saved. Add one there, or switch to your Codex sign-in.".into())
             } else if !here.codex.installed {
-                Err("nit needs Codex for this. Install it (npm i -g @openai/codex, or brew install codex) and try again, or run AI on an API key.".into())
+                Err(format!("nit needs Codex for this. Install it ({CODEX_INSTALL}) and try again, or run AI on an API key.").into())
             } else if key || here.codex.signed_in {
                 // Not signed in, Codex retries for half a minute before it gives up: asked first.
                 Ok(Way::Codex { key })
             } else {
-                Err(CODEX_SIGN_IN_ERROR.into())
+                Err(Failed::needing(CODEX_SIGN_IN_ERROR, Needs::CodexSignIn))
             }
         }
     }
 }
 
 /// A failed turn in nit's words where the reviewer can do something about it.
-pub(super) fn failure_text(reviewer: Reviewer, failure: &Failure, keyed: bool) -> String {
+pub(super) fn failure_text(reviewer: Reviewer, failure: &Failure, keyed: bool) -> Failed {
     let words = match (reviewer, failure.class, keyed) {
-        (Reviewer::Claude, FailureClass::Auth, false) => SIGN_IN_ERROR,
+        (Reviewer::Claude, FailureClass::Auth, false) => {
+            return Failed::needing(SIGN_IN_ERROR, Needs::ClaudeSignIn)
+        }
         (Reviewer::Claude, FailureClass::Auth, true) | (Reviewer::Nit, FailureClass::Auth, _) => {
             API_KEY_ERROR
         }
-        (Reviewer::Codex, FailureClass::Auth, false) => CODEX_SIGN_IN_ERROR,
-        (Reviewer::Codex, FailureClass::Auth, true) => CODEX_KEY_ERROR,
+        (Reviewer::Codex, FailureClass::Auth, false) => {
+            return Failed::needing(CODEX_SIGN_IN_ERROR, Needs::CodexSignIn)
+        }
+        (Reviewer::Codex, FailureClass::Auth, true) => {
+            return Failed::needing(CODEX_KEY_ERROR, Needs::OpenaiKey)
+        }
         (Reviewer::Nit, FailureClass::UsageLimit, _) => {
             "The provider is limiting this key's requests. Try again in a minute."
         }
@@ -489,15 +614,9 @@ pub(super) fn failure_text(reviewer: Reviewer, failure: &Failure, keyed: bool) -
         (Reviewer::Codex, FailureClass::UsageLimit, _) => {
             "You've reached your Codex usage limit. Try again when it resets."
         }
-        // The adapter's own words for an answer outside the schema.
-        (Reviewer::Codex, FailureClass::Invalid, _)
-            if failure.message.contains("output schema") =>
-        {
-            "Codex's answer wasn't the structured result nit asked for. Try again."
-        }
-        _ => return failure.message.clone(),
+        _ => failure.message.as_str(),
     };
-    words.to_owned()
+    words.into()
 }
 
 /// Why a session could not be opened, in words for the page.
@@ -507,7 +626,7 @@ pub(super) fn open_failure(reviewer: Reviewer, error: &AgentError) -> String {
             "nit needs Claude Code for this. Install it (https://claude.com/claude-code) and try again.".into()
         }
         (Reviewer::Codex, AgentError::Transport(TransportError::NotInstalled { .. })) => {
-            "nit needs Codex for this. Install it (npm i -g @openai/codex, or brew install codex) and try again.".into()
+            format!("nit needs Codex for this. Install it ({CODEX_INSTALL}) and try again.")
         }
         (Reviewer::Acp, AgentError::Transport(TransportError::NotInstalled { program })) => {
             format!("nit couldn't start {program}. Check the agent's command in Settings → AI.")
@@ -523,26 +642,34 @@ mod tests {
 
     #[test]
     fn failures_say_what_to_do() {
-        let failure = |class, message: &str| Failure {
-            class,
-            message: message.into(),
-            retryable: false,
-        };
+        let failure = Failure::new;
         let auth = failure(FailureClass::Auth, "Invalid API key · Fix external API key");
-        assert_eq!(failure_text(Reviewer::Claude, &auth, false), SIGN_IN_ERROR);
-        assert_eq!(failure_text(Reviewer::Claude, &auth, true), API_KEY_ERROR);
+        let said = |reviewer, failure, keyed| {
+            let Failed { text, needs } = failure_text(reviewer, failure, keyed);
+            (text, needs)
+        };
+        let words = |text: &str, needs| (text.to_owned(), needs);
         assert_eq!(
-            failure_text(Reviewer::Codex, &auth, false),
-            CODEX_SIGN_IN_ERROR
+            said(Reviewer::Claude, &auth, false),
+            words(SIGN_IN_ERROR, Some(Needs::ClaudeSignIn))
         );
-        assert_eq!(failure_text(Reviewer::Codex, &auth, true), CODEX_KEY_ERROR);
+        assert_eq!(
+            said(Reviewer::Claude, &auth, true),
+            words(API_KEY_ERROR, None)
+        );
+        assert_eq!(
+            said(Reviewer::Codex, &auth, false),
+            words(CODEX_SIGN_IN_ERROR, Some(Needs::CodexSignIn))
+        );
+        assert_eq!(
+            said(Reviewer::Codex, &auth, true),
+            words(CODEX_KEY_ERROR, Some(Needs::OpenaiKey))
+        );
         let other = failure(FailureClass::Provider, "Overloaded");
-        assert_eq!(failure_text(Reviewer::Claude, &other, false), "Overloaded");
-        let schema = failure(
-            FailureClass::Invalid,
-            "codex's answer is not JSON in the output schema",
+        assert_eq!(
+            said(Reviewer::Claude, &other, false),
+            words("Overloaded", None)
         );
-        assert!(failure_text(Reviewer::Codex, &schema, false).starts_with("Codex's answer wasn't"));
     }
 
     fn cli(installed: bool, signed_in: bool) -> Cli {
@@ -561,7 +688,7 @@ mod tests {
         }
     }
 
-    fn kind(way: Result<Way, String>) -> Option<Kind> {
+    fn kind(way: Result<Way, Failed>) -> Option<Kind> {
         match way {
             Ok(Way::Nit(p)) => Some(p.kind),
             _ => None,
@@ -572,6 +699,18 @@ mod tests {
         provider: None,
         claude_key: false,
     };
+
+    /// Settings shows Claude Code running then too: not picked, a provider is only a provider.
+    #[test]
+    fn not_picked_a_provider_with_nothing_saved_leaves_it_to_claude_code() {
+        let mut here = keys(false, true, false);
+        here.claude = cli(true, true);
+        let auto = Chosen::Auto {
+            provider: Some(Kind::Anthropic),
+            claude_key: false,
+        };
+        assert!(matches!(route(auto, &here), Ok(Way::Claude { key: false })));
+    }
 
     /// The users' case: a saved key runs nit's own engine, Claude Code installed or not.
     #[test]
@@ -613,20 +752,20 @@ mod tests {
         openai.claude = cli(true, true);
         assert_eq!(route(AUTO, &openai), Ok(Way::Claude { key: false }));
         assert!(torn(AUTO, &openai));
-        let prefs = |reviewer: &str| nit_app::types::Prefs {
-            reviewer: reviewer.into(),
-            ..nit_app::types::Prefs::default()
+        let prefs = |reviewer| Prefs {
+            reviewer,
+            ..Prefs::default()
         };
         // Yes: nit's own engine, on the key.
-        let yes = Chosen::of(&prefs("nit"));
+        let yes = Chosen::of(&prefs(Picked::Nit));
         assert_eq!(kind(route(yes, &here)), Some(Kind::Anthropic));
         assert!(!torn(yes, &here));
         // No: Claude Code, as before.
-        let no = Chosen::of(&prefs("claude"));
+        let no = Chosen::of(&prefs(Picked::Claude));
         assert_eq!(route(no, &here), Ok(Way::Claude { key: false }));
         assert!(!torn(no, &here));
         // Unanswered, the default reads as Automatic.
-        assert_eq!(Chosen::of(&prefs("auto")), AUTO);
+        assert_eq!(Chosen::of(&prefs(Picked::Auto)), AUTO);
     }
 
     /// No key and a signed-in CLI stays on the CLI; a CLI chosen runs even with a key saved.
@@ -649,25 +788,36 @@ mod tests {
     fn when_the_way_chosen_cant_run_it_says_what_is_missing() {
         let e = route(AUTO, &keys(false, false, false)).unwrap_err();
         assert!(
-            e.contains("Claude Code isn't installed") && e.contains("API key"),
+            e.text.contains("Claude Code isn't installed") && e.text.contains("API key"),
             "{e}"
         );
         let mut here = keys(false, false, false);
         here.claude = cli(true, false);
         let e = route(AUTO, &here).unwrap_err();
-        assert!(e.contains("isn't signed in") && e.contains("/login"), "{e}");
+        assert!(
+            e.text.contains("isn't signed in") && e.text.contains("/login"),
+            "{e}"
+        );
         // A signed-in Codex isn't run in its place.
         here.codex = cli(true, true);
         assert!(route(Chosen::Claude { key: false }, &here).is_err());
         let e = route(Chosen::Nit { provider: None }, &keys(false, false, false)).unwrap_err();
-        assert!(e.contains("Nothing is saved to run AI on"), "{e}");
+        assert!(e.text.contains("Nothing is saved to run AI on"), "{e}");
         let openai = Chosen::Nit {
             provider: Some(Kind::OpenAi),
         };
         let e = route(openai, &keys(true, false, false)).unwrap_err();
-        assert!(e.contains("an OpenAI API key, but none is saved"), "{e}");
+        assert!(
+            e.text.contains("an OpenAI API key, but none is saved"),
+            "{e}"
+        );
         let e = route(Chosen::Claude { key: true }, &keys(false, false, false)).unwrap_err();
-        assert!(e.contains("none is saved"), "{e}");
+        assert!(e.text.contains("none is saved"), "{e}");
+        // The page offers the sign-in by its code, whatever the words.
+        let mut codex = keys(false, false, false);
+        codex.codex = cli(true, false);
+        let e = route(Chosen::Codex { key: false }, &codex).unwrap_err();
+        assert_eq!(e.needs, Some(Needs::CodexSignIn));
     }
 
     #[test]

@@ -45,3 +45,23 @@ export function shortWhen(ms: number, now = Date.now()): string {
   if (isSameDay(then, today)) return time(ms);
   return isSameYear(then, today) ? dayThisYear(ms) : dayBefore(ms);
 }
+
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "narrow" });
+
+/** How long ago, as a sentence says it: "just now", "4m ago", "2h ago", "3d ago". */
+export function ago(ms: number) {
+  const s = Math.round((ms - Date.now()) / 1000);
+  if (s > -45) return "just now";
+  if (s > -3600) return relative.format(Math.round(s / 60), "minute");
+  if (s > -86400) return relative.format(Math.round(s / 3600), "hour");
+  return relative.format(Math.round(s / 86400), "day");
+}
+
+/** How long ago, where a column has room for a few characters: "now", "4m", "2h", "3d". */
+export function shortAgo(ms: number) {
+  const m = Math.round((Date.now() - ms) / 60_000);
+  if (m < 1) return "now";
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.round(m / 60)}h`;
+  return `${Math.round(m / 1440)}d`;
+}

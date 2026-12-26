@@ -1,8 +1,9 @@
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { type Kept, keepInSession, readSession, tabStorage } from "../lib/storage";
 import type { LoadStep } from "../lib/work";
-import type { GitHubState, MergeCheck, Side } from "../server/types";
-
-/** A file of the review, a line of it (0 for none), and whether it is shown whole. */
-export type PlaceInReview = { path: string; line: number; side: Side; isWhole: boolean };
+import type { GitHubState } from "../server/github";
+import type { MergeCheck } from "../server/nit";
+import { keptQuery } from "../server/query";
 
 /**
  * What the window showed when you last left the review: its names and counts, and the pull
@@ -20,91 +21,47 @@ export type LastSeen = {
   merge: MergeCheck | null;
 };
 
-type Kept = { at: number; seen: LastSeen };
+type Stamped = { at: number; seen: LastSeen };
 
 const PREFIX = "nit.seen:";
 /** Longer than this and too much of it is wrong: the review loads as it does the first time. */
 const KEPT_FOR_MS = 24 * 60 * 60 * 1000;
-/** The reviews kept, the latest left first: browser storage is small, and a pull request can be long. */
+/** The reviews kept, the latest left first: the rest would only be read to be thrown away. */
 const KEPT_REVIEWS = 12;
 
-function parsed(value: string | null): Kept | null {
+function parsed(value: string | null): Stamped | null {
   try {
-    const kept = JSON.parse(value ?? "null") as Partial<Kept> | null;
-    return kept?.seen && typeof kept.at === "number" ? (kept as Kept) : null;
+    const stamped = JSON.parse(value ?? "null") as Partial<Stamped> | null;
+    return stamped?.seen && typeof stamped.at === "number" ? (stamped as Stamped) : null;
   } catch {
     return null; // something else wrote there
   }
 }
 
 /** What was kept of the review at `path`, unless it is too old to draw from. */
-export function readSeen(storage: Storage, path: string, now = Date.now()): LastSeen | null {
-  const kept = parsed(storage.getItem(PREFIX + path));
-  return kept && now - kept.at < KEPT_FOR_MS ? kept.seen : null;
+export function readSeen(storage: Pick<Kept, "read">, path: string, now = Date.now()): LastSeen | null {
+  const stamped = parsed(storage.read(PREFIX + path));
+  return stamped && now - stamped.at < KEPT_FOR_MS ? stamped.seen : null;
 }
 
 /** Keeps `seen` for the review at `path`, and lets go of the ones left longest ago. */
-export function keepSeen(storage: Storage, path: string, seen: LastSeen, now = Date.now()) {
-  const others = Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "")
+export function keepSeen(storage: Kept, path: string, seen: LastSeen, now = Date.now()) {
+  const others = storage
+    .keys()
     .filter((key) => key.startsWith(PREFIX) && key !== PREFIX + path)
-    .map((key) => ({ key, at: parsed(storage.getItem(key))?.at ?? 0 }))
+    .map((key) => ({ key, at: parsed(storage.read(key))?.at ?? 0 }))
     .toSorted((a, b) => b.at - a.at);
   for (const [i, { key, at }] of others.entries())
-    if (i >= KEPT_REVIEWS - 1 || now - at >= KEPT_FOR_MS) storage.removeItem(key);
-  storage.setItem(PREFIX + path, JSON.stringify({ at: now, seen } satisfies Kept));
+    if (i >= KEPT_REVIEWS - 1 || now - at >= KEPT_FOR_MS) storage.keep(key, null);
+  storage.keep(PREFIX + path, JSON.stringify({ at: now, seen } satisfies Stamped));
 }
 
-function read(): LastSeen | null {
-  try {
-    return readSeen(localStorage, location.pathname);
-  } catch {
-    return null; // no storage: the page loads as the first time
-  }
-}
+// One function for every read, so the query works it out once for each one who asks.
+const seenHere = (kept: Kept) => readSeen(kept, location.pathname);
 
-export const lastSeen = read();
-
-export function rememberSeen(seen: LastSeen) {
-  try {
-    keepSeen(localStorage, location.pathname, seen);
-  } catch {
-    // Too big to keep, or no storage: the next load starts from empty places.
-  }
-}
-
-const inAddress = (name: string) =>
-  typeof location === "undefined" ? null : new URLSearchParams(location.search).get(name);
-
-/** The panel in the page's address, so the first frame already has it open; and Settings' page there. */
-export const panelInAddress = () => inAddress("panel");
-export const settingsPageInAddress = () => inAddress("page");
-
-/** The search in the page's address, so the first frame already shows its pane. */
-export const searchInAddress = () => {
-  const query = inAddress("search");
-  return query === null
-    ? null
-    : { query, regex: inAddress("regex") !== null, caseSensitive: inAddress("case") !== null };
-};
-
-/** Whether the address leads to a review's code and asks for nothing focus mode puts away. index.html reads it too. */
-export const isCodeInAddress = () =>
-  typeof location !== "undefined" &&
-  location.pathname.startsWith("/r/") &&
-  [null, "settings"].includes(panelInAddress()) &&
-  searchInAddress() === null;
-
-/** The place in the page's address, so the review's first draw is of that one. */
-export function placeInAddress(): PlaceInReview | null {
-  const path = inAddress("file");
-  return path === null
-    ? null
-    : {
-        path,
-        line: Number(inAddress("line")) || 0,
-        side: inAddress("side") === "old" ? "deletions" : "additions",
-        isWhole: inAddress("whole") !== null,
-      };
+/** What was kept of this page's review, read from what the root route loaded (router.tsx). */
+export function useLastSeen(): LastSeen | null {
+  return useSuspenseQuery({ ...keptQuery, select: seenHere }).data;
 }
 
 /**
@@ -121,30 +78,24 @@ const doneOf = (steps: LoadStep[]) => steps.filter((s) => s.done).map((s) => ({ 
 /** Goes to the review `id`, with the steps it took to open it. `location.replace` for a page that only led there. */
 export function goToReview(id: string, steps: LoadStep[], go: (path: string) => void, at = "") {
   const path = `/r/${id}/`;
-  try {
-    sessionStorage.setItem(KEY, JSON.stringify({ path, steps: doneOf(steps) } satisfies Opened));
-  } catch {
-    // No storage: the page's loader starts from its own first step.
-  }
+  // Not kept: the page's loader starts from its own first step.
+  keepInSession(KEY, JSON.stringify({ path, steps: doneOf(steps) } satisfies Opened));
   go(`${path}${at}`);
 }
 
 /** The steps this page was handed, once: a reload has a wait of its own. */
-export function takeOpened(storage: Storage, path: string): LoadStep[] {
-  const kept = storage.getItem(KEY);
-  storage.removeItem(KEY);
+export function takeOpened(
+  path: string,
+  session: () => Pick<Storage, "getItem" | "setItem" | "removeItem"> = tabStorage,
+) {
+  const handed = readSession(KEY, session);
+  keepInSession(KEY, null, session);
   try {
-    const opened = JSON.parse(kept ?? "null") as Opened | null;
+    const opened = JSON.parse(handed ?? "null") as Opened | null;
     return opened?.path === path ? opened.steps : [];
   } catch {
     return []; // something else wrote there
   }
 }
 
-export const openedWith = (() => {
-  try {
-    return takeOpened(sessionStorage, location.pathname);
-  } catch {
-    return []; // no storage, or no page (a test)
-  }
-})();
+export const openedWith: LoadStep[] = typeof location === "undefined" ? [] : takeOpened(location.pathname);

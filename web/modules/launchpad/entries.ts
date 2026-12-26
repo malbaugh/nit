@@ -1,6 +1,9 @@
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { baseLabel, UNCOMMITTED } from "~/modules/review/base-service";
-import type { RecentReview, Waiting, WaitingPullRequest } from "~/shared/server/api";
+import { baseLabel, UNCOMMITTED } from "~/modules/review/base";
+import type { Kept } from "~/shared/lib/storage";
+import type { RecentReview, Waiting, WaitingPullRequest } from "~/shared/server/nit";
+import { keptQuery } from "~/shared/server/query";
 
 /** `~/code/shop` for a folder under the home directory; the path as it is otherwise. */
 export const short = (path: string) => path.replace(/^\/(Users|home)\/[^/]+/, "~");
@@ -152,9 +155,9 @@ const KEY = "nit.home";
 const NONE: HomeChoices = { archived: [], folded: false };
 
 /** What was kept, or nothing where it can't be read: storage turned off, or another version's shape. */
-export function readChoices(storage: Pick<Storage, "getItem">): HomeChoices {
+export function readChoices(storage: Pick<Kept, "read">): HomeChoices {
   try {
-    const kept = JSON.parse(storage.getItem(KEY) ?? "null") as Partial<HomeChoices> | null;
+    const kept = JSON.parse(storage.read(KEY) ?? "null") as Partial<HomeChoices> | null;
     const archived = Array.isArray(kept?.archived) ? kept.archived.filter((r) => typeof r === "string") : [];
     return { archived, folded: kept?.folded === true };
   } catch {
@@ -164,15 +167,12 @@ export function readChoices(storage: Pick<Storage, "getItem">): HomeChoices {
 
 /** Those choices, kept in this browser. A change starts from what is kept now: another tab may have made one. */
 export function useHomeChoices() {
-  const [choices, setChoices] = useState(() => readChoices(localStorage));
+  const { data: kept } = useSuspenseQuery(keptQuery);
+  const [choices, setChoices] = useState(() => readChoices(kept));
   const change = (make: (now: HomeChoices) => Partial<HomeChoices>) => {
-    const now = readChoices(localStorage);
+    const now = readChoices(kept);
     const next = { ...now, ...make(now) };
-    try {
-      localStorage.setItem(KEY, JSON.stringify(next));
-    } catch {
-      // Full or turned off: the choice holds until the page is left.
-    }
+    kept.keep(KEY, JSON.stringify(next));
     setChoices(next);
   };
   return {

@@ -8,8 +8,10 @@ use std::process::{Output, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::adapters::{home, runnable, Adapter};
-use crate::{forget, kill_group, lock, RUNNING};
+use crate::adapters::{home, Adapter};
+use crate::lock;
+use crate::process::{forget, kill_group, RUNNING};
+use crate::trust::runnable;
 
 /// How long an install may take: Homebrew's llvm is a large download.
 const INSTALL_WITHIN: Duration = Duration::from_mins(MINUTES);
@@ -58,7 +60,7 @@ pub(super) fn start(
     tokio::spawn(async move {
         let failed = match run(adapter.install_command, &root).await {
             Err(why) => Some(why),
-            Ok(()) if (adapter.find)(&root).is_empty() => {
+            Ok(()) if (adapter.find)(&root).is_none() => {
                 Some("It installed, but it isn't on your PATH, so nit can't find it.".to_owned())
             }
             Ok(()) => None,
@@ -139,19 +141,20 @@ mod tests {
     use super::*;
     use crate::adapters::{command, java, Command};
 
-    fn nowhere(_: &Path) -> Vec<Command> {
-        Vec::new()
+    fn nowhere(_: &Path) -> Option<Command> {
+        None
     }
 
-    fn found(_: &Path) -> Vec<Command> {
-        vec![command("/bin/sh".into(), &[], "--version")]
+    #[expect(clippy::unnecessary_wraps, reason = "an adapter's `find`")]
+    fn found(_: &Path) -> Option<Command> {
+        Some(command("/bin/sh".into(), &[], "--version"))
     }
 
     /// Runs `install_command` to its end; why it failed, if it did.
     async fn install(
         id: &'static str,
         install_command: &'static str,
-        find: fn(&Path) -> Vec<Command>,
+        find: fn(&Path) -> Option<Command>,
     ) -> Option<String> {
         let dir = tempfile::tempdir().unwrap();
         let adapter = Adapter {

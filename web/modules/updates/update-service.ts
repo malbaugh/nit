@@ -1,23 +1,21 @@
 import { type QueryClient, useQuery } from "@tanstack/react-query";
+import { Effect } from "effect";
 import { type Actor, type ActorOptions, createActor, createAsyncLogic, setup, types, waitFor } from "xstate";
 import { Disposable, toDisposable } from "~/shared/lib/lifecycle";
-import { type AboutNit, api } from "~/shared/server/api";
+import { keepInSession, readSession, tabStorage } from "~/shared/lib/storage";
+import type { Refused, Unsure } from "~/shared/server/answers";
+import { api } from "~/shared/server/api";
+import type { AboutNit } from "~/shared/server/nit";
 import { aboutQuery } from "~/shared/server/query";
-import type { AgentEvent } from "~/shared/server/types";
+import type { LiveEvent } from "~/shared/server/wire";
 import type { INotificationService, ToastLook } from "~/shared/services/notification-service";
 import { createServiceId } from "~/shared/state/service";
+import type { AvailableUpdate } from "./offer";
 
-export type UpdateFound = Extract<AgentEvent, { type: "update" }>;
-export type UpdateProgress = Extract<AgentEvent, { type: "update-progress" }>;
-export type AvailableUpdate = { current: string; latest: string; install: UpdateFound["install"]; auto: boolean };
+export type UpdateFound = Extract<LiveEvent, { type: "update" }>;
+export type UpdateProgress = Extract<LiveEvent, { type: "update-progress" }>;
 /** The release notes asked for: after `from` up to `to` (this nit when null). */
 export type WhatsNew = { from: string | null; to: string | null; upcoming: boolean };
-
-/**
- * Whether nit installs this update itself, once no AI job is running: the setting is on and this
- * nit is a release of its own. Homebrew's copy and a build from source are never updated for you.
- */
-export const installsItself = (update: AvailableUpdate) => update.auto && update.install === "binary";
 
 /** The newer nit in what the server last said, null when it knows of none. */
 const offerIn = ({ version, latest, install, auto }: AboutNit): AvailableUpdate | null =>
@@ -88,14 +86,12 @@ export type UpdateStore = {
 
 /** What the service needs from the browser, so a test can give its own. */
 export type UpdateEnvironment = {
-  /** When the page last reloaded itself for a new build, if this tab remembers. */
-  readLastReloadMs(): number;
-  writeLastReloadMs(ms: number): void;
-  nowMs(): number;
+  /** Whether the page may load itself again now (`mayReload`), noting that it does. */
+  mayReload(): boolean;
   /** What waits are counted on; the browser's own unless a test gives one it moves by hand. */
   clock?: ActorOptions<typeof updateMachine>["clock"];
   reload(): void;
-  postUpdate(): Promise<{ ok: boolean; error?: string }>;
+  postUpdate(): Effect.Effect<unknown, Refused | Unsure>;
   /** The version this tab was last told it updated to. */
   readTold(): string | null;
   writeTold(version: string): void;
@@ -106,24 +102,24 @@ export type UpdateEnvironment = {
 
 const RELOADED_KEY = "nit-reloaded";
 const TOLD_KEY = "nit.update.told";
-/** A build that changes again this soon after a reload is left alone: reloading again would loop. */
 const RELOAD_GUARD_MS = 10_000;
 
-const tryOr = <T>(read: () => T, fallback: T): T => {
-  try {
-    return read();
-  } catch {
-    return fallback;
-  }
-};
+/**
+ * Whether the page may load itself again at `now`, noting that it does: not within ten seconds of
+ * the last time this tab did, for a page that fails again right after (a build that changes again,
+ * a code file still missing) is something else, and reloading again would loop. Where the time
+ * can't be kept, never: the next load couldn't tell it reloaded.
+ */
+export function mayReload(now: number, session: () => Storage = tabStorage): boolean {
+  if (now - Number(readSession(RELOADED_KEY, session) ?? 0) < RELOAD_GUARD_MS) return false;
+  return keepInSession(RELOADED_KEY, String(now), session);
+}
 
 export const browserUpdateEnvironment: UpdateEnvironment = {
-  readLastReloadMs: () => tryOr(() => Number(sessionStorage.getItem(RELOADED_KEY) ?? 0), 0),
-  writeLastReloadMs: (ms) => tryOr(() => sessionStorage.setItem(RELOADED_KEY, String(ms)), undefined),
-  nowMs: () => Date.now(),
+  mayReload: () => mayReload(Date.now()),
   reload: () => location.reload(),
-  readTold: () => tryOr(() => sessionStorage.getItem(TOLD_KEY), null),
-  writeTold: (version) => tryOr(() => sessionStorage.setItem(TOLD_KEY, version), undefined),
+  readTold: () => readSession(TOLD_KEY),
+  writeTold: (version) => void keepInSession(TOLD_KEY, version),
   // Not kept only means another page says so too.
   postNotesSeen: () =>
     fetch("/api/changes/seen", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(
@@ -132,16 +128,7 @@ export const browserUpdateEnvironment: UpdateEnvironment = {
     ),
   getStatus: () => api.about(),
   // The server's own route: every review shares one nit.
-  postUpdate: async () => {
-    const res = await fetch("/api/update", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: "{}",
-    }).catch(() => null);
-    if (res?.ok) return { ok: true };
-    const data = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
-    return { ok: false, error: data?.error };
-  },
+  postUpdate: () => api.startUpdate(),
 };
 
 const toMegabytes = (bytes: number) => Math.max(1, Math.round(bytes / 1024 / 1024));
@@ -162,7 +149,7 @@ export class UpdateService extends Disposable implements IUpdateService {
       updateMachine.provide({
         actors: {
           find: createAsyncLogic({ run: () => this._foundByServer() }),
-          ask: createAsyncLogic({ run: () => _environment.postUpdate() }),
+          ask: createAsyncLogic<Asked>({ run: ({ signal }) => Effect.runPromise(asked(_environment), { signal }) }),
         },
       }),
       // XState takes a clock that is there but undefined for one of its own, and breaks at the first wait.
@@ -188,10 +175,7 @@ export class UpdateService extends Disposable implements IUpdateService {
       this._firstBuild = build;
       return false;
     }
-    if (build === this._firstBuild) return false;
-    const now = this._environment.nowMs();
-    if (now - this._environment.readLastReloadMs() < RELOAD_GUARD_MS) return false;
-    this._environment.writeLastReloadMs(now);
+    if (build === this._firstBuild || !this._environment.mayReload()) return false;
     this._environment.reload();
     return true;
   }
@@ -265,6 +249,17 @@ const LATE_STATUS_MS = 1000;
 
 const NOT_STARTED = "nit couldn't start the update.";
 
+/** What came of asking for the update: null when the server took it, else why it isn't under way. */
+type Asked = { failed: string | null };
+const asked = (environment: Pick<UpdateEnvironment, "postUpdate">): Effect.Effect<Asked> =>
+  environment.postUpdate().pipe(
+    Effect.as({ failed: null }),
+    Effect.catchTags({
+      Refused: (e) => Effect.succeed({ failed: e.message }),
+      Unsure: () => Effect.succeed({ failed: "nit didn't answer, so the update may not have started." }),
+    }),
+  );
+
 const failedFor = (failed: string) => ({ step: null, failed });
 
 /**
@@ -293,7 +288,7 @@ export const updateMachine = setup({
   },
   actors: {
     find: createAsyncLogic<AvailableUpdate | null>({ run: async () => null }),
-    ask: createAsyncLogic<{ ok: boolean; error?: string }>({ run: async () => ({ ok: false }) }),
+    ask: createAsyncLogic<Asked>({ run: async () => ({ failed: NOT_STARTED }) }),
   },
   delays: { settled: LATE_STATUS_MS },
 }).createMachine({
@@ -337,9 +332,9 @@ export const updateMachine = setup({
       invoke: {
         src: "ask",
         onDone: ({ event }) =>
-          event.output.ok
+          event.output.failed === null
             ? { target: "settling" }
-            : { target: "resting", context: failedFor(event.output.error ?? NOT_STARTED) },
+            : { target: "resting", context: failedFor(event.output.failed) },
         onError: { target: "resting", context: failedFor(NOT_STARTED) },
       },
       on: { PROGRESS: ({ event }) => ({ context: { step: event.step } }) },

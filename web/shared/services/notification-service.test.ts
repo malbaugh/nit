@@ -1,24 +1,9 @@
 import { expect, test } from "bun:test";
-import { ClipboardService, createToasts, NotificationService, type ToastManager } from "./notification-service";
-
-type Added = { id: string; title: string; timeout?: number; data?: unknown; actionProps?: { onClick?: () => void } };
-
-function fakeToastManager() {
-  const added: Added[] = [];
-  const closed: string[] = [];
-  const manager = {
-    add: (toast: Omit<Added, "id">) => {
-      const id = `toast-${added.length + 1}`;
-      added.push({ ...toast, id });
-      return id;
-    },
-    close: (id: string) => void closed.push(id),
-  } as unknown as ToastManager;
-  return { manager, added, closed };
-}
+import { fakeToasts } from "./fake-toasts";
+import { ClipboardService, createToasts, NotificationService } from "./notification-service";
 
 test("an undoable toast can be undone once, from the toast or after it, and closes when undone", () => {
-  const { manager, added, closed } = fakeToastManager();
+  const { manager, toasts: added, closed } = fakeToasts();
   const notifications = new NotificationService(manager);
   let undone = 0;
   expect(notifications.canUndo).toBe(false);
@@ -33,7 +18,7 @@ test("an undoable toast can be undone once, from the toast or after it, and clos
 });
 
 test("Try again closes its error and runs, and the same failure is news again", () => {
-  const { manager, added, closed } = fakeToastManager();
+  const { manager, toasts: added, closed } = fakeToasts();
   const notifications = new NotificationService(manager);
   const fail = () => notifications.error("#31 didn't open", { why: "No network", again: fail });
   fail();
@@ -46,7 +31,7 @@ test("Try again closes its error and runs, and the same failure is news again", 
 });
 
 test("an error stays longer and is marked; a notice carries its button", () => {
-  const { manager, added } = fakeToastManager();
+  const { manager, toasts: added } = fakeToasts();
   const notifications = new NotificationService(manager);
   let opened = false;
   notifications.error("nit isn't running");
@@ -63,8 +48,7 @@ test("an error stays longer and is marked; a notice carries its button", () => {
 });
 
 function setUp(writeText: () => Promise<void>, isCommandCopied: boolean) {
-  const toasts: string[] = [];
-  const manager = { add: (t: { title: string }) => void toasts.push(t.title) } as unknown as ToastManager;
+  const { manager, titles: toasts } = fakeToasts();
   const clipboard = new ClipboardService(new NotificationService(manager), {
     writeText,
     copyByCommand: () => isCommandCopied,

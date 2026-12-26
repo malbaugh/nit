@@ -2,15 +2,22 @@
 
 mod app;
 mod cli;
-mod client;
+mod commands;
 mod daemon;
+mod desktop;
+mod link;
+mod login_service;
 #[cfg(target_os = "macos")]
 mod menubar;
+mod notes;
+mod opener;
 mod server;
-mod watch;
+mod this_nit;
+#[cfg(test)]
+mod typescript;
 
-use app::{selfcmd, VERSION};
 use nit_app::term;
+use this_nit::VERSION;
 
 /// nit for `x86_64` is built for CPUs with AVX2 (`.cargo/config.toml`). On an older one it would
 /// stop on the first such instruction with no word of why, so it is said here, first.
@@ -29,7 +36,7 @@ fn main() {
     // nothing to review where it was started.
     #[cfg(target_os = "macos")]
     if std::env::args().len() == 1
-        && std::env::current_exe().is_ok_and(|exe| daemon::app_bundle::inside_bundle(&exe))
+        && std::env::current_exe().is_ok_and(|exe| desktop::mac::inside_bundle(&exe))
     {
         menubar::respond();
     }
@@ -84,22 +91,15 @@ async fn run(asked: cli::Cli) -> anyhow::Result<()> {
         // Run as an administrator: before anything of nit's own is read or made.
         cli::Cli::Hosts { remove } => return app::hosts::run(remove),
         // nit looking after itself works from anywhere, not just a repository.
-        cli::Cli::Status => return selfcmd::status().await,
-        cli::Cli::Update => return selfcmd::update().await,
-        cli::Cli::Uninstall { purge, yes } => {
-            let flags: Vec<String> = [purge.then_some("--purge"), yes.then_some("--yes")]
-                .into_iter()
-                .flatten()
-                .map(str::to_owned)
-                .collect();
-            return selfcmd::uninstall(&flags).await;
-        }
-        cli::Cli::Stop => return client::stop().await,
-        cli::Cli::License(action) => return selfcmd::license(action).await,
-        cli::Cli::Logs { follow } => return client::logs(follow).await,
-        cli::Cli::Mcp { repo } => return client::mcp(repo).await,
-        cli::Cli::McpAdd { app, print } => return selfcmd::mcp_add(&app, print),
-        cli::Cli::McpSkill { print } => return selfcmd::mcp_skill(print),
+        cli::Cli::Status => return commands::status::run().await,
+        cli::Cli::Update => return commands::update::run().await,
+        cli::Cli::Uninstall { purge, yes } => return commands::uninstall::run(purge, yes).await,
+        cli::Cli::Stop => return commands::open::stop().await,
+        cli::Cli::License(action) => return commands::license::run(action).await,
+        cli::Cli::Logs { follow } => return commands::open::logs(follow).await,
+        cli::Cli::Mcp { repo } => return commands::mcp::mcp(repo).await,
+        cli::Cli::McpAdd { app, print } => return commands::mcp_setup::add(&app, print),
+        cli::Cli::McpSkill { print } => return commands::mcp_setup::skill(print),
         cli::Cli::Acp { codex } => {
             // The agent's own CLI behind ACP, on this terminal's stdin and stdout.
             let driver: Box<dyn nit_agents::AgentDriver> = if codex {
@@ -123,10 +123,10 @@ async fn run(asked: cli::Cli) -> anyhow::Result<()> {
             );
             return Ok(());
         }
-        cli::Cli::Service { install: true } => return client::service_install().await,
-        cli::Cli::Service { install: false } => return client::service_uninstall().await,
+        cli::Cli::Service { install: true } => return login_service::install().await,
+        cli::Cli::Service { install: false } => return login_service::uninstall().await,
         cli::Cli::Daemon { service, takeover } => return daemon::run(service, takeover).await,
-        cli::Cli::OpenLink(link) => return daemon::desktop_entry::open(&link).await,
+        cli::Cli::OpenLink(link) => return desktop::linux::open(&link).await,
         // Run from `main`, before there was a runtime.
         #[cfg(target_os = "macos")]
         cli::Cli::MenuBar { .. } => return Ok(()),
@@ -137,5 +137,5 @@ async fn run(asked: cli::Cli) -> anyhow::Result<()> {
         } => (target, attach, debug),
     };
     term::header(VERSION);
-    client::review(target, attach, debug).await
+    commands::open::review(target, attach, debug).await
 }

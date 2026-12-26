@@ -156,27 +156,6 @@ export class RunOnceScheduler implements IDisposable {
   }
 }
 
-/** A request that can be given up: cancelling aborts its signal, and so does disposing. */
-export class CancellationTokenSource implements IDisposable {
-  private readonly _controller = new AbortController();
-
-  get signal(): AbortSignal {
-    return this._controller.signal;
-  }
-
-  get isCancelled() {
-    return this._controller.signal.aborted;
-  }
-
-  cancel() {
-    this._controller.abort();
-  }
-
-  dispose() {
-    this.cancel();
-  }
-}
-
 /** A Pacer instance (debouncer, throttler, queuer…) that is cancelled with its owner. */
 export function disposablePacer<T extends { cancel(): void }>(pacer: T): T & IDisposable {
   return Object.assign(pacer, { dispose: () => pacer.cancel() });

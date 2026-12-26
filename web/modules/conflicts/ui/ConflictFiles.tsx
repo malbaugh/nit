@@ -1,25 +1,25 @@
 import { Popover } from "@base-ui/react/popover";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
-import { conflictFileQuery, useConflicts } from "~/shared/server/query";
-import type { Conflicts } from "~/shared/server/types";
+import { basename, folderOf } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
+import type { Conflicts } from "~/shared/server/nit";
+import { conflictFileQuery } from "~/shared/server/query";
 import { DEFAULT_WIDTHS, ILayoutService } from "~/shared/services/layout-service";
 import { IClipboardService, INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
-import { basename, dirname } from "~/ui/files";
 import { ArrowLeft, Check, Copy, NavArrowDown, Refresh, Undo } from "~/ui/icons";
 import { POPUP } from "~/ui/Menu";
 import { ProgressRing } from "~/ui/marks";
 import { Resizer } from "~/ui/Resizer";
 import { Tooltip } from "~/ui/Tooltip";
 import { useConfirm } from "~/ui/use-work";
-import { abortMerge, openConflicts, picksOf, regionsOf, startOver } from "../session";
+import { abortMergeOrSay, openConflicts, picksOf, regionsOf, startOver, useConflicts } from "../session";
 import { HOW, nameOf, type Operation } from "../sides";
 
 export type Listed = Conflicts["files"][number];
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** What git is doing, with the sides by name: "ours" and "theirs" swap meaning in a rebase. */
 const TITLE: Record<Operation["kind"], (op: Operation) => [verb: string, what: string, onto: string]> = {
@@ -194,12 +194,7 @@ export function AbortMerge() {
   const notifications = useService(INotificationService);
   const { isAsking, press, leave } = useConfirm();
   // Returned, so the button shows the abort under way.
-  const abort = () =>
-    press(() =>
-      abortMerge().catch((error) =>
-        notifications.error(error instanceof Error ? error.message : "Couldn't abort the merge."),
-      ),
-    );
+  const abort = () => press(() => abortMergeOrSay(notifications));
   return (
     <Tooltip label="End the merge and put the checkout back as it was before it" side="top">
       <Button
@@ -232,13 +227,13 @@ function FileRow({ file, current, onPick }: { file: Listed; current: boolean; on
         title={file.path}
       >
         <span className={`shrink-0 ${file.resolved ? "text-ink-3" : "text-ink"}`}>{basename(file.path)}</span>
-        <span className="min-w-0 truncate text-caption text-ink-3">{dirname(file.path).replace(/\/$/, "")}</span>
+        <span className="min-w-0 truncate text-caption text-ink-3">{folderOf(file.path)}</span>
       </button>
       {file.resolved ? (
         <IconButton
           label="Put back in conflict, as it was"
           className="size-5! opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-          onClick={() => startOver(file.path).catch((e) => notifications.error(message(e)))}
+          onClick={() => startOver(file.path).catch((e) => notifications.error(reasonOf(e)))}
         >
           <Undo width={14} height={14} />
         </IconButton>

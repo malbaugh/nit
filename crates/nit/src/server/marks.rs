@@ -15,13 +15,13 @@ use serde_json::json;
 
 use super::review::{seen_hash, viewed_now};
 use super::state::{AppState, Shared};
-use nit_ai::coreview::FileDiffs;
-use nit_app::conf::ConfigFile;
+use nit_app::conf::file::ConfigFile;
 use nit_app::sync::lock;
 use nit_app::term;
 use nit_app::types::LiveEvent;
+use nit_code::patch::FileDiffs;
 use nit_repo::git;
-use nit_repo::github::{Mark, Marks, MarksError, MARKS_AT_ONCE};
+use nit_repo::github::post::{Mark, Marks, MarksError, MARKS_AT_ONCE};
 
 /// Marks made together are sent together.
 const TOGETHER: Duration = Duration::from_secs(1);
@@ -194,7 +194,7 @@ async fn run(s: &Shared) {
     }
     drop(known);
     // Hidden, the next look is when a page is shown.
-    if s.visible.load(Ordering::SeqCst) > 0 {
+    if s.watched.visible.load(Ordering::SeqCst) > 0 {
         sync(s, afresh);
     }
 }
@@ -202,11 +202,10 @@ async fn run(s: &Shared) {
 /// Whether `marks` are of the pull request, the commit and the base GitHub has now, as far as nit
 /// knows.
 async fn current(s: &AppState, marks: &Marks) -> bool {
-    let state = s.github.state(false).await;
-    let pr = &state["pr"];
-    pr["id"] == marks.pr.as_str()
-        && pr["headSha"] == marks.head.as_str()
-        && pr["mergeBase"].as_str() == marks.merge_base.as_deref()
+    let state = s.github.current(false).await;
+    state.ready().is_some_and(|r| {
+        r.pr.id == marks.pr && r.pr.head_sha == marks.head && r.pr.merge_base == marks.merge_base
+    })
 }
 
 /// Reads GitHub's marks, unless those known will do.
@@ -251,9 +250,9 @@ async fn pass(s: &Shared, known: &mut Known, afresh: bool) -> Result<(), MarksEr
     };
     let parts = FileDiffs::new(&patch);
     // As the page last showed it, when that was this patch.
-    let shown = lock(&s.sorted)
-        .as_ref()
-        .and_then(|k| k.shown_of(&files, &patch))
+    let shown = s
+        .sorted
+        .shown_of(&files, &patch)
         .unwrap_or_else(|| Arc::clone(&patch));
     let mut agreed = Agreed::load(s, marks);
     let before = agreed.clone();

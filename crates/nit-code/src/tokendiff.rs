@@ -9,26 +9,66 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Serialize;
 
-use super::patch::{self, FileDiff, Part};
+use super::patch::{self, FileDiff};
 
-/// The kinds of noise the page can hide, in the page's names.
-pub const NOISE: [&str; 3] = ["layout", "commas", "imports"];
+/// A kind of noise the page can hide: a change a reader can skip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum Noise {
+    /// Only line breaks or spaces moved.
+    Layout,
+    /// A trailing comma added or dropped.
+    Commas,
+    /// Import lines that only changed places.
+    Imports,
+}
+
+impl Noise {
+    pub const ALL: [Self; 3] = [Self::Layout, Self::Commas, Self::Imports];
+
+    /// The page's name for it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Layout => "layout",
+            Self::Commas => "commas",
+            Self::Imports => "imports",
+        }
+    }
+}
+
+impl std::str::FromStr for Noise {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|n| n.name() == name)
+            .ok_or_else(|| format!("not a kind of noise: {name}"))
+    }
+}
+
+/// Per hunk, one entry per change: its kind of noise, or `None` for a real change.
+pub type NoiseByHunk = Vec<Vec<Option<Noise>>>;
 
 /// Ranges to highlight by 1-based line, each `[start column, length]` in UTF-16 units.
 pub type Spans = BTreeMap<u32, Vec<[u32; 2]>>;
 
-/// `TokenDiff` in `web/shared/server/types.ts`. `noise` has, per hunk, one entry per change: its kind of
-/// noise, or null for a real change. `moves` are the blocks that moved within the file.
+/// What changed inside a file's changed lines. `noise` has, per hunk, one entry per change: its
+/// kind of noise, or null for a real change. `moves` are the blocks that moved within the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 pub struct TokenDiff {
     pub additions: Spans,
     pub deletions: Spans,
-    pub noise: Vec<Vec<Option<&'static str>>>,
+    pub noise: NoiseByHunk,
     pub moves: Vec<Moved>,
 }
 
 /// A moved block: its first and last line before, and after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS), ts(rename = "Move"))]
 pub struct Moved {
     pub old: [u32; 2],
     pub new: [u32; 2],
@@ -44,42 +84,25 @@ fn spans(table: &[u32]) -> Spans {
 
 /// A file's changes in order, by the lines each covers, and how many each hunk has.
 fn changes_by_line(file: &FileDiff) -> (Vec<nit_core::Change>, Vec<usize>) {
-    let mut changes = Vec::new();
-    let mut counts = Vec::new();
-    for hunk in &file.hunks {
-        let (mut old_line, mut new_line) = (hunk.deletion_start, hunk.addition_start);
-        let mut count = 0;
-        for part in &hunk.parts {
-            match *part {
-                Part::Context(lines) => {
-                    old_line += lines;
-                    new_line += lines;
-                }
-                Part::Change(c) => {
-                    changes.push(nit_core::Change {
-                        old_line,
-                        deletions: c.deletions,
-                        new_line,
-                        additions: c.additions,
-                    });
-                    old_line += c.deletions;
-                    new_line += c.additions;
-                    count += 1;
-                }
+    let mut counts = vec![0; file.hunks.len()];
+    let changes = file
+        .changes()
+        .map(|c| {
+            counts[c.hunk] += 1;
+            nit_core::Change {
+                old_line: c.old_line,
+                deletions: c.change.deletions,
+                new_line: c.new_line,
+                additions: c.change.additions,
             }
-        }
-        counts.push(count);
-    }
+        })
+        .collect();
     (changes, counts)
 }
 
 /// Each change's kind of noise by hunk: what nit-core says of its tokens, and the imports that
 /// only changed places.
-fn kinds(
-    file: &FileDiff,
-    noise: &[nit_core::Noise],
-    counts: &[usize],
-) -> Vec<Vec<Option<&'static str>>> {
+fn kinds(file: &FileDiff, noise: &[nit_core::Noise], counts: &[usize]) -> NoiseByHunk {
     // Import lines that only changed places: taken out in one spot and put back, unchanged, in another.
     let moved = import_moves(file);
     let mut at = 0;
@@ -90,9 +113,9 @@ fn kinds(
             (0..count)
                 .map(|i| {
                     let kind = match noise.get(at) {
-                        Some(nit_core::Noise::Layout) => Some("layout"),
-                        Some(nit_core::Noise::Commas) => Some("commas"),
-                        _ => moved.contains(&(h, i)).then_some("imports"),
+                        Some(nit_core::Noise::Layout) => Some(Noise::Layout),
+                        Some(nit_core::Noise::Commas) => Some(Noise::Commas),
+                        _ => moved.contains(&(h, i)).then_some(Noise::Imports),
                     };
                     at += 1;
                     kind
@@ -105,11 +128,7 @@ fn kinds(
 /// Only the noise of [`token_diff`], for a fraction of its work: the two sides are parsed, not
 /// compared as trees.
 #[must_use]
-pub fn noise(
-    file: &FileDiff,
-    old: (&str, &str),
-    now: (&str, &str),
-) -> Option<Vec<Vec<Option<&'static str>>>> {
+pub fn noise(file: &FileDiff, old: (&str, &str), now: (&str, &str)) -> Option<NoiseByHunk> {
     let (old_lang, new_lang) = (nit_core::diff_syntax(old.0)?, nit_core::diff_syntax(now.0)?);
     let (changes, counts) = changes_by_line(file);
     let noise = nit_core::noise((old.1, old_lang), (now.1, new_lang), &changes).ok()?;
@@ -141,11 +160,15 @@ pub fn token_diff(file: &FileDiff, old: (&str, &str), now: (&str, &str)) -> Opti
 }
 
 static IMPORT_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"^\s*(import\b|from\b|use\b|using\b|#include\b|require\b|export\b.*\bfrom\b)").ok()
+    Regex::new(
+        r"^\s*(import\b|from\b|use\b|using\b|#include\b|require\b|require_relative\b|export\b.*\bfrom\b)",
+    )
+    .ok()
 });
 
-fn import_line(line: &str) -> bool {
-    line.is_empty() || IMPORT_LINE.as_ref().is_some_and(|re| re.is_match(line))
+/// Whether `line` starts like an import in some language nit reads, by its text alone.
+pub(crate) fn starts_like_import(line: &str) -> bool {
+    IMPORT_LINE.as_ref().is_some_and(|re| re.is_match(line))
 }
 
 /// One change's lines, trimmed, keyed by hunk and its index among the hunk's changes.
@@ -160,33 +183,18 @@ impl ChangeLines<'_> {
         self.removed
             .iter()
             .chain(&self.added)
-            .all(|l| import_line(l))
+            .all(|l| l.is_empty() || starts_like_import(l))
     }
 }
 
 fn changes_of(file: &FileDiff) -> Vec<ChangeLines<'_>> {
-    fn lines(list: &crate::patch::Lines, from: usize, n: u32) -> Vec<&str> {
-        list.iter()
-            .skip(from)
-            .take(n as usize)
-            .map(str::trim)
-            .collect()
-    }
-    let mut out = Vec::new();
-    for (h, hunk) in file.hunks.iter().enumerate() {
-        let changes = hunk.parts.iter().filter_map(|p| match p {
-            Part::Change(c) => Some(c),
-            Part::Context(_) => None,
-        });
-        for (i, c) in changes.enumerate() {
-            out.push(ChangeLines {
-                key: (h, i),
-                removed: lines(&file.deletion_lines, c.deletion_index, c.deletions),
-                added: lines(&file.addition_lines, c.addition_index, c.additions),
-            });
-        }
-    }
-    out
+    file.changes()
+        .map(|c| ChangeLines {
+            key: (c.hunk, c.index),
+            removed: file.removed(&c).map(str::trim).collect(),
+            added: file.added(&c).map(str::trim).collect(),
+        })
+        .collect()
 }
 
 /// The changes that only reorder one-line imports: every line in them is an import, and across
@@ -226,17 +234,17 @@ fn squeeze(lines: &[&str]) -> String {
 #[must_use]
 pub fn noise_candidates(file: &FileDiff) -> Vec<usize> {
     let changes = changes_of(file);
-    (0..file.hunks.len())
-        .filter(|&h| {
-            let mut mine = changes.iter().filter(|c| c.key.0 == h).peekable();
-            mine.peek().is_some()
-                && mine.all(|c| {
-                    (!c.removed.is_empty()
-                        && !c.added.is_empty()
-                        && squeeze(&c.removed) == squeeze(&c.added))
-                        || c.all_imports()
-                })
+    changes
+        .chunk_by(|a, b| a.key.0 == b.key.0)
+        .filter(|hunk| {
+            hunk.iter().all(|c| {
+                (!c.removed.is_empty()
+                    && !c.added.is_empty()
+                    && squeeze(&c.removed) == squeeze(&c.added))
+                    || c.all_imports()
+            })
         })
+        .map(|hunk| hunk[0].key.0)
         .collect()
 }
 
@@ -253,7 +261,7 @@ pub fn moved_lines(file: &FileDiff, old: &str, now: &str) -> u32 {
 
 /// The hunks made only of the kinds of noise in `hide`.
 #[must_use]
-pub fn noise_hunks(noise: &[Vec<Option<&'static str>>], hide: &[&str]) -> Vec<usize> {
+pub fn noise_hunks(noise: &[Vec<Option<Noise>>], hide: &[Noise]) -> Vec<usize> {
     noise
         .iter()
         .enumerate()
@@ -270,10 +278,8 @@ pub fn noise_hunks(noise: &[Vec<Option<&'static str>>], hide: &[&str]) -> Vec<us
 pub fn without_hunks(patch: &str, drop: &BTreeMap<String, BTreeSet<usize>>) -> String {
     let mut out = String::with_capacity(patch.len());
     for part in patch::split_before(patch, "diff --git ") {
-        // The name as `noise_hunks` keys it: git's quoting undone.
-        let name = patch::parse(part).pop().map(|f| f.name);
-        let hunks = name
-            .and_then(|path| drop.get(&path))
+        let hunks = patch::header(part)
+            .and_then(|(_, path)| drop.get(&path))
             .filter(|h| !h.is_empty());
         let Some(hunks) = hunks else {
             out.push_str(part);
@@ -378,9 +384,12 @@ mod tests {
         let (file, d) = diff(&before, &after, &patch);
         // Both hunks hold the same characters without whitespace; only the first keeps the same tokens.
         assert_eq!(noise_candidates(&file), [0, 1]);
-        assert_eq!(d.noise, [vec![Some("layout")], vec![None]]);
-        assert_eq!(noise_hunks(&d.noise, &["layout"]), [0]);
-        assert_eq!(noise_hunks(&d.noise, &["commas", "imports"]).len(), 0);
+        assert_eq!(d.noise, [vec![Some(Noise::Layout)], vec![None]]);
+        assert_eq!(noise_hunks(&d.noise, &[Noise::Layout]), [0]);
+        assert_eq!(
+            noise_hunks(&d.noise, &[Noise::Commas, Noise::Imports]).len(),
+            0
+        );
         let drop = |hunks: &[usize]| {
             BTreeMap::from([("a.ts".to_owned(), hunks.iter().copied().collect())])
         };
@@ -400,13 +409,25 @@ mod tests {
         );
     }
 
+    /// A file of 20,000 hunks is checked in one pass over its changes, not one per hunk.
+    #[test]
+    fn noise_candidates_of_a_very_large_file_stay_linear() {
+        use std::fmt::Write as _;
+        let patch = (1..=20_000).fold(HEADER.to_owned(), |mut patch, n| {
+            let _ = write!(patch, "@@ -{n} +{n} @@\n-a(x, y);\n+a(x,y);\n");
+            patch
+        });
+        let file = patch::parse(&patch).remove(0);
+        assert_eq!(noise_candidates(&file).len(), 20_000);
+    }
+
     #[test]
     fn a_reflow_that_adds_a_trailing_comma_is_its_own_kind_of_noise() {
         let patch = format!("{HEADER}@@ -1 +1,4 @@\n-foo(a, b);\n+foo(\n+  a,\n+  b,\n+);\n");
         let (_, d) = diff("foo(a, b);\n", "foo(\n  a,\n  b,\n);\n", &patch);
-        assert_eq!(d.noise, [vec![Some("commas")]]);
-        assert_eq!(noise_hunks(&d.noise, &["layout"]).len(), 0);
-        assert_eq!(noise_hunks(&d.noise, &["commas"]), [0]);
+        assert_eq!(d.noise, [vec![Some(Noise::Commas)]]);
+        assert_eq!(noise_hunks(&d.noise, &[Noise::Layout]).len(), 0);
+        assert_eq!(noise_hunks(&d.noise, &[Noise::Commas]), [0]);
     }
 
     #[test]
@@ -416,8 +437,8 @@ mod tests {
         let after = format!("import a from \"a\";\nimport b from \"b\";\n{rest}");
         let patch = format!("{HEADER}@@ -1,3 +1,3 @@\n-import b from \"b\";\n import a from \"a\";\n+import b from \"b\";\n run();\n");
         let (_, d) = diff(&before, &after, &patch);
-        assert_eq!(d.noise, [vec![Some("imports"), Some("imports")]]);
-        assert_eq!(noise_hunks(&d.noise, &["imports"]), [0]);
+        assert_eq!(d.noise, [vec![Some(Noise::Imports), Some(Noise::Imports)]]);
+        assert_eq!(noise_hunks(&d.noise, &[Noise::Imports]), [0]);
 
         let other = format!("import a from \"a\";\nimport c from \"c\";\n{rest}");
         let patch = format!("{HEADER}@@ -1,3 +1,3 @@\n-import b from \"b\";\n import a from \"a\";\n+import c from \"c\";\n run();\n");

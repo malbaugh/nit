@@ -12,22 +12,23 @@ import {
   usePagedCode,
 } from "~/modules/diff/code-view";
 import { namesakes } from "~/modules/diff/file-facts";
-import { HIGHLIGHTER } from "~/modules/diff/ui/Code";
 import { FilePath } from "~/modules/diff/ui/FileHeaderParts";
 import { fileMenu } from "~/modules/diff/ui/line-menu";
 import { StickyScope } from "~/modules/diff/ui/StickyScope";
+import { HIGHLIGHTER } from "~/modules/highlight/ui/CodeBlock";
 import { IHoverService } from "~/modules/symbols/hover-service";
 import { ILookupService } from "~/modules/symbols/lookup-service";
+import { useOutline } from "~/modules/symbols/outline-model";
 import { openPackage } from "~/modules/symbols/packages";
 import { ITokenLinkService, isLinkModifier } from "~/modules/symbols/token-link-service";
 import { PeekAnnotation } from "~/modules/symbols/ui/Peek";
-import { allFilesQuery, fileQuery, useOutline } from "~/shared/server/query";
+import { basename, folderOf } from "~/shared/lib/words";
+import { allFilesQuery, fileQuery } from "~/shared/server/query";
 import { useTheme } from "~/shared/services/theme-service";
 import { useService, useServices } from "~/shared/state/service";
 import { getState, setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { EmptyState } from "~/ui/EmptyState";
-import { basename, dirname } from "~/ui/files";
 import { ArrowLeft, Page, Xmark } from "~/ui/icons";
 import { RightClick } from "~/ui/Menu";
 import { Chip } from "~/ui/marks";
@@ -63,7 +64,7 @@ export function FilePane() {
   return (
     <main className="@container/pane flex min-w-0 flex-1 flex-col bg-page">
       <header className="flex h-9 shrink-0 items-center gap-2 pr-1.5 pl-1.5 shadow-hairline-b">
-        <IconButton label="Back" size="sm" keys="Mod+[" onClick={() => navigation.goBack()}>
+        <IconButton label="Back" size="sm" action="back" onClick={() => navigation.goBack()}>
           <ArrowLeft />
         </IconButton>
         <FilePath path={shown} fullPath={browse.path} scope={scope} />
@@ -257,7 +258,7 @@ export function MissingFile({ path }: { path: string }) {
                   className="flex h-8 w-full items-center gap-2 rounded-control px-2 text-left text-body outline-none hover:bg-hover focus-visible:shadow-focus-field"
                 >
                   <span className="shrink-0 text-ink">{basename(p)}</span>
-                  <span className="min-w-0 truncate text-caption text-ink-3">{dirname(p).replace(/\/$/, "")}</span>
+                  <span className="min-w-0 truncate text-caption text-ink-3">{folderOf(p)}</span>
                 </button>
               </li>
             ))}

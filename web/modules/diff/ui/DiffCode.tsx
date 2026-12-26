@@ -16,30 +16,32 @@ import { CoReviewNoteRow } from "~/modules/ai/ui/CoReviewCard";
 import { IDraftsService } from "~/modules/comments/drafts-service";
 import { ISuggestionService } from "~/modules/comments/suggestion-service";
 import { DraftAnnotation } from "~/modules/comments/ui/Composer";
-import { MessageSlot } from "~/modules/comments/ui/Message";
 import { ThreadAnnotation } from "~/modules/comments/ui/Threads";
+import { HIGHLIGHTER } from "~/modules/highlight/ui/CodeBlock";
 import { CheckAnnotationRow } from "~/modules/pull-request/ui/PullRequest";
-import { otherThanPullRequest } from "~/modules/review/base-service";
+import { otherThanPullRequest } from "~/modules/review/base";
 import { lineDiffOf, rowIndexOf, rows, rowsBetween, rowText } from "~/modules/review/lines";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { IHoverService } from "~/modules/symbols/hover-service";
 import { ILookupService } from "~/modules/symbols/lookup-service";
+import { useOutline } from "~/modules/symbols/outline-model";
 import { openPackage } from "~/modules/symbols/packages";
 import { ITokenLinkService, isLinkModifier } from "~/modules/symbols/token-link-service";
 import { PeekAnnotation } from "~/modules/symbols/ui/Peek";
 import { notesOf } from "~/modules/trivy/trivy-service";
 import { TrivyNote } from "~/modules/trivy/ui/TrivyNote";
 import { onDom } from "~/shared/lib/event";
+import { basename } from "~/shared/lib/words";
 import type { At } from "~/shared/server/api";
-import { fileQuery, useOutline } from "~/shared/server/query";
-import type { AskThread, Side } from "~/shared/server/types";
+import { fileQuery } from "~/shared/server/query";
+import type { AskThread, Side } from "~/shared/server/wire";
 import { useTheme } from "~/shared/services/theme-service";
 import { useService, useServices } from "~/shared/state/service";
-import { getState, type Point, type State, setState, useStore } from "~/shared/state/state";
+import { getState, type Point, readyGitHub, type State, setState, useStore } from "~/shared/state/state";
 import { Button, ButtonKey } from "~/ui/Button";
-import { basename } from "~/ui/files";
 import { opensMenu, RightClick, selectionOf } from "~/ui/Menu";
+import { MessageSlot } from "~/ui/Message";
 import { Spinner } from "~/ui/marks";
 import {
   CODE_SCROLL,
@@ -55,7 +57,6 @@ import {
   useCodeMetrics,
   usePagedCode,
 } from "../code-view";
-import { HIGHLIGHTER } from "./Code";
 import { draggedRange, lineMenu, selectionEnd } from "./line-menu";
 import { Minimap } from "./Minimap";
 import { useIsColoured } from "./pool";
@@ -93,10 +94,10 @@ function SuggestingBar() {
         <span className="text-ink-3">Edit the code above</span>
         <span className="ml-auto flex items-center gap-2">
           <Button tone="ghost" size="sm" onClick={() => suggestions.finishSuggestion(false)}>
-            Cancel <ButtonKey>Esc</ButtonKey>
+            Cancel <ButtonKey k="Esc" />
           </Button>
           <Button tone="primary" size="sm" onClick={() => suggestions.finishSuggestion(true)}>
-            Done <ButtonKey tone="primary">⌘↵</ButtonKey>
+            Done <ButtonKey tone="primary" k="Mod+Enter" />
           </Button>
         </span>
       </div>
@@ -310,9 +311,9 @@ function useAnnotations(file: FileDiffMetadata) {
   const peekAt = useStore((s) => s.peek?.at);
   const asking = useStore((s) => s.asking);
   const asks = useStore((s) => s.asks);
-  const threads = useStore((s) => (s.github?.status === "ready" ? s.github.threads : null));
+  const threads = useStore((s) => readyGitHub(s)?.threads ?? null);
   const otherBase = useStore(otherThanPullRequest);
-  const checkNotes = useStore((s) => (s.github?.status === "ready" ? s.github.annotations : null));
+  const checkNotes = useStore((s) => readyGitHub(s)?.annotations ?? null);
   // The lines Trivy found something on in this file: a key, so a scan of other files redraws nothing.
   const trivyEnds = useStore((s) =>
     s.trivy?.state === "done" ? [...notesOf(s.trivy.findings, file.name).keys()].join(",") : "",
@@ -391,47 +392,74 @@ function useDiffOptions({ full, twoColumns }: { full: boolean; twoColumns: boole
   const prefs = useStore((s) => s.prefs);
   // Focus mode reads one column: unified, whatever you chose for the review.
   const diffStyle = useStore((s) => (twoColumns && !s.focusMode ? s.style : ("unified" as const)));
-  return {
-    theme: { dark, light },
-    themeType: resolvedColorScheme,
-    diffStyle,
-    itemMetrics: metrics,
-    preferredHighlighter: HIGHLIGHTER,
-    expandUnchanged: full,
-    diffIndicators: prefs.indicators,
-    lineDiffType: lineDiffOf(prefs.inlineChanges),
-    overflow: prefs.wrap ? ("wrap" as const) : ("scroll" as const),
-    hunkSeparators: "line-info-basic" as const,
-    disableFileHeader: true,
-    enableGutterUtility: true,
-    enableLineSelection: true,
-    controlledSelection: true,
-    lineHoverHighlight: "number" as const,
-    unsafeCSS: DIFF_CSS,
-    onLineSelected: (range: SelectedLineRange | null) => {
-      if (range) review.setSelection(toPoint(range.side, range.start), toPoint(range.endSide ?? range.side, range.end));
-      else quietCursor();
-    },
-    onGutterUtilityClick: (range: SelectedLineRange) => {
-      review.setSelection(toPoint(range.side, range.start), toPoint(range.endSide ?? range.side, range.end));
-      draftsService.startComment();
-    },
-    onTokenEnter: (t: TokenEventBase | DiffTokenEventBaseProps, e: PointerEvent) => {
-      if (!("side" in t)) return;
-      const at = tokenAt(t.side, t.lineNumber);
-      if (at) tokenLinks.enterToken(t.tokenElement, e, at, t.lineCharStart);
-    },
-    onTokenLeave: (t: TokenEventBase | DiffTokenEventBaseProps) => tokenLinks.leaveToken(t.tokenElement),
-    onTokenClick: async (t: TokenEventBase | DiffTokenEventBaseProps, e: MouseEvent) => {
-      if (!("side" in t) || !isLinkModifier(e)) return;
-      e.preventDefault();
-      const at = tokenAt(t.side, t.lineNumber);
-      if (!at || openPackage(hover, t.tokenElement, at.path, t.lineCharStart)) return;
-      if (!(await tokenLinks.isIdentifierAt(at, t.lineCharStart))) return;
-      setState({ cursor: { side: t.side, line: t.lineNumber }, anchor: null });
-      void lookups.lookUp("definition", { col: t.lineCharStart });
-    },
-  };
+  // Kept the same from draw to draw: CodeView takes new options for a new look, and goes over its lines again.
+  const onLineSelected = useStableCallback((range: SelectedLineRange | null) => {
+    if (range) review.setSelection(toPoint(range.side, range.start), toPoint(range.endSide ?? range.side, range.end));
+    else quietCursor();
+  });
+  const onGutterUtilityClick = useStableCallback((range: SelectedLineRange) => {
+    review.setSelection(toPoint(range.side, range.start), toPoint(range.endSide ?? range.side, range.end));
+    draftsService.startComment();
+  });
+  const onTokenEnter = useStableCallback((t: TokenEventBase | DiffTokenEventBaseProps, e: PointerEvent) => {
+    if (!("side" in t)) return;
+    const at = tokenAt(t.side, t.lineNumber);
+    if (at) tokenLinks.enterToken(t.tokenElement, e, at, t.lineCharStart);
+  });
+  const onTokenLeave = useStableCallback((t: TokenEventBase | DiffTokenEventBaseProps) =>
+    tokenLinks.leaveToken(t.tokenElement),
+  );
+  const onTokenClick = useStableCallback(async (t: TokenEventBase | DiffTokenEventBaseProps, e: MouseEvent) => {
+    if (!("side" in t) || !isLinkModifier(e)) return;
+    e.preventDefault();
+    const at = tokenAt(t.side, t.lineNumber);
+    if (!at || openPackage(hover, t.tokenElement, at.path, t.lineCharStart)) return;
+    if (!(await tokenLinks.isIdentifierAt(at, t.lineCharStart))) return;
+    setState({ cursor: { side: t.side, line: t.lineNumber }, anchor: null });
+    void lookups.lookUp("definition", { col: t.lineCharStart });
+  });
+  const { indicators, inlineChanges, wrap } = prefs;
+  return useMemo(
+    () => ({
+      theme: { dark, light },
+      themeType: resolvedColorScheme,
+      diffStyle,
+      itemMetrics: metrics,
+      preferredHighlighter: HIGHLIGHTER,
+      expandUnchanged: full,
+      diffIndicators: indicators,
+      lineDiffType: lineDiffOf(inlineChanges),
+      overflow: wrap ? ("wrap" as const) : ("scroll" as const),
+      hunkSeparators: "line-info-basic" as const,
+      disableFileHeader: true,
+      enableGutterUtility: true,
+      enableLineSelection: true,
+      controlledSelection: true,
+      lineHoverHighlight: "number" as const,
+      unsafeCSS: DIFF_CSS,
+      onLineSelected,
+      onGutterUtilityClick,
+      onTokenEnter,
+      onTokenLeave,
+      onTokenClick,
+    }),
+    [
+      dark,
+      light,
+      resolvedColorScheme,
+      diffStyle,
+      metrics,
+      full,
+      indicators,
+      inlineChanges,
+      wrap,
+      onLineSelected,
+      onGutterUtilityClick,
+      onTokenEnter,
+      onTokenLeave,
+      onTokenClick,
+    ],
+  );
 }
 
 /**
@@ -471,7 +499,7 @@ export function DiffCode({
   const isSticky = useStore((s) => s.prefs.stickyScroll);
   const outline = useOutline(file.name, file.prevName);
   const rev = useStore((s) => s.rev);
-  const newText = useQuery(fileQuery(rev, file.name, file.prevName)).data?.new;
+  const { data: text } = useQuery({ ...fileQuery(rev, file.name, file.prevName), enabled: isSticky });
 
   // A comment on the whole file is above its first line, which isn't drawn from further down.
   const goneTo = useStore((s) => s.shown);
@@ -511,7 +539,7 @@ export function DiffCode({
           scroller={scroller}
           path={file.name}
           symbols={sinceOn ? null : outline?.new}
-          source={newText}
+          source={text?.new}
           onJump={(sym) => void navigation.revealSymbol(sym, "additions")}
         />
       ) : null}

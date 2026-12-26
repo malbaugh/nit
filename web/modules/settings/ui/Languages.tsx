@@ -15,7 +15,7 @@ import {
 } from "simple-icons";
 import { MOVING, stateOf, whyNot } from "~/modules/symbols/ui/IntelStatus";
 import { type ReadProviders, useServerSwitch } from "~/modules/symbols/ui/server-controls";
-import type { IntelProvider } from "~/shared/server/api";
+import type { IntelProvider } from "~/shared/server/nit";
 import { languagesQuery } from "~/shared/server/query";
 import { IClipboardService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
@@ -35,8 +35,8 @@ import {
 } from "~/ui/icons";
 import { Spinner } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
-import { Status } from "./controls/CheckAgain";
-import { About, Card, Find, Page, Pending, RepoPicker, Row, Section, useSettingsRepo } from "./controls/layout";
+import { Unread } from "./controls/CheckAgain";
+import { About, Find, Page, Pending, RepoPicker, Section, useSettingsRepo } from "./controls/layout";
 
 /** Simple Icons' own C# logo, from 12.4.0: later releases leave it out. */
 const C_SHARP = {
@@ -60,11 +60,7 @@ const LOGOS: Record<string, { path: string }> = {
 };
 
 /** The languages nit reads that no language server is run for, by the names the server gives its grammars. */
-const ALONE = [
-  { id: "css", name: "CSS", files: ["css"] },
-  { id: "shell", name: "Shell", files: ["sh", "bash", "zsh"] },
-  { id: "sql", name: "SQL", files: ["sql"] },
-];
+const ALONE: Record<string, string> = { css: "CSS", shell: "Shell", sql: "SQL" };
 /** Servers that answer for more than the language they are named after. */
 const NAMES: Record<string, string> = { typescript: "TypeScript, JavaScript", cpp: "C, C++" };
 /** What the install command of each gets you, while there is no program to name. */
@@ -132,11 +128,7 @@ export function Languages() {
     >
       {q.isError ? (
         <Section>
-          <Card>
-            <Row label="Languages" find="lsp language server">
-              <Status tone="bg-red" text="Couldn't be read" onCheck={() => void q.refetch()} />
-            </Row>
-          </Card>
+          <Unread label="Languages" find="lsp language server" onCheck={() => void q.refetch()} />
         </Section>
       ) : !q.data ? (
         <Section>
@@ -156,7 +148,7 @@ export function Languages() {
             <Lines>{others.map((p) => line(p, false))}</Lines>
           </Section>
           <Section title="Read by nit alone">
-            <Alone />
+            <Alone reading={q.data.providers.find((p) => p.source === "tree-sitter")} />
           </Section>
         </>
       )}
@@ -187,9 +179,11 @@ function LanguageIcon({ id, size }: { id: string; size: number }) {
   return <Icon aria-hidden width={size} height={size} className="shrink-0 text-ink-2" />;
 }
 
-function Alone() {
+function Alone({ reading }: { reading: IntelProvider | undefined }) {
   const isFound = useIsFound();
-  const found = ALONE.filter((l) => isFound(l.name, l.files));
+  const found = Object.entries(ALONE)
+    .map(([id, name]) => ({ id, name, files: reading?.extensions?.[id] ?? [] }))
+    .filter((l) => isFound(l.name, l.files));
   if (!found.length) return null;
   return (
     <ul data-row className="flex flex-wrap gap-x-5 gap-y-1 border-t border-line-soft px-2 pt-2.5">

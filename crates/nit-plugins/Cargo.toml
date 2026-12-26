@@ -7,7 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# For the tests of the crates built on this one: they write the page's TypeScript for its types.
+testing = ["dep:ts-rs"]
+
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 nit-app.workspace = true
 # Luau, built into nit: its sandbox, memory limit and interrupt keep a plugin in its place. MIT.
 mlua = { version = "0.12.3", features = ["luau", "async", "vendored"] }

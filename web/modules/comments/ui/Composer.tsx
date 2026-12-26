@@ -14,11 +14,12 @@ import {
 import { Markdown } from "~/modules/markdown/ui/Markdown";
 import { isPosting } from "~/modules/pull-request/review-post-machine";
 import { IReviewPostService } from "~/modules/pull-request/review-post-service";
-import { disposableTimeout, retryEachFrame, scheduleAtNextFrame } from "~/shared/lib/async";
-import type { Draft } from "~/shared/server/types";
+import { disposableTimeout, scheduleAtNextFrame } from "~/shared/lib/async";
+import type { Draft } from "~/shared/server/wire";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
 import { Button, ButtonKey, IconButton } from "~/ui/Button";
+import { useFocusOnceDrawn } from "~/ui/focus";
 import {
   Bold,
   Check,
@@ -32,14 +33,14 @@ import {
   TextSize,
   WarningCircle,
 } from "~/ui/icons";
-import { keyLabel } from "~/ui/keys";
+import { MessageSlot } from "~/ui/Message";
+import { SuggestionLines } from "~/ui/SuggestionDiff";
 import { Tooltip } from "~/ui/Tooltip";
+import { hasContent } from "../drafts";
 import { IDraftsService } from "../drafts-service";
 import { ISuggestionService } from "../suggestion-service";
 import { useAutoGrow } from "./AgentThread";
-import { Card, FOCUS_TRIES, useCanPostNow, useOnPullRequest, where } from "./Card";
-import { MessageSlot } from "./Message";
-import { SuggestionLines } from "./SuggestionDiff";
+import { Card, useCanPostNow, useOnPullRequest, where } from "./Card";
 
 type Tool = { label: string; keys?: string; icon: React.ReactNode; run: (s: TextSelection) => Edit };
 
@@ -97,22 +98,9 @@ function useHint() {
   return { hint: hint?.text, say: (text: string) => setHint({ text }) };
 }
 
-/** Pierre mounts annotations a frame or two after React renders them; keep trying until focus lands. */
-function useFocusAtEnd(box: RefObject<HTMLTextAreaElement | null>) {
-  useEffect(() => {
-    let tries = 0;
-    const focusing = retryEachFrame(() => {
-      const el = box.current;
-      if (!el) return true;
-      el.focus({ preventScroll: true });
-      const isDone = document.activeElement === el || tries >= FOCUS_TRIES;
-      tries += 1;
-      if (isDone) el.setSelectionRange(el.value.length, el.value.length);
-      return isDone;
-    }, FOCUS_TRIES);
-    return () => focusing.dispose();
-  }, [box]);
-}
+/** Focuses the box once Pierre has drawn it, with the caret after what is in it. */
+const useFocusAtEnd = (box: RefObject<HTMLTextAreaElement | null>) =>
+  useFocusOnceDrawn(box, (el) => el.setSelectionRange(el.value.length, el.value.length));
 
 type ComposerAction = "comment-now" | "finish" | "leave" | "preview" | "suggest";
 
@@ -181,7 +169,7 @@ export function Composer({ draft, bare }: { draft: Draft; bare: boolean }) {
     scheduleAtNextFrame(() => applyEdit(el, run(selectionIn(el))));
   };
 
-  // A suggestion is typed into the diff itself (suggest.ts), not into a box here.
+  // A suggestion is typed into the diff itself (suggestion-service.ts), not into a box here.
   const editSuggestion = () => {
     if (canSuggestOn(draft)) void suggestions.startSuggestion(draft.id);
     else say(draft.start === 0 ? "No suggestion on a file comment" : "No suggestion on removed lines");
@@ -324,7 +312,7 @@ function ComposerFoot({ draft, hint, onSuggest }: { draft: Draft; hint: string |
   const draftsService = useService(IDraftsService);
   const saving = useStore((s) => s.saving[draft.id]);
   const canPostNow = useCanPostNow();
-  const hasContent = draft.body.trim() !== "" || draft.suggestion !== null;
+  const said = hasContent(draft);
   return (
     <div className="flex h-10 items-center gap-1 pr-1.5 pl-1 text-caption whitespace-nowrap text-ink-3">
       {hint ? (
@@ -335,18 +323,18 @@ function ComposerFoot({ draft, hint, onSuggest }: { draft: Draft; hint: string |
             <Button tone="ghost" size="sm" onClick={onSuggest}>
               Suggest a change{" "}
               <span className={canPostNow ? "@max-[46rem]/composer:hidden" : "@max-[32rem]/composer:hidden"}>
-                <ButtonKey>{keyLabel("Mod+Shift+s")}</ButtonKey>
+                <ButtonKey k="Mod+Shift+s" />
               </span>
             </Button>
           ) : null}
-          <SaveState state={saving} hasContent={hasContent} />
+          <SaveState state={saving} hasContent={said} />
         </>
       )}
       <span className="ml-auto" />
       <Button tone="ghost" onClick={() => draftsService.discardEditing(draft.id)} size="sm">
-        {hasContent && !draft.proposal ? "Discard" : "Cancel"}
+        {said && !draft.proposal ? "Discard" : "Cancel"}
       </Button>
-      <Finish draft={draft} hasContent={hasContent} />
+      <Finish draft={draft} hasContent={said} />
     </div>
   );
 }
@@ -361,7 +349,7 @@ function Finish({ draft, hasContent }: { draft: Draft; hasContent: boolean }) {
   if (!onPr)
     return (
       <Button tone="primary" onClick={() => draftsService.finishEditing(true)} size="sm">
-        Done <ButtonKey tone="primary">⌘↵</ButtonKey>
+        Done <ButtonKey tone="primary" k="Mod+Enter" />
       </Button>
     );
   return (
@@ -381,7 +369,7 @@ function Finish({ draft, hasContent }: { draft: Draft; hasContent: boolean }) {
           >
             Comment now{" "}
             <span className="@max-[40rem]/composer:hidden">
-              <ButtonKey>⌥⌘↵</ButtonKey>
+              <ButtonKey k="Mod+Alt+Enter" />
             </span>
           </Button>
         </Tooltip>
@@ -396,7 +384,7 @@ function Finish({ draft, hasContent }: { draft: Draft; hasContent: boolean }) {
         side="top"
       >
         <Button tone="primary" onClick={() => draftsService.finishEditing(true)} size="sm">
-          Add to review <ButtonKey tone="primary">⌘↵</ButtonKey>
+          Add to review <ButtonKey tone="primary" k="Mod+Enter" />
         </Button>
       </Tooltip>
     </>

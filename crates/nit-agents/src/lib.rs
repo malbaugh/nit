@@ -19,12 +19,3 @@ pub use agent::{
     Failure, FailureClass, Item, ItemId, ItemKind, Model, Outcome, Probe, Request, RequestId,
     SessionConfig, Status, ToolServer, Turn, Usage,
 };
-
-/// Every agent nit drives itself, in the order Settings lists them.
-#[must_use]
-pub fn agents() -> Vec<Box<dyn AgentDriver>> {
-    vec![
-        Box::new(claude::ClaudeDriver::new()),
-        Box::new(codex::CodexDriver::new()),
-    ]
-}

@@ -1,18 +1,18 @@
 import type { ReactNode } from "react";
-import { ago, troubles } from "~/modules/comments/review";
-import { useMergeCheck } from "~/shared/server/query";
-import type { GitHubState, MyReview, ReviewEvent } from "~/shared/server/types";
-import { openSheet } from "~/shared/sheets";
-import { lastSeen } from "~/shared/state/last-seen";
+import { isYours } from "~/modules/comments/drafts";
+import { ago } from "~/shared/lib/date";
+import { counted } from "~/shared/lib/words";
+import type { MyReview, ReviewEvent } from "~/shared/server/github";
+import { openSettings, showPane } from "~/shared/sheets";
+import { useLastSeen } from "~/shared/state/last-seen";
 import { useService } from "~/shared/state/service";
-import { type State, setState, useStore } from "~/shared/state/state";
+import { type ReadyGitHub, type State, useStore } from "~/shared/state/state";
 import { Button, ButtonKey } from "~/ui/Button";
 import { Choices } from "~/ui/Field";
 import { ChatLines, CheckCircle, OpenNewWindow, WarningTriangle, XmarkCircle } from "~/ui/icons";
 import { Tooltip } from "~/ui/Tooltip";
-import { IReviewPostService, postable } from "../review-post-service";
-
-type Ready = Extract<GitHubState, { status: "ready" }>;
+import { troubles, useMergeCheck } from "../merge-steps";
+import { IReviewPostService, ownPullRequest, whatPosts } from "../review-post-service";
 
 const VERDICTS: { value: ReviewEvent; label: string }[] = [
   { value: "COMMENT", label: "Comment" },
@@ -20,17 +20,14 @@ const VERDICTS: { value: ReviewEvent; label: string }[] = [
   { value: "REQUEST_CHANGES", label: "Request changes" },
 ];
 
-/** The pull request's author is you: GitHub takes only a comment from its author. */
-export const ownPullRequest = (gh: Ready) => !!gh.author && gh.author.login === gh.viewer;
-
 /** How many of your comments a review would post: yours, with something in them. */
-export const usePendingCount = () =>
-  useStore((s) => (s.data ? s.drafts.filter(postable).length : (lastSeen?.pending ?? 0)));
+export function usePendingCount() {
+  const lastSeen = useLastSeen();
+  return useStore((s) => (s.data ? s.drafts.filter(isYours).length : (lastSeen?.pending ?? 0)));
+}
 
 /** What is wrong with the pull request, said beside the buttons that submit. */
-export const useTroubles = (gh: Ready) => troubles(gh, useMergeCheck());
-
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+export const useTroubles = (gh: ReadyGitHub) => troubles(gh, useMergeCheck());
 
 /** Why Submit does nothing yet, or what holds the review: said on the button, not under it. */
 function whyNot({ busy, waiting, nothing, own }: Record<"busy" | "waiting" | "nothing" | "own", boolean>) {
@@ -47,7 +44,7 @@ const isSubmit = (e: React.KeyboardEvent) => (e.metaKey || e.ctrlKey) && !e.altK
  * Your review in progress, the same in the review sheet and the pull request panel: a summary, a
  * verdict, and Submit with the pending comments that go with it. ⌘↵ anywhere in it submits.
  */
-export function ReviewSubmit({ gh, pending }: { gh: Ready; pending?: ReactNode }) {
+export function ReviewSubmit({ gh, pending }: { gh: ReadyGitHub; pending?: ReactNode }) {
   const post = useService(IReviewPostService);
   const summary = useStore((s) => s.reviewSummary);
   const chosen = useStore((s) => s.reviewVerdict);
@@ -58,14 +55,10 @@ export function ReviewSubmit({ gh, pending }: { gh: Ready; pending?: ReactNode }
   const count = usePendingCount();
   const found = useTroubles(gh);
   const own = ownPullRequest(gh);
-  // Your own pull request takes only a comment: what was picked before doesn't stand.
-  const event = own ? "COMMENT" : chosen;
-  const nothing = !count && !waiting && !summary.trim() && event === "COMMENT";
+  const event = useStore((s) => whatPosts(s).event);
+  const nothing = useStore((s) => whatPosts(s).nothing);
   const why = whyNot({ busy, waiting: !!waiting, nothing, own });
-  const submit = () => {
-    if (own && chosen !== "COMMENT") post.setVerdict("COMMENT");
-    void post.submit();
-  };
+  const submit = () => void post.submit();
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: ⌘↵ submits from anywhere in the box
     <div
@@ -100,7 +93,7 @@ export function ReviewSubmit({ gh, pending }: { gh: Ready; pending?: ReactNode }
       ) : null}
       <div className="flex items-center gap-2">
         <p className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 text-caption text-ink-3">
-          <span>{waiting ? "Held on GitHub" : count ? plural(count, "pending comment") : "No pending comments"}</span>
+          <span>{waiting ? "Held on GitHub" : count ? counted(count, "pending comment") : "No pending comments"}</span>
           {pending}
           {own ? (
             <Tooltip label="GitHub takes a comment from a pull request's author, not an approval or a request for changes">
@@ -110,7 +103,7 @@ export function ReviewSubmit({ gh, pending }: { gh: Ready; pending?: ReactNode }
         </p>
         <Tooltip label={why ?? "Post the summary, the verdict and every pending comment"} keys="Mod+Enter" side="top">
           <Button tone="primary" size="sm" onClick={submit} loading={posting} disabled={busy || nothing} explained>
-            {notPosted ? "Try again" : "Submit review"} <ButtonKey tone="primary">⌘↵</ButtonKey>
+            {notPosted ? "Try again" : "Submit review"} <ButtonKey tone="primary" k="Mod+Enter" />
           </Button>
         </Tooltip>
       </div>
@@ -142,7 +135,7 @@ function NotSent({ reason: notPosted }: { reason: NonNullable<State["post"]["not
             {" "}
             <button
               type="button"
-              onClick={() => setState({ settingsOpen: true, settingsSection: "github" })}
+              onClick={() => openSettings("connections")}
               className="text-accent-ink hover:underline"
             >
               Sign in
@@ -174,7 +167,7 @@ const DECISION = {
 } as const;
 
 /** What the reviews add up to so far, where the branch's rules ask for them. */
-export function Decision({ gh }: { gh: Ready }) {
+export function Decision({ gh }: { gh: ReadyGitHub }) {
   const decision = gh.decision ? DECISION[gh.decision] : null;
   return decision ? (
     <span className="flex items-center gap-1.5 text-caption text-ink-2">
@@ -185,7 +178,7 @@ export function Decision({ gh }: { gh: Ready }) {
 }
 
 /** Your last review on GitHub, linked to it. */
-export function MyReviewLine({ gh }: { gh: Ready }) {
+export function MyReviewLine({ gh }: { gh: ReadyGitHub }) {
   const mine = gh.myReview ? MINE[gh.myReview.state] : null;
   return (
     <div className="flex min-h-6 items-center text-body text-ink-2">
@@ -212,7 +205,7 @@ export function MyReviewLine({ gh }: { gh: Ready }) {
 export function ShowPending() {
   const count = usePendingCount();
   return count ? (
-    <button type="button" onClick={() => openSheet("review")} className="text-accent-ink hover:underline">
+    <button type="button" onClick={() => showPane("comments")} className="text-accent-ink hover:underline">
       Show them
     </button>
   ) : null;

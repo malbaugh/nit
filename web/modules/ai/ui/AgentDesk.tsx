@@ -1,23 +1,24 @@
 import { Popover } from "@base-ui/react/popover";
 import { useState } from "react";
-import type { Draft } from "~/shared/server/types";
+import { isYours } from "~/modules/comments/drafts";
+import { counted } from "~/shared/lib/words";
+import type { Draft } from "~/shared/server/wire";
 import { IClipboardService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { type State, useStore } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { Copy, Plugs, PlugsConnected } from "~/ui/icons";
-import { POPUP } from "~/ui/Menu";
 import { statusItem } from "~/ui/marks";
+import { PopupTitle, StatusPopup } from "~/ui/StatusPopover";
 import { Tooltip } from "~/ui/Tooltip";
 import { ILicenseService, useIsAiLocked } from "../license-service";
 
 /** What to tell an agent with nit's tools: its `comments` tool answers it. */
-export const ASK_AGENT = "Work through my comments in nit";
+const ASK_AGENT = "Work through my comments in nit";
 const ADD_NIT = "claude mcp add nit -- nit mcp";
 
 /** Waits on your coding agent: as the server's `Draft::for_agent` reads it. */
-export const isForAgent = (d: Draft) =>
-  !d.proposal && !d.replyTo && (d.body.trim() !== "" || d.suggestion !== null) && d.replies?.at(-1)?.from !== "agent";
+const isForAgent = (d: Draft) => isYours(d) && !d.replyTo && d.replies?.at(-1)?.from !== "agent";
 
 /** The one you are writing isn't its yet. */
 const leftFor = (s: Pick<State, "drafts" | "editing">) =>
@@ -33,7 +34,7 @@ export function AgentDesk() {
   const [open, setOpen] = useState(false);
   const label = listening
     ? left
-      ? `Your agent is listening: ${left} ${left === 1 ? "comment" : "comments"} left`
+      ? `Your agent is listening: ${counted(left, "comment")} left`
       : "Your agent is listening"
     : "Hand your comments to your coding agent";
   return (
@@ -44,13 +45,9 @@ export function AgentDesk() {
           {listening ? (left ? `${left} left` : "Agent listening") : "Agent"}
         </Popover.Trigger>
       </Tooltip>
-      <Popover.Portal>
-        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50">
-          <Popover.Popup className={`w-[min(340px,calc(100vw-16px))] p-3 ${POPUP}`}>
-            <Connect listening={listening} left={left} />
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
+      <StatusPopup className="w-[min(340px,calc(100vw-16px))] p-3">
+        <Connect listening={listening} left={left} />
+      </StatusPopup>
     </Popover.Root>
   );
 }
@@ -61,13 +58,11 @@ function Connect({ listening, left }: { listening: boolean; left: number }) {
   const locked = useIsAiLocked();
   return (
     <>
-      <Popover.Title className="text-body font-medium text-ink">
-        {listening ? "Your agent is listening" : "Hand your comments to your agent"}
-      </Popover.Title>
+      <PopupTitle>{listening ? "Your agent is listening" : "Hand your comments to your agent"}</PopupTitle>
       <Popover.Description className="mt-1 text-caption text-ink-3">
         {listening
           ? left
-            ? `${left} ${left === 1 ? "comment" : "comments"} left. It answers under each one: resolve it, or reply and it goes back.`
+            ? `${counted(left, "comment")} left. It answers under each one: resolve it, or reply and it goes back.`
             : "New comments go to it once you're done writing them. It answers under each one."
           : "Paste this into Claude Code, Codex or Cursor, open in this folder:"}
       </Popover.Description>

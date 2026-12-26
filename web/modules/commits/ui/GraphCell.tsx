@@ -1,4 +1,4 @@
-import type { CommitRef } from "~/shared/server/types";
+import type { CommitRef } from "~/shared/server/repo";
 import { GitBranch, Tag } from "~/ui/icons";
 import type { GraphRow } from "../commit-graph";
 
@@ -8,7 +8,7 @@ const ROW = 28;
 const MOST = 8;
 const x = (lane: number) => LANE / 2 + lane * LANE;
 
-export const graphWidth = (lanes: number) => Math.min(lanes, MOST) * LANE;
+const graphWidth = (lanes: number) => Math.min(lanes, MOST) * LANE;
 
 /** A line from one lane to another, straight down when they are the same. */
 const bend = (from: number, y: number, to: number, end: number) =>

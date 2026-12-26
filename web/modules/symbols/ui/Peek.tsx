@@ -1,18 +1,16 @@
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useMemo, useRef, useState } from "react";
 import { INavigationService } from "~/modules/review/navigation-service";
-import { retryEachFrame } from "~/shared/lib/async";
-import type { Location } from "~/shared/server/types";
+import { counted } from "~/shared/lib/words";
+import type { Place } from "~/shared/server/nit";
 import { useService } from "~/shared/state/service";
 import { type Peek, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
+import { useFocusOnceDrawn } from "~/ui/focus";
 import { CodeBracketsSquare, Search, Xmark } from "~/ui/icons";
 import { Chip, Skeleton } from "~/ui/marks";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
 import { ILookupService, signatureOf } from "../lookup-service";
 import { inOrder, type PlaceGroup, PlaceList, PlacePreview } from "./Places";
-
-/** Pierre mounts what it draws a frame or two late: focusing it is tried this many frames. */
-const FOCUS_TRIES = 20;
 
 const TITLES = {
   definition: ["Definition", "Go to definition of…"],
@@ -63,19 +61,8 @@ const isPrevious = (e: React.KeyboardEvent, isPick: boolean) =>
   e.key === "ArrowUp" || (e.ctrlKey && e.key === "p") || (isPick && e.key === "ArrowLeft");
 
 /** Focus once it is drawn, so the keys walk it. */
-function useFocusOnceDrawn(ref: RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    let tries = 0;
-    const focusing = retryEachFrame(() => {
-      ref.current?.focus({ preventScroll: true });
-      const isDone = document.activeElement === ref.current || tries >= FOCUS_TRIES;
-      tries += 1;
-      if (isDone) ref.current?.scrollIntoView({ block: "nearest" });
-      return isDone;
-    }, FOCUS_TRIES);
-    return () => focusing.dispose();
-  }, [ref]);
-}
+const useFocusShown = (ref: RefObject<HTMLElement | null>) =>
+  useFocusOnceDrawn(ref, (el) => el.scrollIntoView({ block: "nearest" }));
 
 function titleOf(peek: Peek) {
   if (peek.kind === "pick") return TITLES[peek.mode][1];
@@ -91,14 +78,14 @@ function PeekCard() {
   const [showText, setShowText] = useState(false);
   const groups = useMemo(() => groupsOf(peek, showText), [peek, showText]);
   const places = useMemo(() => inOrder(groups), [groups]);
-  useFocusOnceDrawn(ref);
+  useFocusShown(ref);
   if (!peek) return null;
 
   const isPick = peek.kind === "pick";
   const names = isPick && peek.status === "ready" ? peek.identifiers : [];
   const count = names.length || places.length;
   // A place outside the repository has no page of its own: the preview is all there is of it.
-  const open = (loc: Location | undefined) => {
+  const open = (loc: Place | undefined) => {
     if (loc && !loc.outside) navigation.openLocation(loc);
   };
   const lookUp = (name: string | undefined) => {
@@ -158,7 +145,7 @@ function PeekCard() {
 const NAMED = "min-w-0 truncate rounded-chip bg-hover px-1.5 py-px font-mono text-caption text-ink";
 
 /** What was looked up, the signature or name of it, and who answered. */
-function PeekHeader({ peek, title, selected }: { peek: Peek; title: string; selected: Location | undefined }) {
+function PeekHeader({ peek, title, selected }: { peek: Peek; title: string; selected: Place | undefined }) {
   const lookups = useService(ILookupService);
   const isReady = peek.status === "ready";
   const name = peek.kind === "pick" ? null : peek.name;
@@ -225,10 +212,10 @@ function FoundPlaces({
   peek: Peek;
   title: string;
   groups: PlaceGroup[];
-  places: Location[];
-  selected: Location | undefined;
-  onSelect: (place: Location) => void;
-  onOpen: (place: Location) => void;
+  places: Place[];
+  selected: Place | undefined;
+  onSelect: (place: Place) => void;
+  onOpen: (place: Place) => void;
   showText: boolean;
   onToggleText: () => void;
 }) {
@@ -254,7 +241,7 @@ function FoundPlaces({
 const TextMatches = ({ count, isShown, onToggle }: { count: number; isShown: boolean; onToggle: () => void }) => (
   <Tooltip label="In files nit can't parse, so they may be comments">
     <Button tone="ghost" size="sm" className="mx-1.5" onClick={onToggle}>
-      {isShown ? "Hide" : "Show"} {count} text {count === 1 ? "match" : "matches"}
+      {isShown ? "Hide" : "Show"} {counted(count, "text match", "text matches")}
     </Button>
   </Tooltip>
 );

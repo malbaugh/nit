@@ -71,8 +71,7 @@ async fn a_read_only_turn_returns_the_structured_answer() {
     assert!(events.contains(&AgentEvent::Item(Item {
         id: message,
         kind: ItemKind::Text(r#"{"answer":"4"}"#.into()),
-        status: Status::Done,
-        native: None
+        status: Status::Done
     })));
     assert!(events.contains(&AgentEvent::Usage(Usage {
         input_tokens: 24027,
@@ -170,11 +169,10 @@ async fn an_edit_turn_writes_inside_and_a_write_outside_is_rejected() {
         AgentEvent::Item(Item {
             id: id.into(),
             kind: ItemKind::Tool {
-                name: "command".into(),
+                name: "shell".into(),
                 target: target.into(),
             },
             status,
-            native: None,
         })
     };
     let inside = "/bin/zsh -lc 'printf hi > hello.txt'";
@@ -333,8 +331,7 @@ async fn a_file_change_request_names_the_files_it_would_write() {
     assert!(events.contains(&AgentEvent::Item(Item {
         id: "exec-eeb1acc1-fbe7-47b2-974f-afad94fd7290".into(),
         kind: patch,
-        status: Status::Failed,
-        native: None
+        status: Status::Failed
     })));
     assert!(
         !events.iter().any(|e| matches!(e, AgentEvent::Item(Item { kind: ItemKind::Reasoning(r), .. }) if r.is_empty())),
@@ -383,7 +380,6 @@ async fn nits_tools_are_the_threads_mcp_server() {
                 target: "hello".into(),
             },
             status,
-            native: None,
         })
     };
     assert!(events.contains(&grep(Status::Running)));

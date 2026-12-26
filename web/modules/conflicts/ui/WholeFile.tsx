@@ -2,7 +2,8 @@ import { useState } from "react";
 import { isImage } from "~/modules/diff/file-facts";
 import { PlainDiff } from "~/modules/diff/ui/pool";
 import { base } from "~/shared/server/api";
-import type { ConflictFile, ConflictVersion } from "~/shared/server/types";
+import type { ConflictFile } from "~/shared/server/nit";
+import type { ConflictVersion } from "~/shared/server/repo";
 import { Button } from "~/ui/Button";
 import { fileSize } from "~/ui/files";
 import { Kbd } from "~/ui/Tooltip";
@@ -92,7 +93,8 @@ function WholeSide({
       <LaneHead side={side} op={op} last={file.last[side === "ours" ? 0 : 1]}>
         {diff && !picture ? <Counts diff={diff} /> : null}
         <Button tone="ghost" size="sm" onClick={() => onTake(has ? side : "delete")}>
-          {has ? "Take" : "Delete the file"} <Kbd k={has ? (side === "ours" ? "1" : "2") : "Backspace"} quiet />
+          {has ? "Take" : "Delete the file"}{" "}
+          <Kbd action={has ? (side === "ours" ? "conflict-ours" : "conflict-theirs") : "conflict-delete"} quiet />
         </Button>
       </LaneHead>
       {picture ? (

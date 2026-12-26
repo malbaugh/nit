@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { WaitingPullRequest } from "~/shared/server/api";
-import type { Bases, Commit } from "~/shared/server/types";
+import type { Bases, WaitingPullRequest } from "~/shared/server/nit";
+import type { Commit } from "~/shared/server/repo";
 import { findChoices, startChoices } from "./start-choices";
 
 const bases: Bases = {

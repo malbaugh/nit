@@ -1,7 +1,9 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { environmentManager, QueryClient } from "@tanstack/react-query";
 import { noop } from "~/shared/lib/lifecycle";
-import { api, type LicenseStatus, licenseQuery } from "~/shared/server/api";
+import { wait } from "~/shared/lib/test-clock";
+import { api, licenseQuery } from "~/shared/server/api";
+import type { LicenseStatus } from "~/shared/server/nit";
 import { Store } from "~/shared/state/service";
 import { LicenseService, type LicenseSlice, putLicense } from "./license-service";
 
@@ -17,7 +19,11 @@ const open: LicenseService[] = [];
 afterEach(() => {
   for (const service of open.splice(0)) service.dispose();
   ask.mockReset();
+  jest.useRealTimers();
 });
+
+/** Lets what the last answer started settle, on a clock of the test's or the real one. */
+const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 /** A page opened while the server gives `answers`, the last of them from then on. */
 async function opened(...answers: (LicenseStatus | Error)[]) {
@@ -27,11 +33,10 @@ async function opened(...answers: (LicenseStatus | Error)[]) {
     return answer as LicenseStatus;
   });
   const queries = new QueryClient();
-  const store = new Store<LicenseSlice>({ settingsOpen: false, settingsSection: "appearance" });
+  const store = new Store<LicenseSlice>({ settingsOpen: false, settingsPage: "appearance" });
   const said: string[] = [];
   const license = new LicenseService(store, queries, (m) => said.push(m));
   open.push(license);
-  const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
   await settled();
   return { license, store, said, known: () => queries.getQueryData(licenseQuery.queryKey)?.edition.edition };
 }
@@ -40,16 +45,17 @@ test("Community locks AI features once the server says so, and Pro opens at its 
   const { license, store } = await opened(COMMUNITY);
   expect(license.isAiLocked).toBe(true);
   license.openProSettings();
-  expect(store.get()).toMatchObject({ settingsOpen: true, settingsSection: "license" });
+  expect(store.get()).toMatchObject({ settingsOpen: true, settingsPage: "pro" });
 });
 
 test("while the keychain waits nothing shows as locked, it is said once, and it is asked until answered", async () => {
+  jest.useFakeTimers();
   const { license, said, known } = await opened(WAITING, WAITING, PRO);
   expect(known()).toBeUndefined();
   expect(license.isAiLocked).toBe(false);
   await license.loadLicense();
   expect(said).toHaveLength(1);
-  await new Promise((resolve) => setTimeout(resolve, 2_200));
+  await wait(2_000);
   expect(known()).toBe("pro");
   expect(said).toHaveLength(1);
   // Known now: not asked for again.

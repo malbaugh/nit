@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { currentFileOf } from "~/modules/review/review-service";
+import { basename } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
+import type { FileOwners, FilePeople } from "~/shared/server/nit";
 import { filePeopleQuery, ownersQuery, suggestionsQuery } from "~/shared/server/query";
-import type { Expert, FileOwners, FilePeople, SuggestedReviewer, Suggestions } from "~/shared/server/types";
-import { pageOf, showPane } from "~/shared/sheets";
+import type { Expert, SuggestedReviewer, Suggestions } from "~/shared/server/repo";
+import { showPane } from "~/shared/sheets";
 import { useStore } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { EmptyLine } from "~/ui/EmptyState";
-import { basename } from "~/ui/files";
 import { Users } from "~/ui/icons";
 import { Chip, Waiting } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
@@ -52,7 +53,7 @@ const handleOf = (p: { name: string; handle: string | null }) =>
 /** Beside the code: who to ask for a review, then who knows the file you are on. nit asks no one itself. */
 export function PeoplePane() {
   const rev = useStore((s) => s.rev);
-  const path = useStore((s) => (pageOf(s) === "files" && !s.browse ? currentFileOf(s)?.name : undefined));
+  const path = useStore((s) => (s.page === "files" && !s.browse ? currentFileOf(s)?.name : undefined));
   return (
     <section aria-label="People" className="min-h-0 flex-1 scrolls px-1 pb-3">
       <Group title="Suggested reviewers">

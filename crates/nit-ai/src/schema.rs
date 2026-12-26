@@ -2,16 +2,13 @@
 //! from them (in the strict form both Claude and Codex accept: every field required, no extra
 //! fields, nothing referenced), and what an agent returns is checked against the same schema.
 
-// These types describe the answers' shapes; nit reads the answers as JSON once they are checked.
-#![allow(dead_code)]
-
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A co-review's answer: its findings, and its account of the review, given with or without
 /// findings.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Findings {
     pub findings: Vec<Finding>,
     pub summary: String,
@@ -24,15 +21,9 @@ pub struct Findings {
     pub structure: nit_app::types::Structure,
 }
 
-/// What a finding is about: what the change does, or how it is built.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Behaviour,
-    Structure,
-}
+pub use nit_app::types::FindingKind as Kind;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Finding {
     pub path: String,
     pub side: ReviewSide,
@@ -51,21 +42,98 @@ pub struct Finding {
     pub kind: Kind,
 }
 
+/// What a dismissed comment on how the change is built is learned as, beside the labels.
+pub const STRUCTURE: &str = "structure";
+
 /// GitHub's names for the sides of a diff.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum ReviewSide {
     Right,
     Left,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Label {
     Issue,
     Suggestion,
     Question,
     Nitpick,
+}
+
+impl Label {
+    /// The label a finding's comment is written with.
+    #[must_use]
+    pub fn said(self, blocking: bool) -> CommentLabel {
+        match self {
+            Self::Issue if blocking => CommentLabel::Blocking,
+            Self::Issue => CommentLabel::Issue,
+            Self::Suggestion => CommentLabel::Suggestion,
+            Self::Question => CommentLabel::Question,
+            Self::Nitpick => CommentLabel::Nit,
+        }
+    }
+}
+
+/// The label a comment's body starts with (`issue: …`), as nit writes and reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentLabel {
+    Blocking,
+    Issue,
+    Suggestion,
+    Question,
+    Nit,
+}
+
+impl CommentLabel {
+    const ALL: [Self; 5] = [
+        Self::Blocking,
+        Self::Issue,
+        Self::Suggestion,
+        Self::Question,
+        Self::Nit,
+    ];
+
+    /// The word before the colon.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Blocking => "blocking",
+            Self::Issue => "issue",
+            Self::Suggestion => "suggestion",
+            Self::Question => "question",
+            Self::Nit => "nit",
+        }
+    }
+
+    /// What one such comment is called in a sentence.
+    #[must_use]
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Blocking => "blocking issue",
+            Self::Nit => "nitpick",
+            other => other.word(),
+        }
+    }
+
+    /// The label `word` names, whatever its letter case; `nitpick` is a nit.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        let word = word.trim().to_ascii_lowercase();
+        if word == "nitpick" {
+            return Some(Self::Nit);
+        }
+        Self::ALL.into_iter().find(|l| l.word() == word)
+    }
+
+    /// The label `body` starts with, and the rest after its colon; none, and the whole body.
+    #[must_use]
+    pub fn split(body: &str) -> (Option<Self>, &str) {
+        body.split_once(':')
+            .and_then(|(word, rest)| Some((Some(Self::named(word)?), rest)))
+            .unwrap_or((None, body))
+    }
 }
 
 /// The reading guide's answer.
@@ -80,7 +148,7 @@ pub struct Rules {
     pub rules: Vec<Rule>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Rule {
     pub rule: String,
     pub why: String,
@@ -91,22 +159,7 @@ pub struct Rule {
 /// An apply pass's answer: what it did with each comment.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Outcomes {
-    pub outcomes: Vec<Outcome>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct Outcome {
-    pub id: String,
-    pub status: OutcomeStatus,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum OutcomeStatus {
-    Done,
-    Skipped,
-    Question,
+    pub outcomes: Vec<nit_app::types::AgentOutcome>,
 }
 
 /// `T`'s schema in the strict form structured output takes.

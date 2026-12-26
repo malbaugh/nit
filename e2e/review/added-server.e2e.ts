@@ -52,9 +52,7 @@ const feat = { ...base, "main.nix": "let\n  msg = greet 2;\n  other = plain + 1;
 test("a server added in config.toml answers for a language nit doesn't read, and nothing else does", async ({
   shop,
   nit,
-  app,
-  screen,
-  browser,
+  page,
 }) => {
   const config = join(nit.configDir, "config.toml");
   const before = readFileSync(config, "utf8");
@@ -68,21 +66,21 @@ test("a server added in config.toml answers for a language nit doesn't read, and
   );
   try {
     const repo = await shop.open(base, feat);
-    await app.open(`${nit.url}/settings?page=languages`);
-    const on = screen.getByRole("switch", { name: /^Nix server for this repository/ });
+    await page.goto(`${nit.url}/settings?page=languages`);
+    const on = page.getByRole("switch", { name: /^Nix server for this repository/ });
     await on.click();
     await expect(on).toBeChecked();
 
     await shop.review(repo);
-    await fileRow(screen, "main.nix").click();
+    await fileRow(page, "main.nix").click();
     const ask = async (line: number, name: string, what: RegExp) => {
-      await newLine(browser, line).getByText(name).secondaryTap();
-      await screen.getByRole("menuitem", { name: what }).click();
+      await newLine(page, line).getByText(name).click({ button: "right" });
+      await page.getByRole("menuitem", { name: what }).click();
     };
     await ask(3, "plain", /^Go to definition of plain/);
-    await expect(screen.getByText(/^No definition of plain/)).toBeVisible();
+    await expect(page.getByText(/^No definition of plain/)).toBeVisible();
     await ask(3, "plain", /^Find references/);
-    const found = screen.getByRole("region", { name: "References" });
+    const found = page.getByRole("region", { name: "References" });
     await expect(found.getByRole("button", { name: /^Show 1 text match/ })).toBeVisible();
     await expect(found).not.toContainText("tools.ts");
 
@@ -91,7 +89,7 @@ test("a server added in config.toml answers for a language nit doesn't read, and
     await expect(found).not.toContainText("tools.ts");
 
     await ask(2, "greet", /^Go to definition of greet/);
-    await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("lib.nix");
+    await expect(page.getByRole("navigation", { name: "File path" })).toContainText("lib.nix");
   } finally {
     // The nit is shared by the worker's tests.
     writeFileSync(config, before);

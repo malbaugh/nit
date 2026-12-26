@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::state::AppState;
 use nit_app::store::{Store, Viewed};
@@ -116,36 +116,70 @@ impl Shape {
 
     /// How far you have read, for a row of the Launchpad: files, and of the lines the share.
     #[must_use]
-    pub fn progress(&self, marks: &[Viewed]) -> Value {
-        let (mut files, mut lines, mut all) = (0, 0, 0);
+    pub fn progress(&self, marks: &[Viewed]) -> Progress {
+        let mut progress = Progress {
+            files: self.total,
+            ..Progress::default()
+        };
         for (f, is_viewed) in self.viewed(marks) {
             let n = f.add + f.del;
-            all += n;
+            progress.lines += n;
             if is_viewed {
-                files += 1;
-                lines += n;
+                progress.viewed += 1;
+                progress.lines_viewed += n;
             }
         }
-        json!({ "files": self.total, "viewed": files, "lines": all, "linesViewed": lines })
+        progress
     }
 
     /// Its files, for the Launchpad to draw: the largest first, and how many more there are.
     #[must_use]
-    pub fn map(&self, marks: &[Viewed]) -> Value {
-        let files: Vec<Value> = self
+    pub fn map(&self, marks: &[Viewed]) -> ReviewMap {
+        let files = self
             .viewed(marks)
-            .map(|(f, viewed)| {
-                json!({
-                    "path": f.path,
-                    "add": f.add,
-                    "del": f.del,
-                    "category": f.category,
-                    "viewed": viewed,
-                })
+            .map(|(f, viewed)| MapFile {
+                path: f.path.clone(),
+                add: f.add,
+                del: f.del,
+                category: f.category,
+                viewed,
             })
             .collect();
-        json!({ "files": files, "total": self.total })
+        ReviewMap {
+            files,
+            total: self.total,
+        }
     }
+}
+
+/// How far you have read a review: its files, and the lines in the largest of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ReadProgress"))]
+pub struct Progress {
+    files: usize,
+    viewed: usize,
+    lines: u32,
+    lines_viewed: u32,
+}
+
+/// `/api/launchpad/{id}/map`: the files of a review's change as it last loaded, the largest
+/// first; `total` counts them all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ReviewMap {
+    files: Vec<MapFile>,
+    total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MapFile {
+    path: String,
+    add: u32,
+    del: u32,
+    category: Option<FileCategory>,
+    viewed: bool,
 }
 
 #[cfg(test)]
@@ -154,7 +188,7 @@ mod tests {
 
     use super::*;
     use crate::server::review::seen_hash;
-    use nit_ai::guidelines::changed_paths;
+    use nit_code::patch::changed_paths;
     use nit_repo::review_patch::parts_of;
 
     const PATCH: &str = "diff --git a/a.ts b/a.ts\nindex 1..2 100644\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n\
@@ -188,11 +222,16 @@ mod tests {
 
     #[test]
     fn the_largest_file_comes_first_with_its_lines() {
-        let map = shape(PATCH).map(&[]);
-        assert_eq!(map["total"], 2);
-        assert_eq!(map["files"][0]["path"], "b.ts");
-        assert_eq!(map["files"][0]["add"], 3);
-        assert_eq!(map["files"][1]["path"], "a.ts");
+        assert_eq!(
+            json!(shape(PATCH).map(&[])),
+            json!({
+                "files": [
+                    {"path": "b.ts", "add": 3, "del": 1, "category": null, "viewed": false},
+                    {"path": "a.ts", "add": 1, "del": 1, "category": null, "viewed": false},
+                ],
+                "total": 2,
+            })
+        );
     }
 
     #[test]
@@ -200,11 +239,11 @@ mod tests {
         let shape = shape(PATCH);
         let seen = shape.files[0].seen[0].clone();
         assert_eq!(
-            shape.progress(&[mark("b.ts", Some(&seen)), mark("a.ts", Some("older"))]),
+            json!(shape.progress(&[mark("b.ts", Some(&seen)), mark("a.ts", Some("older"))])),
             json!({ "files": 2, "viewed": 1, "lines": 6, "linesViewed": 4 })
         );
-        assert_eq!(shape.progress(&[mark("a.ts", None)])["viewed"], 1);
-        assert_eq!(shape.progress(&[mark("gone.ts", None)])["viewed"], 0);
+        assert_eq!(shape.progress(&[mark("a.ts", None)]).viewed, 1);
+        assert_eq!(shape.progress(&[mark("gone.ts", None)]).viewed, 0);
     }
 
     #[test]

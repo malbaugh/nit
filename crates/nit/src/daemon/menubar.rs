@@ -1,7 +1,7 @@
 //! The menu bar process (`crate::menubar`), kept beside the server on a Mac while it has work:
 //! nit's icon (`appearance.menu-bar`) and nit's notifications (`notifications.enabled`). It is
 //! there whenever the server runs, started again with the icon or without as the settings change,
-//! and gone when the server is. It runs from nit's own app (`app_bundle.rs`), so its
+//! and gone when the server is. It runs from nit's own app (`desktop/mac.rs`), so its
 //! notifications are nit's: the server hands them to it on its stdin, one JSON line each, and
 //! hears on its stdout whether macOS lets nit notify.
 
@@ -14,9 +14,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
-use super::notify::{Note, Reach};
-use super::{app_bundle, build, Daemon};
-use nit_app::conf::ConfigFile;
+use super::notify::Reach;
+use super::{build, Daemon};
+use crate::desktop::mac as app_bundle;
+use crate::notes::Note;
+use nit_app::conf::file::ConfigFile;
 use nit_app::sync::lock;
 use nit_app::term;
 
@@ -205,7 +207,7 @@ mod tests {
     #[test]
     fn a_notification_goes_to_the_menu_bar_process_as_one_json_line() {
         let note = Note {
-            kind: super::super::notify::Kind::Ai,
+            kind: crate::notes::Kind::Ai,
             key: "job:1".into(),
             title: "Co-review finished".into(),
             body: "3 findings".into(),

@@ -1,6 +1,6 @@
 //! Snapshots of the working tree before and after an agent's edits, for its diff and undo.
 //!
-//! A shadow git repo (copied from `OpenCode`): its own git directory and index, the checkout as its
+//! A shadow git repo: its own git directory and index, the checkout as its
 //! work tree, and the real repo's objects through `objects/info/alternates`. Your branch, index
 //! and stash are never touched. A snapshot is a tree id; the agent's changes are the diff between
 //! the trees before and after it ran.
@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use sha1::{Digest, Sha1};
 use tokio::process::Command;
 use tokio::sync::{Mutex, OnceCell};
@@ -30,12 +29,12 @@ pub struct Undone {
 }
 
 /// git's output, or an error with what it printed to stderr.
-async fn output(mut cmd: Command) -> anyhow::Result<String> {
-    let o = cmd.output().await.context("couldn't run git")?;
-    if !o.status.success() {
-        anyhow::bail!("git: {}", String::from_utf8_lossy(&o.stderr).trim());
+async fn output(cmd: Command) -> anyhow::Result<String> {
+    match crate::git::finished(cmd).await {
+        Ok(out) => Ok(out),
+        Err(crate::git::Failed::NotStarted) => anyhow::bail!("couldn't run git"),
+        Err(crate::git::Failed::Said(said)) => anyhow::bail!("git: {said}"),
     }
-    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 impl Snapshots {
@@ -59,17 +58,10 @@ impl Snapshots {
         }
     }
 
-    /// git on the shadow repo. Only these variables: an inherited `GIT_DIR` or `GIT_INDEX_FILE`
-    /// would point git at the real repo.
+    /// git on the shadow repo.
     fn git(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("git");
-        for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().starts_with("GIT_") {
-                cmd.env_remove(k);
-            }
-        }
+        let mut cmd = crate::git::isolated(&self.root);
         cmd.args(args)
-            .current_dir(&self.root)
             .env("GIT_DIR", &self.dir)
             .env("GIT_WORK_TREE", &self.root)
             .env("GIT_INDEX_FILE", self.dir.join("index"))
@@ -80,8 +72,8 @@ impl Snapshots {
 
     /// A path the real repo names, made absolute.
     async fn real(&self, args: &[&str]) -> anyhow::Result<PathBuf> {
-        let mut cmd = Command::new("git");
-        cmd.args(args).current_dir(&self.root);
+        let mut cmd = crate::git::command(&self.root);
+        cmd.args(args);
         let p = output(cmd).await?;
         Ok(self.root.join(p.trim()))
     }
@@ -96,12 +88,8 @@ impl Snapshots {
         let dir = &self.dir;
         if !dir.join("HEAD").exists() {
             std::fs::create_dir_all(dir)?;
-            let mut cmd = Command::new("git");
-            cmd.arg("init")
-                .arg("-q")
-                .arg("--bare")
-                .arg(dir)
-                .env_remove("GIT_DIR");
+            let mut cmd = crate::git::command(&self.root);
+            cmd.args(["init", "-q", "--bare"]).arg(dir);
             output(cmd).await?;
         }
         // Reuse the repo's objects, and its local ignore rules (.gitignore files apply anyway).
@@ -348,6 +336,40 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.join("b.ts")).unwrap(),
             "export const b = 2;\n"
+        );
+    }
+
+    /// nit started from a git hook inherits variables that name the hook's repository.
+    #[test]
+    fn a_snapshot_is_of_its_own_folder_whatever_repository_the_environment_names() {
+        const CHILD: &str = "NIT_TEST_SNAPSHOT_OF";
+        if let Some(repo) = std::env::var_os(CHILD) {
+            let repo = PathBuf::from(repo);
+            let snaps = Snapshots::in_dir(&repo, repo.with_file_name("snapshot"));
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(snaps.take()).unwrap();
+            return;
+        }
+        let (dir, repo, _) = setup();
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "snapshot::tests::a_snapshot_is_of_its_own_folder_whatever_repository_the_environment_names"])
+            .env(CHILD, &repo)
+            .env("GIT_DIR", other.join(".git"))
+            .env("GIT_INDEX_FILE", other.join(".git/index"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let shared = std::fs::read_to_string(dir.path().join("snapshot/objects/info/alternates"));
+        assert_eq!(
+            Path::new(shared.unwrap().trim()).canonicalize().unwrap(),
+            repo.join(".git/objects").canonicalize().unwrap()
         );
     }
 }

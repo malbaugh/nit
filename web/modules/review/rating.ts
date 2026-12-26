@@ -1,4 +1,5 @@
-import type { Rating, RatingLevel, RatingRisk } from "~/shared/server/types";
+import { basename, counted } from "~/shared/lib/words";
+import type { Rating, RatingLevel, RatingRisk } from "~/shared/server/code";
 
 /**
  * The words for a review's rating (`server/rating.rs`), shared by the review's header, its pull
@@ -15,15 +16,13 @@ export const LEVEL: Record<RatingLevel, string> = {
 /** How many of the meter's four bars a level fills. */
 export const BARS: Record<RatingLevel, number> = { quick: 1, light: 2, medium: 3, heavy: 4 };
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
-
-const file = (path: string) => path.split("/").pop() ?? path;
+const file = (path: string) => basename(path);
 
 /** A risk in a few words, for a chip on a row. */
 export function riskChip(r: RatingRisk): string {
   switch (r.kind) {
     case "callers":
-      return plural(r.uses, "place");
+      return counted(r.uses, "place");
     case "backdated":
       return "Out of order";
     case "untested":
@@ -38,8 +37,8 @@ export function riskLine(r: RatingRisk): string {
   switch (r.kind) {
     case "callers":
       return r.removed
-        ? `${r.name} removed; ${plural(r.uses, "place")} still use${r.uses === 1 ? "s" : ""} it`
-        : `${r.name} changed shape; ${plural(r.uses, "place")} use${r.uses === 1 ? "s" : ""} it`;
+        ? `${r.name} removed; ${counted(r.uses, "place")} still use${r.uses === 1 ? "s" : ""} it`
+        : `${r.name} changed shape; ${counted(r.uses, "place")} use${r.uses === 1 ? "s" : ""} it`;
     case "backdated":
       return "Migration dated before the base's newest";
     case "untested":
@@ -54,7 +53,7 @@ export function riskWhy(r: RatingRisk): string {
   switch (r.kind) {
     case "callers": {
       const more = r.others
-        ? ` ${plural(r.others, "more changed name")} ${r.others === 1 ? "is" : "are"} used outside it too.`
+        ? ` ${counted(r.others, "more changed name")} ${r.others === 1 ? "is" : "are"} used outside it too.`
         : "";
       return `Places outside the change that use ${r.name} may break.${more} Open it to see where.`;
     }
@@ -70,11 +69,8 @@ export function riskWhy(r: RatingRisk): string {
 /** The breakdown's first line: the code to read, and what the rest of the change was. */
 export function readLine(r: Rating): string {
   if (!r.read) return r.total ? "No code to read" : "No changes";
-  return `${plural(r.read, "line")} to read in ${plural(r.files, "file")}`;
+  return `${counted(r.read, "line")} to read in ${counted(r.files, "file")}`;
 }
-
-/** How much there is to it, in one line: "Heavy review · 47,500 lines to read in 1,501 files". */
-export const levelLine = (r: Rating) => `${LEVEL[r.level]} review · ${readLine(r)}`;
 
 /** The parts of the codebase the code is in: "payments, invoicing and 2 more". */
 export function areasLine(areas: string[]): string | null {
@@ -97,7 +93,7 @@ export function parts(r: Rating): { key: string; label: string; lines: number }[
 
 /** The ring's tooltip and name: its level and what its colour says, "Heavy review, 2 risks". */
 export function levelLabel(r: Rating): string {
-  const risks = r.risks.length ? plural(r.risks.length, "risk") : "no risks found";
+  const risks = r.risks.length ? counted(r.risks.length, "risk") : "no risks found";
   return `${LEVEL[r.level]} review, ${risks}`;
 }
 

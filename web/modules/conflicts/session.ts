@@ -1,10 +1,16 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import type { Event } from "~/shared/lib/event";
 import { toDisposable } from "~/shared/lib/lifecycle";
+import { roundFrom } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
+import type { ConflictChunk, ConflictFile } from "~/shared/server/nit";
 import { conflictFileQuery, conflictsQuery, queryClient } from "~/shared/server/query";
-import type { ConflictChunk, ConflictFile } from "~/shared/server/types";
+import type { UnmergedKind } from "~/shared/server/repo";
+import type { INotificationService } from "~/shared/services/notification-service";
 import { Store, useStoreSelector } from "~/shared/state/service";
-import { type ConflictPick, getState, setState } from "~/shared/state/state";
+import { type ConflictPick, getState, setState, useStore } from "~/shared/state/state";
 
 /** The conflict view's state and what its keys do. Nothing here writes until a file is marked resolved. */
 
@@ -40,8 +46,7 @@ const beside = (by: 1 | -1) => {
   const files = listed();
   if (!files.length) return undefined;
   const i = files.findIndex((f) => f.path === getState().conflict.path);
-  if (i === -1) return files[by === 1 ? 0 : files.length - 1];
-  return files[(i + by + files.length) % files.length];
+  return files[roundFrom(files.length, i, by)];
 };
 
 /** Whether there is another file to move to. */
@@ -252,11 +257,18 @@ export async function markResolved() {
   if (await writing(file.path, () => api.resolveConflict({ path: file.path, seen: file.seen, text }))) goOn();
 }
 
+const SIDES: Record<UnmergedKind, { ours: boolean; theirs: boolean }> = {
+  "both-modified": { ours: true, theirs: true },
+  "both-added": { ours: true, theirs: true },
+  "deleted-by-them": { ours: true, theirs: false },
+  "deleted-by-us": { ours: false, theirs: true },
+  "added-by-us": { ours: true, theirs: false },
+  "added-by-them": { ours: false, theirs: true },
+  "both-deleted": { ours: false, theirs: false },
+};
+
 /** Which sides have the file; a path both sides have is kept, never deleted, as a whole file. */
-export const sidesOf = (file: ConflictFile) => ({
-  ours: ["both-modified", "both-added", "deleted-by-them", "added-by-us"].includes(file.kind),
-  theirs: ["both-modified", "both-added", "deleted-by-us", "added-by-them"].includes(file.kind),
-});
+export const sidesOf = (file: ConflictFile) => SIDES[file.kind];
 
 /** The file in focus has no text to merge and a side without it: deleting it is a choice. */
 export function canDeleteFile() {
@@ -307,4 +319,17 @@ export async function startOver(path: string) {
 export async function abortMerge() {
   await api.abortMerge();
   await queryClient.invalidateQueries({ queryKey: conflictsQuery.queryKey });
+}
+
+/** Aborts the merge, or says why it couldn't. */
+export const abortMergeOrSay = (notifications: INotificationService) =>
+  abortMerge().catch((error) => notifications.error("Couldn't abort the merge", { why: reasonOf(error) }));
+
+/** The merge, rebase, cherry-pick or revert in progress, asked again when the tree changes. */
+export function useConflicts() {
+  const rev = useStore((s) => s.rev);
+  const stale = useStore((s) => s.stale);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new review version or a changed tree is when to ask again
+  useEffect(() => void queryClient.invalidateQueries({ queryKey: conflictsQuery.queryKey }), [rev, stale]);
+  return useQuery(conflictsQuery).data ?? undefined;
 }

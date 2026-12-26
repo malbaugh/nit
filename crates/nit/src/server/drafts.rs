@@ -114,11 +114,7 @@ pub(super) async fn apply_suggestion(
     State(s): State<Shared>,
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult {
-    let d = s
-        .store
-        .draft(&id)
-        .map_err(internal)?
-        .ok_or_else(|| fail(404, "draft not found"))?;
+    let d = s.draft_or_404(&id)?;
     let Some(suggestion) = d
         .suggestion
         .as_deref()
@@ -145,7 +141,10 @@ pub(super) async fn apply_suggestion(
     ok(json!({"ok": true}))
 }
 
+/// A change put back in the working tree: `expect` the lines from `start` as they are now, `put`
+/// the base's in their place.
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct Revert {
     path: String,
     /// The first line of `expect` in the working tree's file, from 1.

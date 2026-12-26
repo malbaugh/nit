@@ -1,23 +1,22 @@
 import { createFileTreeIconResolver, getBuiltInSpriteSheet } from "@pierre/trees";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { INavigationService } from "~/modules/review/navigation-service";
+import { useRatingAnswer } from "~/modules/review/rated";
 import { LEVEL, NO_RISKS_WHY, readLine, riskWhy } from "~/modules/review/rating";
 import { IReviewService } from "~/modules/review/review-service";
 import { LookForRisks, placeOf, Ring } from "~/modules/review/ui/RatingView";
 import { IViewedService, listedOf } from "~/modules/review/viewed-service";
-import { useRatingAnswer } from "~/shared/server/query";
-import type { Rating, RatingRisk } from "~/shared/server/types";
-import { lastSeen } from "~/shared/state/last-seen";
+import { basename, count, counted, dirname, folderOf, shortCount } from "~/shared/lib/words";
+import type { Rating, RatingRisk } from "~/shared/server/code";
+import { useLastSeen } from "~/shared/state/last-seen";
 import { useService } from "~/shared/state/service";
-import { getState, useStore } from "~/shared/state/state";
-import { basename, count, dirname, shortCount } from "~/ui/files";
-import { ChatBubble, Check, CheckCircle, ShieldCheck, Sparks, WarningTriangle } from "~/ui/icons";
+import { useStore } from "~/shared/state/state";
+import { Check, CheckCircle, ShieldCheck, Sparks } from "~/ui/icons";
 import { Disclosure, ProgressRing, Skeleton } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 import { areaOf, type ChangedFile, changedFiles, linesOf, type Part } from "../change-parts";
 import { KIND_NAME, nextToRead, reasonsOf, riskIn, type Stage, stagesOf } from "../reading-order";
-
-const plural = (n: number, one: string) => `${count(n)} ${one}${n === 1 ? "" : "s"}`;
+import { factsOf, Marks, MOST, Some, walkRows } from "./file-rows";
 
 /** Every changed file, with what the review and its rating know of it. */
 function useChangedFiles(rating: Rating | undefined) {
@@ -26,7 +25,10 @@ function useChangedFiles(rating: Rating | undefined) {
   const viewed = useStore((s) => s.viewed);
   const github = useStore((s) => s.github);
   const drafts = useStore((s) => s.drafts);
-  return changedFiles({ files, categories, viewed, github, drafts }, rating);
+  return useMemo(
+    () => changedFiles({ files, categories, viewed, github, drafts }, rating),
+    [files, categories, viewed, github, drafts, rating],
+  );
 }
 
 /**
@@ -38,7 +40,7 @@ export function ReadingList() {
   const answer = useRatingAnswer();
   const rating = answer ?? undefined;
   const files = useChangedFiles(rating);
-  const stages = stagesOf(files);
+  const stages = useMemo(() => stagesOf(files), [files]);
   const found = rating?.risks.filter((r) => r.kind === "found") ?? [];
   // What to look at first comes from the rating: without it the list would show one order, then another.
   if (answer === undefined) return <ReadingListPlace />;
@@ -53,10 +55,10 @@ export function ReadingList() {
         <span className="min-w-0 flex-1 truncate text-caption text-ink-3 tabular-nums">
           {rating ? readLine(rating) : null}
         </span>
-        <StartReading files={files} />
+        <StartReading files={files} stages={stages} />
       </header>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the arrow keys of the rows in it */}
-      <div className="@container/list pb-8 [--inset:12px]" onKeyDown={walk}>
+      <div className="@container/list pb-8 [--inset:12px]" onKeyDown={walkRows}>
         {stages.map((stage) =>
           stage.id === "closely" ? (
             rating ? (
@@ -66,11 +68,11 @@ export function ReadingList() {
             <section key={stage.id} aria-label={NAME[stage.id]}>
               <Strip name={NAME[stage.id]} files={stage.files} />
               {stage.groups.length ? (
-                <Some of={stage.groups} noun="part">
+                <Some of={stage.groups} noun="part" className={MORE}>
                   {(g) => <GroupRow key={g.name} group={g} />}
                 </Some>
               ) : (
-                <Some of={stage.files} noun="file">
+                <Some of={stage.files} noun="file" className={MORE}>
                   {(f) => <FileLine key={f.path} file={f} />}
                 </Some>
               )}
@@ -88,6 +90,7 @@ const HEAD = "sticky top-0 bottom-0 z-10 flex h-9 shrink-0 items-center gap-2 bg
 
 /** Where the list comes: its header and rows in their places, grey if the wait is long enough to see. */
 export function ReadingListPlace() {
+  const lastSeen = useLastSeen();
   const files = useStore((s) => (s.data ? s.files.length : (lastSeen?.files ?? MOST)));
   return (
     <section aria-label="Review effort" aria-busy="true" className={LIST}>
@@ -119,10 +122,11 @@ export function ReadingListPlace() {
 const NAME = { closely: "Look closely", code: "Code", skim: "Skim" };
 
 /** The way in: the first file on the list you haven't viewed, and how many are left. */
-function StartReading({ files }: { files: ChangedFile[] }) {
+function StartReading({ files, stages }: { files: ChangedFile[]; stages: Stage[] }) {
   const navigation = useService(INavigationService);
   const listed = useStore(listedOf);
-  const next = nextToRead(files, (path) => listed.shown.includes(path));
+  const shown = useMemo(() => new Set(listed.shown), [listed.shown]);
+  const next = useMemo(() => nextToRead(stages, (path) => shown.has(path)), [stages, shown]);
   const left = files.length - listed.viewed;
   if (!next)
     return left === 0 ? (
@@ -135,7 +139,7 @@ function StartReading({ files }: { files: ChangedFile[] }) {
     <button
       type="button"
       title={next}
-      onClick={() => navigation.goToFile(getState().files.findIndex((f) => f.name === next))}
+      onClick={() => navigation.openPath(next)}
       className="flex h-6 shrink-0 items-center gap-2 rounded-control bg-surface px-2 text-caption shadow-raised hover:wash-hover active:scale-97"
     >
       <span className="font-medium text-ink">{listed.viewed ? "Continue reading" : "Start reading"}</span>
@@ -154,7 +158,7 @@ function Closely({ stage, rating, found }: { stage: Stage; rating: Rating; found
       {found.map((r) => (
         <FoundLine key={`${r.path}:${r.kind}`} risk={r} />
       ))}
-      <Some of={stage.files} noun="file">
+      <Some of={stage.files} noun="file" className={MORE}>
         {(f) => <FileLine key={f.path} file={f} rating={rating} />}
       </Some>
       {rating.risks.length ? null : (
@@ -187,7 +191,7 @@ function Strip({
       <h3 className={`font-medium ${isRisk ? "text-orange-ink" : "text-ink-2"}`}>{name}</h3>
       {files.length ? (
         <span className="text-ink-3 tabular-nums">
-          {plural(files.length, "file")}, {plural(lines, "line")}
+          {counted(files.length, "file")}, {counted(lines, "line")}
         </span>
       ) : null}
       <span className="flex-1" />
@@ -202,51 +206,9 @@ const ROW =
 /** The whole row is this button; its box to tick, and a file's name in a group, lie over it. */
 const COVER =
   "min-w-0 truncate text-left outline-none after:absolute after:inset-0 focus-visible:after:shadow-focus-field";
-/** What a list shows before it asks. */
-const MOST = 8;
-
-/** The up and down keys go between rows; right opens one, left closes it. */
-function walk(e: React.KeyboardEvent<HTMLElement>) {
-  const from = document.activeElement as HTMLElement;
-  const rows = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-row]")];
-  const at = rows.indexOf(from);
-  if (at === -1 || !e.key.startsWith("Arrow")) return;
-  e.preventDefault();
-  e.stopPropagation();
-  if (e.key === "ArrowUp" || e.key === "ArrowDown") rows[at + (e.key === "ArrowDown" ? 1 : -1)]?.focus();
-  else if (from.ariaExpanded === String(e.key === "ArrowLeft")) from.click();
-}
-
-/** The first of a list, and the rest once asked for: never a row that stands for a single one. */
-function Some<T extends ChangedFile | Part>({
-  of,
-  noun,
-  children,
-}: {
-  of: T[];
-  noun: string;
-  children: (item: T) => ReactNode;
-}) {
-  const [all, setAll] = useState(false);
-  const isLong = of.length > MOST + 1;
-  const rest = of.slice(MOST);
-  const lines = rest.reduce((n, x) => n + ("lines" in x ? x.lines : linesOf(x)), 0);
-  return (
-    <>
-      {(isLong && !all ? of.slice(0, MOST) : of).map(children)}
-      {isLong ? (
-        <button
-          type="button"
-          data-row
-          onClick={() => setAll(!all)}
-          className="flex h-7 w-full items-center pl-[calc(var(--inset)+24px)] text-left text-caption text-ink-3 outline-none hover:bg-hover hover:text-ink focus-visible:shadow-focus-field @lg/list:pl-[calc(var(--inset)+28px)]"
-        >
-          {all ? "Show fewer" : `${plural(rest.length, `more ${noun}`)}, ${plural(lines, "line")}`}
-        </button>
-      ) : null}
-    </>
-  );
-}
+/** The row that asks for the rest of a list. */
+const MORE =
+  "flex h-7 w-full items-center pl-[calc(var(--inset)+24px)] text-left text-caption text-ink-3 outline-none hover:bg-hover hover:text-ink focus-visible:shadow-focus-field @lg/list:pl-[calc(var(--inset)+28px)]";
 
 /** A part of the codebase, or a kind of file: what is in it, and how far you got. */
 function GroupRow({ group }: { group: Part }) {
@@ -264,7 +226,7 @@ function GroupRow({ group }: { group: Part }) {
           type="button"
           data-row
           aria-expanded={isOpen}
-          aria-label={`${group.name}, ${plural(group.lines, "line")}, ${read} of ${plural(group.files.length, "file")} viewed`}
+          aria-label={`${group.name}, ${counted(group.lines, "line")}, ${read} of ${counted(group.files.length, "file")} viewed`}
           title={group.name}
           onClick={() => setIsOpen(!isOpen)}
           className={`${COVER} ${left.length ? "font-medium text-ink" : "text-ink-3"}`}
@@ -295,7 +257,7 @@ function GroupRow({ group }: { group: Part }) {
       </div>
       {isOpen ? (
         <div className="[--inset:36px]">
-          <Some of={group.files} noun="file">
+          <Some of={group.files} noun="file" className={MORE}>
             {(f) => <FileLine key={f.path} file={f} place={isOneFolder ? "" : undefined} />}
           </Some>
         </div>
@@ -318,17 +280,12 @@ function FileLine({
   const navigation = useService(INavigationService);
   const review = useService(IReviewService);
   const reasons = reasonsOf(file, rating);
-  const where = place ?? dirname(file.path).replace(/\/$/, "");
-  const words = [
-    ...reasons.map((r) => [r.n, r.words].filter(Boolean).join(" ")),
-    ...(file.flagged ? [`${plural(file.flagged, "line")} flagged by checks`] : []),
-    ...(file.comments ? [plural(file.comments, "comment")] : []),
-    ...(file.viewed ? ["viewed"] : []),
-  ];
+  const where = place ?? folderOf(file.path);
+  const words = [...reasons.map((r) => [r.n, r.words].filter(Boolean).join(" ")), ...factsOf(file)];
   const risk = riskIn(file.path, rating);
   const open = () => {
     if (risk) navigation.openLocation(placeOf(risk));
-    else void navigation.goToFile(getState().files.findIndex((f) => f.name === file.path));
+    else navigation.openPath(file.path);
   };
   return (
     <div className={ROW} onPointerEnter={() => review.prepareFile(file.path)}>
@@ -440,28 +397,6 @@ function Tick({ files, name }: { files: ChangedFile[]; name: string }) {
         )}
       </button>
     </Tooltip>
-  );
-}
-
-/** What waits in a row besides its code: lines a check flagged, and comments. */
-function Marks({ files }: { files: ChangedFile[] }) {
-  const flagged = files.reduce((n, f) => n + f.flagged, 0);
-  const comments = files.reduce((n, f) => n + f.comments, 0);
-  return (
-    <span className="flex items-center gap-2 text-caption tabular-nums">
-      {flagged ? (
-        <span title={`${plural(flagged, "line")} flagged by checks`} className="flex items-center gap-1 text-red-ink">
-          <WarningTriangle width={12} height={12} />
-          {flagged}
-        </span>
-      ) : null}
-      {comments ? (
-        <span title={plural(comments, "comment")} className="flex items-center gap-1 text-accent-ink">
-          <ChatBubble width={12} height={12} weight="fill" />
-          {comments}
-        </span>
-      ) : null}
-    </span>
   );
 }
 

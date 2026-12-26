@@ -3,6 +3,8 @@ import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { GroupedVirtuoso, type GroupedVirtuosoHandle } from "react-virtuoso";
 import { INavigationService } from "~/modules/review/navigation-service";
+import { fileIndexOf } from "~/modules/review/patch-files";
+import { count } from "~/shared/lib/words";
 import { api } from "~/shared/server/api";
 import { FIXED } from "~/shared/server/query";
 import { useService } from "~/shared/state/service";
@@ -176,12 +178,7 @@ export function SearchList() {
   const { active, setActive, move } = useActiveMatch(key, isAnswered, flat.length, list);
 
   const openAt = ({ path, line, change }: Found) => {
-    if (change === "removed")
-      void navigation.goToLine(
-        getState().files.findIndex((f) => f.name === path),
-        "deletions",
-        line,
-      );
+    if (change === "removed") void navigation.goToLine(fileIndexOf(getState().files, path), "deletions", line);
     else navigation.openLocation({ path, line });
     setState({ marking: true });
   };
@@ -271,7 +268,7 @@ function summaryOf(results: Results | null, found: number, loading: boolean, cas
   if (!results || (!found && loading)) return "Searching…";
   if (!found) return `No results${caseSensitive ? " with this case" : ""}`;
   const many = (n: number, one: string, more: string) =>
-    `${n.toLocaleString("en")}${results.next ? "+" : ""} ${n === 1 ? one : more}`;
+    `${count(n)}${results.next ? "+" : ""} ${n === 1 ? one : more}`;
   return `${many(found, "result", "results")} in ${many(results.files.length, "file", "files")}`;
 }
 

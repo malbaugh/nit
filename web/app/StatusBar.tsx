@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { AgentDesk } from "~/modules/ai/ui/AgentDesk";
 import { CoReviewStatus } from "~/modules/ai/ui/CoReviewCard";
-import { ago } from "~/modules/comments/review";
 import { MergeChip } from "~/modules/files/ui/MergeChip";
-import { useOpenOther } from "~/modules/launchpad/ui/StartList";
+import { useOpenCommit } from "~/modules/launchpad/open-other";
 import { PluginStatus } from "~/modules/plugins/ui/PluginStatus";
 import { onPullRequest } from "~/modules/pull-request/review-post-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
@@ -12,12 +11,12 @@ import { fileOrderOf, IViewedService, listedOf } from "~/modules/review/viewed-s
 import { IntelStatus } from "~/modules/symbols/ui/IntelStatus";
 import { TrivyStatus } from "~/modules/trivy/ui/TrivyStatus";
 import { UpdateBadge } from "~/modules/updates/ui/UpdateBadge";
+import { ago } from "~/shared/lib/date";
+import { count } from "~/shared/lib/words";
 import { blameQuery, commitsQuery } from "~/shared/server/query";
-import { INotificationService } from "~/shared/services/notification-service";
-import { pageOf, showPage, showPane } from "~/shared/sheets";
+import { showPage, showPane } from "~/shared/sheets";
 import { useService } from "~/shared/state/service";
-import { setState, useStore } from "~/shared/state/state";
-import { count } from "~/ui/files";
+import { isAiBusy, setState, useStore } from "~/shared/state/state";
 import { GitCommit } from "~/ui/icons";
 import { Spinner, statusItem } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
@@ -35,7 +34,7 @@ const JOB = {
  * it is about. Between them, who last changed that line.
  */
 export function StatusBar() {
-  const inFile = useStore((s) => pageOf(s) === "files" && (s.files.length > 0 || s.browse !== null));
+  const inFile = useStore((s) => s.page === "files" && (s.files.length > 0 || s.browse !== null));
   return (
     <footer
       data-foot-bar
@@ -85,7 +84,7 @@ function Viewed() {
       {done === total ? (
         <span className={statusItem("text-ink-2 hover:bg-transparent")}>{said}</span>
       ) : (
-        <Tooltip label="Open the next file you haven't viewed" keys="J" side="top">
+        <Tooltip label="Open the next file you haven't viewed" action="next-unviewed" side="top">
           <button type="button" onClick={() => viewed.openNextUnviewed()} className={statusItem()}>
             {said}
           </button>
@@ -114,7 +113,7 @@ function FileTrack() {
   const order = useStore(fileOrderOf);
   const viewed = useStore((s) => s.viewed);
   const changed = useStore((s) => s.changedSinceViewed);
-  const current = useStore((s) => (pageOf(s) === "files" && !s.browse ? s.current : -1));
+  const current = useStore((s) => (s.page === "files" && !s.browse ? s.current : -1));
   const done = useStore((s) => listedOf(s).viewed);
   const read = done === files.length ? "bg-green" : "bg-accent";
   if (files.length > MARKS)
@@ -176,9 +175,7 @@ function Running() {
 /** Your coding agent, where a review has no pull request to submit to. */
 function Agent() {
   // Nor before GitHub has answered: it would go away again where there is a pull request.
-  const isHidden = useStore(
-    (s) => !s.github || onPullRequest(s) || s.agent?.state === "running" || s.job?.state === "running",
-  );
+  const isHidden = useStore((s) => !s.github || onPullRequest(s) || isAiBusy(s));
   return isHidden ? null : <AgentDesk />;
 }
 
@@ -202,10 +199,7 @@ function OfLine({ path, line }: { path: string; line: number }) {
   const rev = useStore((s) => s.rev);
   const blame = useQuery(blameQuery(rev, path)).data;
   const commits = useQuery(commitsQuery(rev)).data?.commits;
-  const notifications = useService(INotificationService);
-  const { opening, open } = useOpenOther((why, sha, again) =>
-    notifications.error(`${sha.slice(0, 7)} didn't open`, { why, again }),
-  );
+  const { opening, open } = useOpenCommit();
   const at = blame?.lines[line - 1];
   if (!blame || at === undefined) return null;
   if (at === null)

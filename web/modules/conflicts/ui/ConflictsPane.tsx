@@ -1,12 +1,13 @@
+import { openDocs } from "@docs/toc";
 import { useDebouncedValue } from "@tanstack/react-pacer/debouncer";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { FilePath } from "~/modules/diff/ui/FileHeaderParts";
-import { openDocs } from "~/modules/docs/toc";
 import { UpdateBadge } from "~/modules/updates/ui/UpdateBadge";
+import { reasonOf } from "~/shared/server/answers";
 import { api, base as reviewBase } from "~/shared/server/api";
-import { conflictFileQuery, useConflicts } from "~/shared/server/query";
-import type { ConflictFile } from "~/shared/server/types";
+import type { ConflictFile } from "~/shared/server/nit";
+import { conflictFileQuery, keptQuery } from "~/shared/server/query";
 import { IActionRegistry } from "~/shared/services/action-registry";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService, useServices } from "~/shared/state/service";
@@ -36,6 +37,7 @@ import {
   startOver,
   takeFile,
   undo,
+  useConflicts,
   useWriting,
 } from "../session";
 import type { Operation } from "../sides";
@@ -45,7 +47,6 @@ import { ResolvedFile } from "./ResolvedFile";
 import { WholeFile } from "./WholeFile";
 
 const MARKER = /^(<<<<<<<|=======|>>>>>>>|\|\|\|\|\|\|\|)( |$)/m;
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * A merge, rebase, cherry-pick or revert that stopped on conflicts: the files in conflict with the
@@ -86,7 +87,7 @@ export function ConflictsPane() {
           actions={
             <Button
               size="sm"
-              onClick={() => startOver(current.path).catch((e) => notifications.error(message(e)))}
+              onClick={() => startOver(current.path).catch((e) => notifications.error(reasonOf(e)))}
               aria-label="Put back in conflict"
             >
               <Undo width={14} height={14} /> <span className="@max-md/pane:hidden">Put back in conflict</span>
@@ -137,7 +138,7 @@ function Pane({ path, actions, children }: PaneProps) {
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {alone?.kind === "merge" ? <AbortMerge /> : null}
           {actions}
-          <IconButton size="sm" label="Docs: merge conflicts" keys="F1" onClick={() => openDocs("merge-conflicts")}>
+          <IconButton size="sm" label="Docs: merge conflicts" action="docs" onClick={() => openDocs("merge-conflicts")}>
             <Help />
           </IconButton>
         </div>
@@ -158,7 +159,7 @@ function FileView({ path, op, narrow }: { path: string; op: Operation; narrow: b
   const regions = regionsOf(file);
   const picks = picksOf(file, all);
   const result = file ? resultOf(file, picks) : null;
-  const failed = (e: unknown) => notifications.error(message(e));
+  const failed = (e: unknown) => notifications.error(reasonOf(e));
   // Open conflicts a rule resolves: what the wand would do.
   const ready = regions.filter((r, i) => r.rule && !picks[i]).length;
   const services = useServices();
@@ -189,7 +190,7 @@ function FileView({ path, op, narrow }: { path: string; op: Operation; narrow: b
           <IconButton
             size="sm"
             label={ready ? `Resolve ${ready} of the open conflicts by rule` : "No rule applies to the open conflicts"}
-            keys="w"
+            action="conflict-wand"
             disabled={!ready}
             explained
             onClick={() => runAction("conflict-wand")}
@@ -205,7 +206,7 @@ function FileView({ path, op, narrow }: { path: string; op: Operation; narrow: b
           <IconButton
             size="sm"
             label={canUndo ? "Undo the last pick" : "Nothing to undo"}
-            keys="u"
+            action="conflict-undo"
             disabled={!canUndo}
             explained
             onClick={undo}
@@ -220,10 +221,10 @@ function FileView({ path, op, narrow }: { path: string; op: Operation; narrow: b
                 </span>
               ) : null}
               <span className="flex">
-                <IconButton size="sm" label="Previous conflict" keys="p" onClick={() => moveConflict(-1)}>
+                <IconButton size="sm" label="Previous conflict" action="conflict-prev" onClick={() => moveConflict(-1)}>
                   <NavArrowUp />
                 </IconButton>
-                <IconButton size="sm" label="Next conflict" keys="n" onClick={() => moveConflict(1)}>
+                <IconButton size="sm" label="Next conflict" action="conflict-next" onClick={() => moveConflict(1)}>
                   <NavArrowDown />
                 </IconButton>
               </span>
@@ -235,7 +236,7 @@ function FileView({ path, op, narrow }: { path: string; op: Operation; narrow: b
                 ? "Pick a side for every conflict first: then this writes the file and stages it"
                 : "Write the file with these picks and stage it"
             }
-            keys="Mod+Enter"
+            action="conflict-resolve"
           >
             <Button
               tone={result == null ? "secondary" : "primary"}
@@ -272,27 +273,18 @@ function FileView({ path, op, narrow }: { path: string; op: Operation; narrow: b
  */
 function Remade({ path, remade }: { path: string; remade: NonNullable<ConflictFile["remade"]> }) {
   const notifications = useService(INotificationService);
+  const { data: kept } = useSuspenseQuery(keptQuery);
   const key = `nit:written-by-hand:${reviewBase}:${path}`;
-  const [declined, setDeclined] = useState(() => {
-    try {
-      return localStorage.getItem(key) !== null;
-    } catch {
-      return false; // storage is blocked: ask again next time
-    }
-  });
+  const [declined, setDeclined] = useState(() => kept.read(key) !== null);
   if (declined) return null;
   const no = () => {
-    try {
-      localStorage.setItem(key, "1");
-    } catch {
-      // storage is blocked: the answer lasts for this visit
-    }
+    kept.keep(key, "1");
     setDeclined(true);
   };
   const yes = () =>
     markGenerated(path)
       .then((file) => notifications.notify(`Added to ${file}. Commit it to share.`))
-      .catch((e) => notifications.error(message(e)));
+      .catch((e) => notifications.error(reasonOf(e)));
   return (
     <div className="flex min-h-9 items-center gap-2 bg-orange-tint px-3 py-1 text-body text-ink shadow-hairline-b">
       <Refresh width={14} height={14} className="shrink-0 text-orange" />

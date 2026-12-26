@@ -10,8 +10,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use nit_app::error::explained;
 use nit_app::sync::lock;
-use nit_app::term::{self, color as c, explained};
+use nit_app::term::{self, color as c};
 
 /// nit's own name. Under `localhost`, so a page there counts as a secure one over plain http;
 /// and no other server on the machine has it, so none gets the cookie that signs a browser in.

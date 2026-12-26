@@ -1,5 +1,5 @@
 //! The menu bar process's other job: showing nit's notifications as nit's own. It runs from nit's
-//! app (`daemon/app_bundle.rs`), so macOS shows them with nit's name and icon, asks you once
+//! app (`desktop/mac.rs`), so macOS shows them with nit's name and icon, asks you once
 //! whether nit may, and hands a click back here, which opens the review (or the Launchpad) in
 //! your browser. The server says what to show on this process's stdin, one JSON line each, and
 //! hears on its stdout whether macOS lets nit notify; the end of stdin is the server's end.
@@ -113,7 +113,7 @@ fn tell(word: &str) {
 /// would stop the process.
 fn center() -> Option<Retained<AnyObject>> {
     let exe = std::env::current_exe().ok()?;
-    if !crate::daemon::app_bundle::inside_bundle(&exe) {
+    if !crate::desktop::mac::inside_bundle(&exe) {
         return None;
     }
     let class = AnyClass::get(c"UNUserNotificationCenter")?;
@@ -188,7 +188,7 @@ fn reach(mtm: MainThreadMarker, to: &str) -> Option<String> {
         return Some(url);
     }
     let exe = std::env::current_exe().ok()?;
-    let (nit, _) = crate::daemon::app_bundle::read_launch(&exe)?;
+    let (nit, _) = crate::desktop::mac::read_launch(&exe)?;
     if !nit.exists() {
         alert(
             mtm,
@@ -197,7 +197,7 @@ fn reach(mtm: MainThreadMarker, to: &str) -> Option<String> {
         );
         return None;
     }
-    let started = crate::client::start(&nit, &["daemon"]).is_ok();
+    let started = crate::link::start(&nit, &["daemon"]).is_ok();
     let url = started.then(|| {
         (0..100).find_map(|_| {
             std::thread::sleep(Duration::from_millis(100));
@@ -232,7 +232,7 @@ fn alert(mtm: MainThreadMarker, title: &str, text: &str) {
 fn open(mtm: MainThreadMarker, to: &str) {
     let Some(url) = reach(mtm, to) else { return };
     // Told not to open the browser, as `nit` itself is: said in the log instead.
-    if std::env::var("NIT_NO_OPEN").as_deref() == Ok("1") {
+    if nit_app::env::no_open() {
         use std::io::Write as _;
         let _ = writeln!(std::io::stderr(), "  Not opened: {url}");
     } else if let Some(url) = NSURL::URLWithString(&NSString::from_str(&url)) {
@@ -465,14 +465,14 @@ pub fn respond() -> ! {
     // The folders and port of the nit this app was made from.
     if let Some((_, env)) = std::env::current_exe()
         .ok()
-        .and_then(|exe| crate::daemon::app_bundle::read_launch(&exe))
+        .and_then(|exe| crate::desktop::mac::read_launch(&exe))
     {
         for (k, v) in env {
             std::env::set_var(k, v);
         }
     }
     // macOS starts an app with a short PATH, which nit's server would keep.
-    std::env::set_var("PATH", crate::client::shell_path());
+    std::env::set_var("PATH", crate::link::shell_path());
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let notices = Notices::new(mtm, None, None);

@@ -1,4 +1,5 @@
 import { createAsyncLogic, setup, types } from "xstate";
+import { reasonOf } from "~/shared/server/answers";
 import type { NotPosted, Post, State } from "~/shared/state/state";
 
 /** How sending the review ended. */
@@ -28,7 +29,7 @@ const without = (refused: Kept["refused"], id: string) => {
 /** nit itself broke while posting: what became of it isn't known. */
 const broke = (error: unknown): NotPosted => ({
   said: "Something broke.",
-  why: `${error instanceof Error ? error.message : String(error)} Check the pull request before you try again.`,
+  why: `${reasonOf(error)} Check the pull request before you try again.`,
 });
 
 /** What stays of a review that was sent. */

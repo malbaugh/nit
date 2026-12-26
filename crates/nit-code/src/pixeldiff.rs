@@ -35,26 +35,12 @@ impl Image {
     }
 }
 
-/// What the diff picture is drawn on.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Output {
-    /// A copy of the old picture.
-    Copy,
-    /// Transparent, so it can be laid over either picture.
-    Mask,
-    /// The old picture in grey, faded toward white by the factor.
-    Overlay(f32),
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     /// 0 to 1: how far apart two colours may be and still count as the same.
     pub threshold: f64,
     /// Leave out pixels that look like an anti-aliased edge.
     pub antialiasing: bool,
-    pub output: Output,
-    /// The colour a changed pixel is drawn in.
-    pub diff_pixel: u32,
 }
 
 impl Default for Options {
@@ -62,8 +48,6 @@ impl Default for Options {
         Self {
             threshold: 0.1,
             antialiasing: false,
-            output: Output::Copy,
-            diff_pixel: RED_PIXEL,
         }
     }
 }
@@ -73,7 +57,8 @@ pub struct Diff {
     pub count: u32,
     /// Of the pixels in the box both pictures fit in.
     pub percentage: f64,
-    /// As large as the old picture, with each changed pixel in `diff_pixel`.
+    /// A mask as large as the old picture: transparent, with each changed pixel in red, so it
+    /// can be laid over either picture.
     pub output: Image,
 }
 
@@ -242,7 +227,7 @@ impl Run<'_> {
 
     fn mark(&mut self, base_offset: usize) {
         self.count += 1;
-        self.output.data[base_offset] = self.options.diff_pixel;
+        self.output.data[base_offset] = RED_PIXEL;
     }
 
     fn same_layout(&mut self) {
@@ -293,32 +278,12 @@ impl Run<'_> {
     }
 }
 
-/// The picture in grey, faded toward white. The channels are read in BGR order.
-fn white_overlay(image: &Image, factor: f32) -> Vec<u32> {
-    let shade = (factor * 255.0) as u32;
-    let (inverse, white) = (255 - shade, shade * 255);
-    image
-        .data
-        .iter()
-        .map(|&p| {
-            let (r, g, b) = ((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF);
-            let luminance = (r * 19595 + g * 38469 + b * 7504) >> 16;
-            let gray = (inverse * luminance + white) / 255;
-            0xFF00_0000 | (gray << 16) | (gray << 8) | gray
-        })
-        .collect()
-}
-
 /// Compares two pictures, which may differ in size.
 #[must_use]
 pub fn compare(base: &Image, comp: &Image, options: &Options) -> Diff {
     let max_delta =
         (MAX_YIQ_POSSIBLE_DELTA * options.threshold * options.threshold * ONE as f64) as i64;
-    let data = match options.output {
-        Output::Copy => base.data.clone(),
-        Output::Mask => vec![0; base.data.len()],
-        Output::Overlay(factor) => white_overlay(base, factor),
-    };
+    let data = vec![0; base.data.len()];
     let mut run = Run {
         base,
         comp,
@@ -556,8 +521,6 @@ fn compare_now(
         &Options {
             threshold,
             antialiasing,
-            output: Output::Mask,
-            ..Options::default()
         },
     );
     Ok(Compared {

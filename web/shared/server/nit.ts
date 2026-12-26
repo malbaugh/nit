@@ -1,0 +1,894 @@
+// Written by `cargo test -p nit nit_ts` from crates/nit/src: change the Rust, never this file.
+import type { Impact, Rating } from "./code";
+import type { Branch, ConflictOperation, ConflictSide, ConflictVersion, FileExperts, Made, MergeConflict, PackagesProblem, Remade, UnmergedKind } from "./repo";
+import type { FileCategory, Side } from "./wire";
+
+/**
+ * `/api/about`: this nit, a newer release if one is out, and whether it starts at login.
+ */
+export type AboutNit = {
+  version: string;
+  install: InstallKind;
+  latest: string | null;
+  /**
+   * nit is set to install updates itself (`updates.auto-install`).
+   */
+  auto: boolean;
+  /**
+   * False when `NIT_NO_UPDATE_CHECK=1` turned the hourly check off.
+   */
+  checks: boolean;
+  /**
+   * nit starts at login.
+   */
+  service: boolean;
+  /**
+   * This system can start nit at login: launchd, or a systemd that runs your services.
+   */
+  canStartAtLogin: boolean;
+  /**
+   * Starting at login is to be offered: you have reviewed something, and weren't asked.
+   */
+  offerLogin: boolean;
+  /**
+   * The nit answering: another one after an update means the page loads again.
+   */
+  build: string;
+  update: UpdateStatus | null;
+  /**
+   * The version whose notes were last shown, when this nit's haven't been.
+   */
+  notesFrom: string | null;
+};
+
+/**
+ * Something an agent lets a session choose between (ACP's session config options): its
+ * model, how hard it thinks. Only lists are read; a switch nit never shows is left as it is.
+ */
+export type AgentChoice = {
+  /**
+   * The agent's id for it, which setting it names.
+   */
+  id: string;
+  name: string;
+  /**
+   * What kind of choice it is, when the agent says: [`MODEL`], [`THOUGHT`].
+   */
+  category: string | null;
+  /**
+   * The value in use until another is set.
+   */
+  current: string;
+  /**
+   * What can be chosen, in the agent's order.
+   */
+  values: Array<AgentChoiceValue>;
+};
+
+export type AgentChoiceValue = {
+  value: string;
+  name: string;
+};
+
+/**
+ * What the chosen agent offers (`/api/agents/choices`).
+ */
+export type AgentChoices = { choices: Array<AgentChoice> };
+
+export type AnsweredFile = {
+  path: string;
+  provider: string | null;
+};
+
+/**
+ * An agent's answer, or why it couldn't give one: the agent's state, not a failed request.
+ */
+export type Asked<T> =
+  | T
+  | { error: string };
+
+/**
+ * What a review can be compared with (`/api/bases`).
+ */
+export type Bases = {
+  base: string;
+  /**
+   * Its own base, for a pull request opened by number.
+   */
+  pullRequest: string | null;
+  default: string | null;
+  /**
+   * What this folder was compared with before, the latest first.
+   */
+  used: Array<string>;
+  /**
+   * Its branches and its remotes', the latest first, each with its last commit.
+   */
+  branches: Array<Branch>;
+};
+
+/**
+ * GET /api/config's body: config.toml's place, its problems and every setting.
+ */
+export type ConfigListing = {
+  file: string;
+  problems: Array<ConfigProblem>;
+  entries: Array<ConfigSetting>;
+};
+
+/**
+ * Something wrong in the file: where, and what.
+ */
+export type ConfigProblem = {
+  /**
+   * The key, dotted; empty for the file as a whole.
+   */
+  key: string;
+  line: number | null;
+  message: string;
+};
+
+/**
+ * A setting as Settings lists it.
+ */
+export type ConfigSetting = {
+  key: string;
+  /**
+   * The table it is in: `diff`, `ai`, `keys`.
+   */
+  group: string;
+  type: ConfigValueType;
+  /**
+   * What an `enum` can be.
+   */
+  values?: Array<unknown>;
+  minimum?: number;
+  maximum?: number;
+  maxLength?: number;
+  default: unknown;
+  doc: string;
+  value: unknown;
+  /**
+   * The value differs from the default.
+   */
+  changed: boolean;
+  from: ConfigSource;
+  /**
+   * What is wrong with the value written in the file.
+   */
+  error?: string;
+};
+
+/**
+ * Where a setting's value comes from.
+ */
+export type ConfigSource = "user" | "default";
+
+/**
+ * The kind of value a setting takes, as Settings draws its control.
+ */
+export type ConfigValueType = "boolean" | "number" | "integer" | "string" | "enum" | "array";
+
+/**
+ * A run of a merged file: lines the merge settles, or lines each side changed its own way.
+ */
+export type ConflictChunk =
+  | { same: string }
+  | {
+    base: string;
+    ours: string;
+    theirs: string;
+    /**
+     * Where the region starts (1-based) in the base, in ours and in theirs.
+     */
+    lines: [number, number, number];
+    /**
+     * What a rule resolves it to, when one applies: same, reformat, apart or entries.
+     */
+    rule: ConflictRule | null;
+  };
+
+/**
+ * One unmerged path (`/api/conflicts/file`). `chunks` is null when a side is missing or binary.
+ */
+export type ConflictFile = {
+  path: string;
+  kind: UnmergedKind;
+  chunks: Array<ConflictChunk> | null;
+  /**
+   * A tool writes this file: its chunks are null, and it takes a side whole.
+   */
+  generated: boolean;
+  /**
+   * Set when the file's own history says a tool writes it, though nothing calls it generated:
+   * of its last `merges` merges that changed it on both sides, `novel` committed lines neither
+   * side had. A guess, for the reader to confirm.
+   */
+  remade: Remade | null;
+  /**
+   * Without `chunks`, what each side has instead: ours, theirs.
+   */
+  versions: [ConflictVersion, ConflictVersion] | null;
+  /**
+   * The working file as read: sent back with a write, which is refused if it changed.
+   */
+  seen: string;
+  /**
+   * The last commit that changed the path on each side: ours, theirs.
+   */
+  last: [ConflictSide | null, ConflictSide | null];
+};
+
+/**
+ * A path git left unmerged, or one nit resolved and can put back (`resolved`). `regions` is null
+ * for a path with no text to merge. A `generated` file is one a tool writes: it is listed last
+ * and never merged. `made` says where one stands after a side was taken: stale until the tool
+ * makes it again, unstaged once it has, then done.
+ */
+export type ConflictPath = {
+  path: string;
+  /**
+   * Null for a path nit resolved.
+   */
+  kind: UnmergedKind | null;
+  regions: number | null;
+  resolved: boolean;
+  generated: boolean;
+  made: Made | null;
+};
+
+export type ConflictRule = {
+  name: string;
+  text: string;
+};
+
+/**
+ * What git stopped in, and the paths it left unmerged (`/api/conflicts`).
+ */
+export type Conflicts = {
+  operation: ConflictOperation | null;
+  files: Array<ConflictPath>;
+};
+
+/**
+ * Where a name is declared (`/api/definition`). `name` is null when there was none to ask
+ * about; `source` is null when nobody could read the file.
+ */
+export type Definitions = {
+  name: string | null;
+  results: Array<Place>;
+  source: FoundBy | null;
+};
+
+/**
+ * Community or Pro, and why.
+ */
+export type Edition =
+  | { "edition": "pro" } & ProReason
+  | { "edition": "community" } & Locked;
+
+/**
+ * What CODEOWNERS says of a file: the file it was read from (null where the repository has
+ * none), the rule that decides (null where none matches) and the owners it names (none: the file
+ * is unowned).
+ */
+export type FileOwners = {
+  file: string | null;
+  rule: string | null;
+  owners: Array<string>;
+};
+
+/**
+ * Who knows one file of the review (`/api/people/file`).
+ */
+export type FilePeople = {
+  owners: FileOwners;
+  experts: FileExperts;
+};
+
+/**
+ * Who found a place: a language server, or nit's own reading.
+ */
+export type FoundBy = "lsp" | "tree-sitter";
+
+/**
+ * What is known of the identifier at a column (`/api/hover`), as Markdown; null when there is
+ * nothing to say.
+ */
+export type Hover = {
+  markdown: string | null;
+  source: FoundBy | null;
+  /**
+   * Whether a language server that could say is still reading the project; said when nit's
+   * own reading answered after one was asked.
+   */
+  loading?: boolean;
+  /**
+   * What is wrong with the checkout's packages, said when a language server found something:
+   * null when nothing is.
+   */
+  packages?: PackagesProblem | null;
+};
+
+/**
+ * How this nit was installed, which decides how it updates: Homebrew owns its copy, a release
+ * from the install script replaces itself, and a build from source has no release to fetch.
+ */
+export type InstallKind = "brew" | "binary" | "source";
+
+/**
+ * A code-intelligence provider: a language server, or nit's own reading.
+ */
+export type IntelProvider = {
+  id: string;
+  name: string;
+  program: string | null;
+  source: IntelSource;
+  languages: Array<string>;
+  state: IntelState;
+  /**
+   * Turned on for this repository.
+   */
+  enabled: boolean;
+  /**
+   * Off for the repository, and started by an agent's question for this review.
+   */
+  forAgent: boolean;
+  /**
+   * For a language this repository has, or the review touches, or turned on.
+   */
+  inUse: boolean;
+  version: string | null;
+  /**
+   * Why it is off, or how to install one.
+   */
+  note: string | null;
+  /**
+   * When none is installed, just the command that installs one, to run or copy.
+   */
+  install: string | null;
+  /**
+   * When none is installed, why the last try at installing one failed.
+   */
+  installFailed: string | null;
+  /**
+   * What turning it on lets run (the branch's own build files), when anything beyond reading.
+   */
+  caution: string | null;
+  /**
+   * What about the checkout makes its answers poor (packages not installed), if anything.
+   */
+  warning: string | null;
+  /**
+   * nit's own reading only: the files of each language it reads, by the language's name.
+   */
+  extensions?: { [key in string]: Array<string> };
+};
+
+export type IntelSource = "lsp" | "tree-sitter";
+
+/**
+ * A provider's state; `disabled` is a server installed and not turned on for the repository.
+ */
+export type IntelState = "not-installed" | "installing" | "disabled" | "idle" | "starting" | "loading" | "ready" | "restarting" | "off";
+
+/**
+ * `/api/intel/status`: what answers go to definition, references and hover.
+ */
+export type IntelStatus = {
+  providers: Array<IntelProvider>;
+  /**
+   * Which provider answers for the file asked about.
+   */
+  file: AnsweredFile | null;
+};
+
+/**
+ * The errors the change introduces, by the language servers (`/api/introduced`).
+ */
+export type Introduced =
+  | {
+    errors: Array<IntroducedError>;
+    /**
+     * Errors in these files that are neither: not counted as the change's.
+     */
+    other: number;
+    /**
+     * Files the servers said nothing on in time: not clean, unknown.
+     */
+    unanswered: Array<string>;
+    answered: number;
+    /**
+     * Servers loading, off, or that couldn't answer.
+     */
+    notes: Array<string>;
+  }
+  | {
+    cantTell: string;
+    /**
+     * The reason alone in words ("Packages aren't installed here, …").
+     */
+    reason: string;
+    /**
+     * The command that installs the checkout's own.
+     */
+    install: string;
+  }
+  | {
+    cantTell: string;
+    reason: string;
+    notes: Array<string>;
+  };
+
+/**
+ * An error that is the change's, with the rule that says so.
+ */
+export type IntroducedError = { path: string, line: number, message: string, code: string | null, } & ({ "rule": "changed" } | { "rule": "use", name: string, });
+
+/**
+ * An activated key as the page shows it: its last four characters, never the key.
+ */
+export type KeyShown = {
+  last4: string;
+  product: string;
+  plan: string;
+};
+
+/**
+ * An agent that speaks ACP and is on this machine's PATH (`/api/agents`).
+ */
+export type KnownAgent = {
+  /**
+   * Its id in the ACP registry, and in config.toml (`ai.acp.agent`).
+   */
+  id: string;
+  name: string;
+  /**
+   * What nit starts it with: `opencode acp`.
+   */
+  command: string;
+};
+
+/**
+ * `/api/launchpad`: the reviews nit remembers, and this nit's version.
+ */
+export type Launchpad = {
+  reviews: Array<RecentReview>;
+  version: string;
+};
+
+/**
+ * The licence as the page shows it (`/api/license`). The key itself never leaves nit.
+ */
+export type LicenseStatus = {
+  edition: Edition;
+  /**
+   * The keychain hasn't answered yet (a system prompt is open): `edition` isn't known, ask
+   * again.
+   */
+  keychainWaiting: boolean;
+  /**
+   * The key on this device.
+   */
+  key: KeyShown | null;
+  device: string;
+  /**
+   * Where Buy goes.
+   */
+  buy: string;
+};
+
+/**
+ * Why the AI features are locked: what the page and the command line say.
+ */
+export type Locked =
+  | { "locked": "no-key" }
+  | { "locked": "key-invalid" }
+  | {
+    "locked": "updates-ended";
+    endedAt: number;
+  }
+  | {
+    "locked": "offline";
+    checkedAt: number;
+  }
+  | { "locked": "unchecked" }
+  | { "locked": "clock-back" };
+
+export type MapFile = {
+  path: string;
+  add: number;
+  del: number;
+  category: FileCategory | null;
+  viewed: boolean;
+};
+
+/**
+ * How the review's base stands against it (`/api/merge`).
+ */
+export type MergeCheck = {
+  base: string;
+  /**
+   * Commits the base has that the branch doesn't.
+   */
+  behind: number;
+  /**
+   * The files a merge would conflict in; null when git can't say.
+   */
+  conflicts: Array<MergeConflict> | null;
+  /**
+   * New lines that name what the base removed or changed; null when the base hasn't moved.
+   */
+  breaks: Impact | null;
+};
+
+export type Model = {
+  id: string;
+  name: string;
+};
+
+/**
+ * The models a source offers (`/api/ai/models`).
+ */
+export type Models = { models: Array<Model> };
+
+/**
+ * A place outside the review (a dependency, the standard library): read-only, known to the
+ * server by `id` (`/api/outside`), with its package and the server's hover at it.
+ */
+export type Outside = {
+  id: number;
+  package: string | null;
+  version: string | null;
+  hover: string | null;
+};
+
+/**
+ * More of an outside place's file (`/api/outside`).
+ */
+export type OutsideSource = {
+  path: string;
+  line: number;
+  col: number;
+  package: string | null;
+  version: string | null;
+  /**
+   * The line `source` starts at.
+   */
+  start: number;
+  /**
+   * Null for a big or binary file.
+   */
+  source: string | null;
+};
+
+/**
+ * A place in a definition, places or references answer, and who found it, so the page never
+ * shows one list from two. One outside the review (a dependency, the standard library) has
+ * `outside`.
+ */
+export type Place = {
+  /**
+   * Unsaid on the places of nit's own references.
+   */
+  source?: FoundBy;
+  outside?: Outside;
+  path: string;
+  line: number;
+  col: number;
+  /**
+   * The line's text, trimmed.
+   */
+  text: string;
+  /**
+   * The file is part of this review's diff.
+   */
+  inDiff: boolean;
+  /**
+   * The line itself was added or changed in this diff.
+   */
+  changed: boolean;
+  kind?: string;
+  /**
+   * The definition's code (up to ~15 lines), when this is a definition.
+   */
+  snippet?: string;
+  snippetStart?: number;
+  /**
+   * Set on a place only the base has: a declaration the change removed.
+   */
+  side?: Side;
+  removed?: boolean;
+};
+
+export type PluginCommand = {
+  /**
+   * `linear.open`: the plugin's name, a dot, and the command's own.
+   */
+  id: string;
+  title: string;
+  keys: Array<string>;
+  when: PluginWhen;
+};
+
+/**
+ * What the page needs of a plugin to offer its commands.
+ */
+export type PluginInfo = {
+  name: string;
+  label: string;
+  version: string;
+  description: string;
+  state: PluginState;
+  /**
+   * Why it's broken.
+   */
+  error: string | null;
+  /**
+   * Commands left out of its spec, and why.
+   */
+  problems: Array<string>;
+  commands: Array<PluginCommand>;
+};
+
+/**
+ * `/api/plugins`: your plugins and their commands.
+ */
+export type PluginList = { plugins: Array<PluginInfo> };
+
+/**
+ * `/api/plugins/{name}/log`: what a plugin wrote, the oldest first.
+ */
+export type PluginLog = { lines: Array<PluginLogLine> };
+
+export type PluginLogLine = {
+  at: number;
+  /**
+   * What the plugin said it is, of the levels the prelude's `ctx:log` takes.
+   */
+  level: "debug" | "info" | "warn" | "error";
+  command: string | null;
+  /**
+   * The run that wrote it, and the trace that run is part of: the page's span for it.
+   */
+  run: string | null;
+  trace: string | null;
+  text: string;
+};
+
+export type PluginState = "on" | "off" | "broken";
+
+/**
+ * Where a command can run.
+ */
+export type PluginWhen = "review" | "global";
+
+/**
+ * Why nit is Pro.
+ */
+export type ProReason =
+  | {
+    "reason": "key";
+    plan: string;
+    product: string;
+    /**
+     * When Dodo last said the key is valid; Pro lasts 14 days past it without another.
+     */
+    checkedAt: number;
+  }
+  | {
+    "reason": "kept";
+    plan: string;
+    product: string;
+    /**
+     * When Dodo last said the key was valid: the versions released until then are kept.
+     */
+    endedAt: number;
+  }
+  | { "reason": "local" };
+
+/**
+ * How far you have read a review: its files, and the lines in the largest of them.
+ */
+export type ReadProgress = {
+  files: number;
+  viewed: number;
+  lines: number;
+  linesViewed: number;
+};
+
+/**
+ * A review nit remembers, as the Launchpad lists it.
+ */
+export type RecentReview = {
+  id: string;
+  repo: string | null;
+  folder: string;
+  root: string;
+  branch: string;
+  base: string;
+  title: string | null;
+  pr: number | null;
+  /**
+   * The clone to check its pull request out in again, when the folder it was in is gone.
+   */
+  reopen: string | null;
+  drafts: number;
+  open: boolean;
+  running: RunningWork | null;
+  openedAt: number;
+  /**
+   * Off the list until it opens again, or is brought back.
+   */
+  archived: boolean;
+  /**
+   * How much its change asked of a reviewer when nit last read it.
+   */
+  rating: Rating | null;
+  /**
+   * How far you have read it. None until it loads once.
+   */
+  progress: ReadProgress | null;
+};
+
+/**
+ * Where a name is used (`/api/references`): on lines the diff changed and lines it didn't, and
+ * in `text` the matches in files nit has no grammar for.
+ */
+export type References = {
+  name: string;
+  changed: Array<Place>;
+  untouched: Array<Place>;
+  text: Array<Place>;
+  truncated: boolean;
+  source: FoundBy;
+};
+
+/**
+ * A line of the base the change removed: its file there, and its line there.
+ */
+export type RemovedMatch = {
+  path: string;
+  line: number;
+  text: string;
+  ranges: Array<[number, number]>;
+};
+
+/**
+ * A change put back in the working tree: `expect` the lines from `start` as they are now, `put`
+ * the base's in their place.
+ */
+export type Revert = {
+  path: string;
+  /**
+   * The first line of `expect` in the working tree's file, from 1.
+   */
+  start: number;
+  /**
+   * The lines as the diff showed them, with the context around the change.
+   */
+  expect: Array<string>;
+  /**
+   * What goes in their place: the base's lines, with the same context.
+   */
+  put: Array<string>;
+};
+
+/**
+ * `/api/launchpad/{id}/map`: the files of a review's change as it last loaded, the largest
+ * first; `total` counts them all.
+ */
+export type ReviewMap = {
+  files: Array<MapFile>;
+  total: number;
+};
+
+/**
+ * The AI work running in a review now: a co-review, a question, a reading guide, learning from
+ * it, or applying comments.
+ */
+export type RunningWork = "review" | "ask" | "guide" | "learn" | "apply";
+
+/**
+ * What only a language server answers (`/api/type-definition`, `/api/implementations`,
+ * `/api/callers`): its places, or why there are none.
+ */
+export type ServerPlaces = {
+  results: Array<Place>;
+  source: FoundBy | null;
+  note?: string;
+  /**
+   * The server is still reading the project.
+   */
+  loading?: boolean;
+};
+
+/**
+ * A host that couldn't be asked, and why, in its words.
+ */
+export type Unanswered = {
+  host: string;
+  why: string;
+};
+
+/**
+ * The one account of nit's own update, for every page of every review and the Launchpad: an
+ * update under way (with its step and when it began), why the last one didn't happen, or that
+ * this nit took over from an older one; none is `null`. A page reads it as it loads
+ * (`/api/about`) and hears each step after; none keeps a state of its own.
+ */
+export type UpdateStatus =
+  | {
+    "state": "running";
+    /**
+     * The step `LiveEvent::UpdateProgress` says.
+     */
+    stage: "start" | "download" | "install" | "brew" | "brew-download" | "restart";
+    done: number;
+    total: number;
+    since: number;
+  }
+  | {
+    "state": "failed";
+    reason: string;
+    at: number;
+  }
+  | {
+    "state": "updated";
+    to: string;
+    at: number;
+  };
+
+/**
+ * `/api/launchpad/waiting`: the pull requests that wait for you, as the Launchpad lists them.
+ */
+export type Waiting = {
+  pullRequests: Array<WaitingPullRequest>;
+  /**
+   * Those you reviewed that changed since.
+   */
+  changed: Array<WaitingPullRequest>;
+  hosts: Array<string>;
+  /**
+   * The hosts you aren't signed in to.
+   */
+  signedOut: Array<string>;
+  /**
+   * The hosts that couldn't be asked: their pull requests are the ones last heard of.
+   */
+  failed: Array<Unanswered>;
+};
+
+/**
+ * A pull request that waits for you, as the Launchpad lists it: GitHub's search and GraphQL name
+ * the same facts differently.
+ */
+export type WaitingPullRequest = {
+  /**
+   * `owner/name`.
+   */
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  updatedAt: string;
+  draft: boolean;
+  /**
+   * What its author wrote.
+   */
+  body: string | null;
+  /**
+   * On one you reviewed that changed since: how you did, as GitHub names a review's state.
+   */
+  yourReview?: string;
+  /**
+   * A clone of its repository nit has reviewed in, where it can be opened: set by what knows
+   * the reviews.
+   */
+  clone: string | null;
+  /**
+   * The review already open for it.
+   */
+  review: string | null;
+};

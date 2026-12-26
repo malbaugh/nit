@@ -38,8 +38,6 @@ export const TREE_STYLE = {
 export const withTools = (count: number) =>
   ({ ...TREE_STYLE, "--tree-tools": `${count * 24 + 6}px` }) as React.CSSProperties;
 
-// Counts never give way to a long name. Flattened paths keep their useful end
-// instead of squeezing every directory into a separate ellipsis.
 /** What a file's mark says when you point at it, and a screen reader after the file's name. */
 export const STATUS_NAMES = {
   added: "Added",

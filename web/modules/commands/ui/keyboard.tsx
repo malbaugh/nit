@@ -11,7 +11,7 @@ import { keysWith, useCustomKeys, useShortcutsSheetOpen } from "~/shared/service
 import { INotificationService } from "~/shared/services/notification-service";
 import { toggleReview } from "~/shared/sheets";
 import { useEvent, useService, useServices } from "~/shared/state/service";
-import { getState, setState, useStore } from "~/shared/state/state";
+import { getState, readyGitHub, setState, useStore } from "~/shared/state/state";
 import { toHotkey } from "~/ui/keys";
 import { available } from "../actions";
 
@@ -43,20 +43,8 @@ function closeNearest(navigation: INavigationService, lookups: ILookupService) {
  */
 const isModalOpen = () => document.querySelector("[data-modal]:not([data-ending-style])") !== null;
 
-/**
- * Keys the browser has a use for (⌘[ goes Back, out of nit; Shift+F10 opens its own menu): taken
- * whenever the review's keys are, and where their action can't act, said so instead.
- */
-const RESERVED = new Map([
-  ["back", "Nothing to go back to"],
-  ["line-menu", "No line here to show actions for"],
-]);
-
 /** Whether this screen draws the panes around the code: not the merge view. */
 const hasPanels = (s: { view: string }) => s.view !== "conflicts";
-
-/** The actions that need no code on screen: their keys work on the Overview and Commits tabs too. */
-const ANYWHERE = new Set(["settings", "shortcuts", "docs"]);
 
 /**
  * The review's own keys: every action, Esc, and ? for the palette. Never while typing in a field.
@@ -81,7 +69,8 @@ function ReviewKeys({ enabled, hasCode }: { enabled: boolean; hasCode: boolean }
   }, [actions, custom]);
   const keys = [...byKey.keys()];
   // The first action for this key that applies right now: r replies on a thread, and reloads otherwise.
-  const actionFor = (k: string) => byKey.get(k)?.find((a) => (hasCode || ANYWHERE.has(a.id)) && available(a, services));
+  const actionFor = (k: string) =>
+    byKey.get(k)?.find((a) => (hasCode || !!a.alsoIn?.includes("pages")) && available(a, services));
   // Which keys have an action that applies now, as one string the store can compare; none while
   // the review's keys are off.
   // `merge` is in it so a change of it reads them again: the compiler keeps a selector whose
@@ -90,7 +79,7 @@ function ReviewKeys({ enabled, hasCode }: { enabled: boolean; hasCode: boolean }
     () => `${enabled ? keys.map((k) => (actionFor(k) ? "1" : "0")).join("") : ""} ${merge} ${hasCode}`,
   ).split(" ");
   const on = (k: string) => live[keys.indexOf(k)] === "1";
-  const reservedFor = (k: string) => RESERVED.get(byKey.get(k)?.find((a) => RESERVED.has(a.id))?.id ?? "");
+  const reservedFor = (k: string) => byKey.get(k)?.find((a) => a.whenOff)?.whenOff;
   useHotkeys(
     [
       ...keys.map((k) => ({
@@ -134,9 +123,7 @@ function AlwaysKeys() {
   // The merge view and an empty review draw no review sheet and no search: their keys stay off.
   const panels = useStore(hasPanels);
   const closes = useStore(
-    (s) =>
-      !s.palette &&
-      (s.editing !== null || s.prOpen || s.commitsOpen || (s.narrow && (s.agentOpen || s.reviewOpen || s.peopleOpen))),
+    (s) => !s.palette && (s.editing !== null || s.page !== "files" || (s.narrow && s.beside !== null)),
   );
   const togglePalette = () => setState((s) => ({ palette: s.palette ? null : "all" }));
   useHotkeys(
@@ -163,9 +150,8 @@ function AlwaysKeys() {
         callback: () => {
           const s = getState();
           if (s.editing !== null) draftsService.finishEditing();
-          else if (s.narrow && (s.agentOpen || s.reviewOpen || s.peopleOpen))
-            setState({ agentOpen: false, reviewOpen: false, peopleOpen: false });
-          else setState({ prOpen: false, commitsOpen: false });
+          else if (s.narrow && s.beside !== null) setState({ beside: null });
+          else setState({ page: "files" });
         },
         options: { enabled: closes, ignoreInputs: true },
       },
@@ -208,11 +194,11 @@ export function Shortcuts() {
           s.editing ||
           s.settingsOpen ||
           // Asked for and still waiting on GitHub, the box isn't there yet to type in.
-          (s.submitOpen && s.github?.status === "ready") ||
-          (hasPanels(s) && s.narrow && (s.reviewOpen || s.agentOpen || s.peopleOpen))
+          (s.submitOpen && readyGitHub(s) !== null) ||
+          (hasPanels(s) && s.narrow && s.beside !== null)
         ),
     ) && !sheet;
-  const hasCode = useStore((s) => !(hasPanels(s) && (s.prOpen || s.commitsOpen)));
+  const hasCode = useStore((s) => !(hasPanels(s) && s.page !== "files"));
   return (
     <>
       <AlwaysKeys />

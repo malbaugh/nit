@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::github::{Api, ApiError, Polled};
+use super::github::api::{Api, ApiError, Polled};
 use nit_app::types::CodeChange;
 
 /// How often the threads are refreshed even when nothing else changed: every this many ticks.
@@ -122,14 +122,11 @@ const GIT_RETRY: Duration = Duration::from_mins(1);
 pub(crate) async fn git_tick(root: &std::path::Path, number: u64, w: &mut Watch) -> Tick {
     use crate::git;
     let host = git::origin(root).await.map_or_default(|r| r.host);
-    let Some(from) = crate::checkout::pull_ref(git::host_kind(&host), number) else {
+    let Some(from) = crate::fetch::head_ref(git::Host::of(&host), number) else {
         return Tick::idle(Duration::from_mins(5));
     };
-    // Never a question on a terminal nobody is at: no answer is a failure.
     let mut ask = git::command(root);
-    ask.args(["ls-remote", "origin", &from])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .kill_on_drop(true);
+    ask.args(["ls-remote", "origin", &from]).kill_on_drop(true);
     let answer = tokio::time::timeout(GIT_ANSWER, ask.output()).await;
     let Ok(Ok(answer)) = answer else {
         return Tick::unreachable(GIT_RETRY);
@@ -147,18 +144,16 @@ pub(crate) async fn git_tick(root: &std::path::Path, number: u64, w: &mut Watch)
         w.git_head = Some(now);
         return Tick::default();
     };
-    let next = format!("+{from}:refs/nit/next/{number}");
-    let _ = git::run(root, ["fetch", "--quiet", "origin", &next]).await;
-    let grew = git::run(root, ["merge-base", "--is-ancestor", &old, &now])
-        .await
-        .is_some_and(|o| o.status.success());
+    let origin = crate::fetch::Origin::default();
+    crate::fetch::fetch_next(root, &origin, &from, number, &[]).await;
+    let grew = git::is_ancestor(root, &old, &now).await;
     let new = format!("{old}..{now}");
-    let commits = git::out(root, ["rev-list", "--count", &new]).await;
+    let commits = git::count(root, &[&new]).await;
     w.git_head = Some(now);
     Tick {
         code: Some(CodeChange {
             // Not fetched: a move it couldn't count is still one.
-            commits: commits.parse().unwrap_or(0).max(u64::from(grew)),
+            commits: commits.unwrap_or(0).max(u64::from(grew)),
             force_pushed: !grew,
             ..CodeChange::default()
         }),

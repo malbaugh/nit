@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nit_lsp::code_intel::{Answer, CodeIntel, Place};
+use nit_lsp::code_intel::{Answer, Place};
 use nit_lsp::{self as lsp, Adapter, Command, Connect, Connection, Lsp};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
@@ -42,12 +42,12 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
 fn adapter() -> Adapter {
     Adapter {
         find: |_| {
-            vec![Command {
+            Some(Command {
                 program: "tsc".into(),
                 args: vec![],
                 version_arg: "--version",
                 env: Vec::new(),
-            }]
+            })
         },
         ..lsp::typescript()
     }
@@ -191,7 +191,7 @@ fn init_result(capabilities: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn definitions_references_and_outline_from_a_recorded_server() {
+async fn definitions_and_references_from_a_recorded_server() {
     let (_dir, root) = fixture();
     let r = root.clone();
     let (connect, heard, started) = scripted(move || transcript(&r));
@@ -219,11 +219,6 @@ async fn definitions_references_and_outline_from_a_recorded_server() {
     };
     assert!(uses.contains(&Place::new(here, 4, 41)), "{uses:?}");
     assert!(uses.contains(&at));
-    let Answer::Found(outline) = server.document_symbols(here).await else {
-        panic!("no outline")
-    };
-    let total = outline.iter().find(|s| s.name == "total").unwrap();
-    assert_eq!((total.name_line, total.name_col), (4, 33));
     assert_eq!(started.load(Ordering::SeqCst), 1);
 
     let sent = heard.lock().unwrap().clone();
@@ -621,15 +616,14 @@ async fn a_new_checkout_restarts_the_server() {
 }
 
 #[tokio::test]
-async fn no_server_installed_is_a_probe_state_and_an_answer() {
+async fn no_server_installed_is_a_status_and_an_answer() {
     let (_dir, root) = fixture();
     let none = Adapter {
-        find: |_| vec![],
+        find: |_| None,
         ..lsp::typescript()
     };
     let server = Lsp::with_connect(none, &root, lsp::spawn());
-    let probe = server.probe().await;
-    assert!(!probe.installed);
+    assert_eq!(server.status().await.phase, lsp::Phase::NotInstalled);
     assert!(matches!(
         server.definition("packages/app/src/total.ts", 4, 45).await,
         Answer::Unavailable(_)
@@ -643,13 +637,12 @@ async fn a_server_installed_after_a_question_answers_the_next_one() {
     let late = Adapter {
         find: |root| {
             let program = root.join("late-server");
-            let found = program.is_file().then(|| Command {
+            program.is_file().then(|| Command {
                 program,
                 args: vec![],
                 version_arg: "--version",
                 env: Vec::new(),
-            });
-            found.into_iter().collect()
+            })
         },
         ..lsp::typescript()
     };
@@ -685,13 +678,14 @@ async fn the_server_and_its_children_are_killed_when_it_goes() {
     .unwrap();
     let silent = Adapter {
         find: {
-            fn find(root: &Path) -> Vec<Command> {
-                vec![Command {
+            #[expect(clippy::unnecessary_wraps, reason = "an adapter's `find`")]
+            fn find(root: &Path) -> Option<Command> {
+                Some(Command {
                     program: "/bin/sh".into(),
                     args: vec![root.join("server.sh").display().to_string()],
                     version_arg: "-c",
                     env: Vec::new(),
-                }]
+                })
             }
             find
         },
@@ -860,7 +854,7 @@ async fn status_reports_without_starting_a_server() {
 
     // None installed: said so, with how to get one.
     let none = Adapter {
-        find: |_| vec![],
+        find: |_| None,
         ..lsp::typescript()
     };
     let status = Lsp::with_connect(none, &root, lsp::spawn()).status().await;
@@ -910,12 +904,12 @@ async fn a_program_in_the_checkout_is_not_run_for_its_version_until_its_server_s
     });
     let inside = Adapter {
         find: |root| {
-            vec![Command {
+            Some(Command {
                 program: root.join("bin/server"),
                 args: vec![],
                 version_arg: "--version",
                 env: Vec::new(),
-            }]
+            })
         },
         ..lsp::typescript()
     };
@@ -945,12 +939,12 @@ async fn rust_analyzer_is_not_started_on_a_branch_with_a_rust_analyzer_toml() {
     let (connect, _, started) = scripted(Vec::new);
     let rust = Adapter {
         find: |_| {
-            vec![Command {
+            Some(Command {
                 program: "/bin/false".into(),
                 args: vec![],
                 version_arg: "--version",
                 env: Vec::new(),
-            }]
+            })
         },
         ..lsp::rust()
     };
@@ -979,7 +973,7 @@ fn every_adapter_has_its_own_id_and_extensions_and_writes_nothing_into_the_check
         for (ext, _) in a.languages {
             assert_eq!(exts.insert(*ext, a.id), None, ".{ext} served twice");
         }
-        for c in (a.find)(root) {
+        if let Some(c) = (a.find)(root) {
             assert!(
                 !c.args.iter().any(|arg| arg.starts_with("/some/checkout")),
                 "{} keeps files in the checkout: {:?}",
@@ -1073,4 +1067,59 @@ async fn a_file_the_server_says_nothing_on_in_time_is_unanswered_not_clean() {
             failed: None,
         })
     );
+}
+
+/// A question waiting for git to say which commit is checked out holds nothing a status or
+/// another caller waits on.
+#[tokio::test]
+async fn a_question_reading_the_checkout_keeps_no_one_waiting() {
+    let (_dir, root) = fixture();
+    let (connect, _, _) = scripted(Vec::new);
+    let slow: lsp::ReadHead = Arc::new(|_| {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            String::new()
+        })
+    });
+    let server = Arc::new(Lsp::with_connect(adapter(), &root, connect).reading_head(slow));
+    let asking = tokio::spawn({
+        let server = Arc::clone(&server);
+        async move { server.start(Duration::from_secs(30)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let quick = Duration::from_secs(2);
+    assert!(tokio::time::timeout(quick, server.status()).await.is_ok());
+    assert!(tokio::time::timeout(quick, server.usable()).await.is_ok());
+    asking.abort();
+}
+
+/// A server's references come back once each, however many it gives.
+#[tokio::test]
+async fn many_references_are_each_listed_once() {
+    const MANY: u32 = 20_000;
+    let (_dir, root) = fixture();
+    let file = format!("file://{}/packages/app/src/total.ts", root.display());
+    let at = |line: u32| json!({"uri": file, "range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 1}}});
+    // Each place twice.
+    let found: Vec<Value> = (0..MANY).chain(0..MANY).map(at).collect();
+    let (connect, _, _) = scripted(move || {
+        vec![
+            Step::Expect("initialize"),
+            Step::Send(init_result(
+                &json!({"referencesProvider": true, "positionEncoding": "utf-16"}),
+            )),
+            Step::Expect("initialized"),
+            Step::Expect("textDocument/didOpen"),
+            Step::Expect("textDocument/references"),
+            Step::Send(json!({"jsonrpc": "2.0", "id": 1, "result": found.clone()})),
+            Step::Listen,
+        ]
+    });
+    let server = Lsp::with_connect(adapter(), &root, connect);
+    up(&server).await;
+    let Answer::Found(places) = server.references("packages/app/src/total.ts", 4, 45).await else {
+        panic!("no references")
+    };
+    assert_eq!(places.len(), MANY as usize);
+    assert_eq!(places[1], Place::new("packages/app/src/total.ts", 2, 0));
 }

@@ -4,21 +4,19 @@ test("opening a pull request says what is being done, Esc goes back to the list,
   shop,
   nit,
   github,
-  app,
-  screen,
-  browser,
+  page,
 }) => {
   const repo = shop.repo({ "a.ts": "a\n" }, { "a.ts": "b\n" });
   await shop.review(repo);
-  const review = new URL(await browser.url()).pathname.split("/")[2];
+  const review = new URL(page.url()).pathname.split("/")[2];
   github.waiting.push({ number: 23, title: "Totals round to cents", repo: repo.name });
-  await app.open(nit.url);
+  await page.goto(nit.url);
   // nit keeps what it read for 30 seconds, and a test before this one may have opened the Launchpad.
-  await screen.getByRole("button", { name: /^Refresh/ }).click();
-  const title = browser.locator("[data-row] button[data-open]").filter({ hasText: "Totals round to cents#23" });
+  await page.getByRole("button", { name: /^Refresh/ }).click();
+  const title = page.locator("[data-row] button[data-open]").filter({ hasText: "Totals round to cents#23" });
 
   // The first time it gets no further than its first step; the next, it opens.
-  await browser.evaluate((id) => {
+  await page.evaluate((id) => {
     const real = window.fetch;
     const said = [
       '{"start":"Finding pull request #23"}\n',
@@ -35,13 +33,13 @@ test("opening a pull request says what is being done, Esc goes back to the list,
     return null;
   }, review);
   await title.click();
-  await expect(browser.locator(".loader")).toContainText("Finding pull request #23");
-  await browser.keyboard.press("Escape");
-  await expect(browser.locator(".loader")).toHaveCount(0);
+  await expect(page.locator(".loader")).toContainText("Finding pull request #23");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".loader")).toHaveCount(0);
 
   await title.click();
-  await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("a.ts");
-  await expect(browser.locator(".loader")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "File path" })).toContainText("a.ts");
+  await expect(page.locator(".loader")).toHaveCount(0);
   // Its page took the steps it was opened with, so a reload doesn't show them again.
-  expect(await browser.evaluate(() => sessionStorage.getItem("nit.opened"))).toBeNull();
+  expect(await page.evaluate(() => sessionStorage.getItem("nit.opened"))).toBeNull();
 });

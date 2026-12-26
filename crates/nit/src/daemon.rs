@@ -1,6 +1,6 @@
 //! One nit for every review. The daemon serves each open review under `/r/<id>/` and the
 //! Launchpad at `/`, and listens on a local socket beside a held lock file for the CLI
-//! (`client.rs`), one JSON line asked and one answered per connection.
+//! (`link.rs`), one JSON line asked and one answered per connection.
 //!
 //! Signing in: only the CLI can mint a link (a one-time token, good for two minutes), and
 //! following it gives the browser a cookie holding this install's secret. Nothing secret is ever
@@ -13,11 +13,8 @@
 //! is open and nothing has asked for 10 minutes, unless it runs as a login service.
 //! `NIT_IDLE_SECS` sets both, for tests.
 
-#[cfg(target_os = "macos")]
-pub mod app_bundle;
-pub mod desktop_entry;
-mod launchpad;
-mod license;
+pub(crate) mod launchpad;
+pub(crate) mod license;
 mod links;
 #[cfg(target_os = "macos")]
 mod menubar;
@@ -26,14 +23,14 @@ mod routes;
 mod settings;
 mod socket;
 mod spec;
-mod update;
+pub(crate) mod update;
 
-pub use spec::{review_id, specs, Spec};
+pub use spec::{specs, Spec};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::header;
@@ -42,19 +39,19 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 
-use crate::app::VERSION;
 use crate::server::{self, AppState, Shared};
+use crate::this_nit::{
+    address, build, files, in_query, owner, preferred_port, private_dir, review_path, VERSION,
+};
 use nit_ai::jobs;
+use nit_app::error::{explained, NitError};
 use nit_app::store::{data_dir, Store};
-use nit_app::sync::lock;
+use nit_app::sync::{lock, Turns};
 use nit_app::term;
 use nit_app::types::now_ms;
 use nit_code::navigate::Navigator;
 use nit_repo::{git, github};
 
-/// The port the daemon serves on, unless `NIT_PORT` says another or this one is taken.
-/// LGTM on a phone keypad, and below the ports a system hands out for outgoing connections.
-pub const DEFAULT_PORT: u16 = 5486;
 const REVIEW_IDLE: Duration = Duration::from_mins(15);
 const DAEMON_IDLE: Duration = Duration::from_mins(10);
 /// How long a daemon that is stopping waits for its connections to end.
@@ -63,124 +60,8 @@ const LINK_TTL: Duration = Duration::from_secs(120);
 /// How many recent reviews are remembered for reopening and for the Launchpad.
 const REMEMBERED: usize = 50;
 
-/// nit's address as it prints and opens it: a name of its own under `localhost` where this
-/// system knows it, plain `localhost` where it doesn't (`app::hosts`). Signing in happens on
-/// this host only. A cookie ignores ports, so one set at plain `localhost` goes to every server
-/// there; one at nit's own name goes to nit alone. nit listens on both loopbacks (`127.0.0.1`
-/// and `::1`), whichever the name reaches first, and a page opened at another of its names is
-/// sent on to here.
-#[must_use]
-pub fn address(port: u16) -> String {
-    format!("http://{}:{port}", crate::app::hosts::host())
-}
-
-/// nit's address for a program (an agent, `nit mcp`): the loopback itself, since not every
-/// resolver outside a browser knows `*.localhost`. Nothing is signed in here by cookie.
-#[must_use]
-pub fn loopback(port: u16) -> String {
-    format!("http://127.0.0.1:{port}")
-}
-
-/// A path and its query as one value in another query.
-fn in_query(to: &str) -> String {
-    to.replace('%', "%25")
-        .replace('&', "%26")
-        .replace('#', "%23")
-        .replace('+', "%2B")
-}
-
-/// The daemon's files, all in nit's data folder.
-pub struct Files {
-    pub lock: PathBuf,
-    pub socket: PathBuf,
-    pub log: PathBuf,
-}
-
-#[must_use]
-pub fn files() -> Files {
-    let dir = data_dir();
-    let mut socket = dir.join("daemon.sock");
-    // A socket's path has a short limit (104 bytes on macOS): a long data folder's goes in your
-    // runtime folder, or a folder of nit's own in the temporary one, named for it. Both are
-    // yours alone: a socket in a folder anyone can write to could be put there by anyone.
-    if socket.as_os_str().len() > 100 {
-        let name = format!("nit-{}", review_id(&dir, ""));
-        socket = match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-            Some(run) => PathBuf::from(run).join(format!("{name}.sock")),
-            None => std::env::temp_dir().join(name).join("daemon.sock"),
-        };
-    }
-    Files {
-        lock: dir.join("daemon.lock"),
-        socket,
-        log: dir.join("nit.log"),
-    }
-}
-
-/// Whose nit files are: whoever owns nit's data folder.
-fn owner() -> std::io::Result<u32> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(std::fs::metadata(data_dir())?.uid())
-}
-
-fn not_yours(path: &Path) -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        format!("{} isn't yours alone", path.display()),
-    )
-}
-
-/// Makes `dir`, the socket's folder, only you can enter; one already there must be yours and
-/// closed to everyone else.
-fn private_dir(dir: &Path, owner: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
-        _ => {}
-    }
-    let m = std::fs::symlink_metadata(dir)?;
-    if !m.is_dir() || m.uid() != owner || m.mode() & 0o077 != 0 {
-        return Err(not_yours(dir));
-    }
-    Ok(())
-}
-
-/// The daemon's socket, once it is known to be one you made: a client asks nothing of another
-/// user's.
-///
-/// # Errors
-/// When there is no socket, or it is someone else's.
-pub fn socket() -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let socket = files().socket;
-    if std::fs::symlink_metadata(&socket)?.uid() != owner()? {
-        return Err(not_yours(&socket));
-    }
-    Ok(socket)
-}
-
-/// Which nit this is: its version and when its binary was written, so a client and a daemon
-/// from different builds (after `nit update`, or a rebuild from source) know to restart. Read
-/// once: a binary replaced while this nit runs doesn't change what this nit is.
-#[must_use]
-pub fn build() -> String {
-    static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let written = std::env::current_exe()
-            .and_then(std::fs::metadata)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
-        format!("{VERSION}+{written}")
-    });
-    BUILD.clone()
-}
-
 fn idle_after(default: Duration) -> Duration {
-    std::env::var("NIT_IDLE_SECS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .map_or(default, Duration::from_secs)
+    nit_app::env::idle_after().unwrap_or(default)
 }
 
 /// Whether a review may be closed: nothing asked about it for `after`, no page connected, no AI
@@ -188,37 +69,6 @@ fn idle_after(default: Duration) -> Duration {
 #[must_use]
 pub fn idle(last_used: Instant, pages: usize, busy: bool, now: Instant, after: Duration) -> bool {
     pages == 0 && !busy && now.saturating_duration_since(last_used) >= after
-}
-
-/// The scheme nit's links are at (`nit://github.com/acme/shop/pull/7`). A build of your own
-/// answers to one of its own.
-#[must_use]
-pub fn scheme() -> &'static str {
-    if cfg!(debug_assertions) {
-        "nit-dev"
-    } else {
-        "nit"
-    }
-}
-
-/// The variables a nit started for a link (by nit's Mac app, or its desktop entry on Linux) is
-/// given, to reach the nit that made it and not another.
-pub(crate) const KEPT_ENV: [&str; 5] = [
-    "NIT_DATA_DIR",
-    "NIT_PORT",
-    "NIT_KEYCHAIN_DIR",
-    "XDG_CONFIG_HOME",
-    "NIT_RELEASES_URL",
-];
-
-/// The scheme nit's links open at (`nit://start`), where something opens them: nit's Mac app, or
-/// its desktop entry on Linux. A page starts nit with it once nit has stopped.
-#[must_use]
-pub fn app_scheme() -> Option<&'static str> {
-    #[cfg(target_os = "macos")]
-    return app_bundle::installed().then(scheme);
-    #[cfg(not(target_os = "macos"))]
-    desktop_entry::installed().then(scheme)
 }
 
 /// Whether the daemon may exit: no review open and nothing asked for `after`, and not one that
@@ -241,13 +91,6 @@ pub fn stays(service: bool, keep_running: bool, installed: bool) -> bool {
     installed && (service || keep_running)
 }
 
-/// A nit with a data folder of its own, beside yours: a test's, or an agent's. Nobody would stop
-/// it, so it doesn't keep running.
-#[must_use]
-pub fn second_copy() -> bool {
-    std::env::var_os("NIT_DATA_DIR").is_some() || std::env::var_os("NIT_IDLE_SECS").is_some()
-}
-
 /// A review the daemon holds: its state, and its routes built over it.
 #[derive(Clone)]
 pub struct Open {
@@ -267,7 +110,7 @@ pub struct Daemon {
     links: Mutex<HashMap<String, Instant>>,
     reviews: Mutex<HashMap<String, Open>>,
     /// A review opens once however many ask for it at the same time; other reviews don't wait.
-    opening: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    opening: Turns<String>,
     /// The language server per checkout, shared by its reviews while any is open.
     intel: Arc<server::servers::Pool>,
     last_request: Mutex<Instant>,
@@ -276,11 +119,13 @@ pub struct Daemon {
     settings: Store,
     /// Community or Pro: the AI jobs layer of every review asks it.
     pub license: Arc<nit_app::license::License>,
-    waiting: tokio::sync::Mutex<Option<(Instant, Value)>>,
+    waiting: tokio::sync::Mutex<Option<(Instant, launchpad::Waiting)>>,
     /// Every notification nit shows on your device goes through it (`notify.rs`).
-    pub notifier: notify::Notifier,
+    pub notifier: Arc<notify::Notifier>,
     /// Your plugins (`~/.config/nit/plugins`), shared by every review.
     pub plugins: Arc<nit_plugins::Plugins>,
+    /// nit's own update (`update.rs`).
+    updater: update::Updater,
 }
 
 /// Your plugins. A command's `ctx:open_url` opens the browser as `nit` does, on this runtime: a
@@ -292,21 +137,11 @@ fn plugins() -> Arc<nit_plugins::Plugins> {
         nit_plugins::Limits::default(),
         move |url| {
             if let Some(runtime) = &runtime {
-                runtime.spawn(async move { crate::client::open_browser(&url).await });
+                runtime.spawn(async move { crate::opener::open_url(&url).await });
             }
         },
         |line| term::log(&term::color::dim(line), &[]),
     )
-}
-
-/// The daemon of this process, once it serves: what a review's own tasks (its poller, its AI
-/// jobs) notify through.
-static THIS: Mutex<Weak<Daemon>> = Mutex::new(Weak::new());
-
-/// Shows a notification through this process's daemon (`Daemon::notify`); nothing before it
-/// serves.
-pub fn notify(note: &notify::Note) -> bool {
-    lock(&THIS).upgrade().is_some_and(|d| d.notify(note))
 }
 
 /// This install's secret: made once, kept where only you can read it.
@@ -353,18 +188,18 @@ impl Daemon {
             secret: secret()?,
             links: Mutex::new(HashMap::new()),
             reviews: Mutex::new(HashMap::new()),
-            opening: Mutex::new(HashMap::new()),
+            opening: Turns::default(),
             intel: Arc::default(),
             last_request: Mutex::new(Instant::now()),
             stopping: watch::Sender::new(false),
             settings: Store::open("")?,
             license: Arc::new(nit_app::license::License::new(Arc::new(Store::open("")?))),
             waiting: tokio::sync::Mutex::new(None),
-            notifier: notify::Notifier::new(
+            notifier: Arc::new(notify::Notifier::new(
                 Store::open("")?,
                 // An open tab shows what the system can't: every page hears it on its live
                 // connection, as it hears the update offer.
-                Box::new(|n: &notify::Note| {
+                Box::new(|n: &crate::notes::Note| {
                     nit_app::upgrade::publish(
                         &nit_app::types::LiveEvent::Notify {
                             title: n.title.clone(),
@@ -374,8 +209,9 @@ impl Daemon {
                         false,
                     );
                 }),
-            ),
+            )),
             plugins: plugins(),
+            updater: update::Updater::default(),
         })
     }
 
@@ -389,13 +225,16 @@ impl Daemon {
 
     /// Shows a notification on your device, as your settings, what was said before and the
     /// window in front allow (`notify::Notifier::send`).
-    pub fn notify(&self, note: &notify::Note) -> bool {
-        let settings = nit_app::conf::ConfigFile::shared()
-            .get()
-            .config
-            .notifications
-            .clone();
-        self.notifier.send(note, &settings)
+    pub fn notify(&self, note: &crate::notes::Note) -> bool {
+        self.notifier.send_as_set(note)
+    }
+
+    /// The handle a review tells this nit through.
+    fn nit(&self) -> Arc<crate::notes::Nit> {
+        let notifier = Arc::clone(&self.notifier);
+        Arc::new(crate::notes::Nit {
+            notify: Box::new(move |note| notifier.send_as_set(note)),
+        })
     }
 
     /// A link that signs a browser in once, then lands on `to`.
@@ -429,27 +268,20 @@ impl Daemon {
     /// # Errors
     /// Explained, when its branch and base share no history or its data can't be opened.
     pub async fn open(&self, spec: Spec) -> anyhow::Result<Open> {
-        let this = Arc::clone(lock(&self.opening).entry(spec.id.clone()).or_default());
-        let opened = {
-            let _one = this.lock().await;
-            let found = lock(&self.reviews).get(&spec.id).cloned();
-            match found {
-                // Its folder moved to another branch since: what it knew (its pull request, its
-                // drafts' branch) is another review's, and it opens again as the folder is now.
-                Some(open) if git::current_branch(&open.state.root).await != open.state.branch => {
-                    lock(&self.reviews).remove(&spec.id);
-                    let _ = open.state.stopping.send(true);
-                    open.state.agent.stop();
-                    self.load(spec).await
-                }
-                Some(open) => Ok(open),
-                None => self.load(spec).await,
+        let _one = self.opening.take(spec.id.clone()).await;
+        let found = lock(&self.reviews).get(&spec.id).cloned();
+        match found {
+            // Its folder moved to another branch since: what it knew (its pull request, its
+            // drafts' branch) is another review's, and it opens again as the folder is now.
+            Some(open) if git::current_branch(&open.state.root).await != open.state.branch => {
+                lock(&self.reviews).remove(&spec.id);
+                let _ = open.state.stopping.send(true);
+                open.state.agent.stop();
+                self.load(spec).await
             }
-        };
-        drop(this);
-        // Only the map holds a lock nobody is waiting on.
-        lock(&self.opening).retain(|_, l| Arc::strong_count(l) > 1);
-        opened
+            Some(open) => Ok(open),
+            None => self.load(spec).await,
+        }
     }
 
     /// The review `id`, opened again when it was closed. `None` when no review has that id.
@@ -457,8 +289,21 @@ impl Daemon {
         if let Some(open) = lock(&self.reviews).get(id).cloned() {
             return Some(Ok(open));
         }
-        let spec = specs().into_iter().find(|s| s.id == id)?;
+        let spec = spec::find(id)?;
         Some(self.open(spec).await)
+    }
+
+    /// The review `id`, opened again when it was closed: a 404 when no review has that id, a 410
+    /// saying why when it can't be opened.
+    ///
+    /// # Errors
+    /// As said.
+    pub async fn review_or(&self, id: &str) -> Result<Open, server::ApiError> {
+        match self.review(id).await {
+            Some(Ok(open)) => Ok(open),
+            Some(Err(e)) => Err(server::fail(410, cannot_open(&e))),
+            None => Err(no_such_review()),
+        }
     }
 
     /// Reads a remembered review's change again, as its folder has it now: how much there is to
@@ -489,13 +334,8 @@ impl Daemon {
         let (state, mut spec) = self.read(spec).await?;
         let root = spec.root.clone();
         state.github.warm();
-        crate::watch::watch_local(&state);
+        server::watch::watch_local(&state);
         server::watch_settings(Arc::downgrade(&state));
-        let remote = git::origin(&root).await;
-        let _ = state.repo.set(remote.as_ref().map_or_else(
-            || root.display().to_string(),
-            |r| format!("{}/{}/{}", r.host, r.owner, r.name).to_lowercase(),
-        ));
         state.migrate_intel();
         // The page asks what the change can break as soon as it shows a file, and an agent
         // asks first of all: worked out early, the answer is there (or under way) when they do.
@@ -518,8 +358,6 @@ impl Daemon {
         });
         spec.key.clone_from(&state.review);
         spec.branch.clone_from(&state.branch);
-        spec.repo = remote.as_ref().map(|r| format!("{}/{}", r.owner, r.name));
-        spec.host = remote.map(|r| r.host);
         spec.opened_at = now_ms();
         spec.archived_at = None; // opened again: back on the Launchpad
         spec::remember(&spec);
@@ -529,7 +367,7 @@ impl Daemon {
                 "{} Opened {} {}",
                 term::color::green("●"),
                 folder(&root),
-                term::color::dim(&format!("{branch} → {base} · /r/{}/", spec.id))
+                term::color::dim(&format!("{branch} → {base} · {}", review_path(&spec.id)))
             ),
             &[],
         );
@@ -549,7 +387,7 @@ impl Daemon {
     async fn read(&self, spec: Spec) -> anyhow::Result<(Arc<AppState>, Spec)> {
         let root = spec.root.clone();
         if !root.is_dir() {
-            return Err(term::explained(
+            return Err(explained(
                 "This review's folder is gone",
                 Some(format!("{} isn't there anymore.", term::tilde(&root))),
                 "Open the review again with nit, from the repository.",
@@ -558,7 +396,7 @@ impl Daemon {
         let branch = git::current_branch(&root).await;
         let spec = spec.on_branch(&branch);
         let Some(merge_base) = git::merge_base(&root, &spec.base).await else {
-            return Err(term::explained(
+            return Err(explained(
                 format!("{branch} and {} share no history", spec.base),
                 Some("There's no commit both came from, so there's nothing to diff against.".into()),
                 "If this is a shallow clone, run `git fetch --unshallow`. Or compare against another branch: nit <branch>",
@@ -577,37 +415,43 @@ impl Daemon {
             live.clone(),
             Arc::clone(&self.license),
         );
-        let state = Arc::new(AppState::new(
-            spec.id.clone(),
-            server::servers::Servers::new(&self.intel, &root),
-            root.clone(),
-            spec.base.clone(),
-            branch.clone(),
-            key.clone(),
+        let (remote, head) =
+            tokio::join!(git::origin(&root), git::out(&root, ["rev-parse", "HEAD"]));
+        let repo = remote.as_ref().map_or_else(
+            || root.display().to_string(),
+            |r| format!("{}/{}/{}", r.host, r.owner, r.name).to_lowercase(),
+        );
+        let opened = server::Opened {
+            id: spec.id.clone(),
+            root: root.clone(),
+            base: spec.base.clone(),
+            branch,
+            review: key,
+            repo,
+            port: self.port,
+            plugins: Arc::clone(&self.plugins),
+            nit: self.nit(),
+            pr_review: spec.title.is_some(),
+            base_assumed: spec.base_assumed && spec.pr_base.is_none(),
+            head,
+        };
+        let parts = server::Parts {
+            intel: server::servers::Servers::new(&self.intel, &root),
             store,
             nav,
             github,
             agent,
             live,
-        ));
-        let _ = state.port.set(self.port);
-        let _ = state.plugins.set(Arc::clone(&self.plugins));
-        state
-            .pr_review
-            .store(spec.title.is_some(), std::sync::atomic::Ordering::SeqCst);
-        state.base_assumed.store(
-            spec.base_assumed && spec.pr_base.is_none(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
-        *lock(&state.opened_head) = git::out(&root, ["rev-parse", "HEAD"]).await;
-        Ok((state, spec))
+        };
+        let mut spec = spec;
+        spec.repo = remote.as_ref().map(|r| format!("{}/{}", r.owner, r.name));
+        spec.host = remote.map(|r| r.host);
+        Ok((Arc::new(AppState::new(opened, parts)), spec))
     }
 
     /// Stops the plugin commands this review's pages started, once it closes.
     fn cancel_plugins_on_close(open: &Open) {
-        let Some(plugins) = open.state.plugins.get().cloned() else {
-            return;
-        };
+        let plugins = Arc::clone(&open.state.plugins);
         let mut stopping = open.state.stopping.subscribe();
         let id = open.state.id.clone();
         tokio::spawn(async move {
@@ -620,6 +464,7 @@ impl Daemon {
     /// as long as the review is open.
     fn notify_ai_of(open: &Open) {
         let mut events = open.state.live.subscribe();
+        let nit = Arc::clone(&open.state.nit);
         let (id, label) = (open.spec.id.clone(), {
             let (branch, base) = open.spec.shown();
             open.spec
@@ -634,12 +479,12 @@ impl Daemon {
                         let Ok(event) = serde_json::from_str::<Value>(&line) else {
                             continue;
                         };
-                        let review = notify::Review {
+                        let review = crate::notes::Review {
                             id: &id,
                             label: &label,
                         };
-                        if let Some(note) = notify::ai_note(&event, review) {
-                            notify(&note);
+                        if let Some(note) = crate::notes::ai_note(&event, review) {
+                            (nit.notify)(&note);
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -686,7 +531,7 @@ impl Daemon {
                 &[],
             );
         }
-        let keep_running = nit_app::conf::ConfigFile::shared()
+        let keep_running = nit_app::conf::file::ConfigFile::shared()
             .get()
             .config
             .server
@@ -698,7 +543,7 @@ impl Daemon {
             idle_after(DAEMON_IDLE),
             stays(
                 self.service(),
-                keep_running && !second_copy(),
+                keep_running && !nit_app::env::second_copy(),
                 self.exe.as_ref().is_none_or(|exe| exe.exists()),
             ),
         )
@@ -721,6 +566,27 @@ impl Daemon {
     }
 }
 
+/// Why a review can't be opened, in its title; the rest goes to the log.
+fn cannot_open(e: &anyhow::Error) -> String {
+    term::error(e);
+    e.downcast_ref::<NitError>().map_or_else(
+        || "This review can't be opened".to_owned(),
+        |n| n.title.clone(),
+    )
+}
+
+fn no_such_review() -> server::ApiError {
+    server::fail(404, "There's no such review.")
+}
+
+/// The remembered review `id`.
+///
+/// # Errors
+/// A 404 when nit remembers none by that id.
+fn spec_or_404(id: &str) -> Result<Spec, server::ApiError> {
+    spec::find(id).ok_or_else(no_such_review)
+}
+
 fn folder(root: &Path) -> String {
     root.file_name()
         .map_or_default(|n| n.to_string_lossy().into_owned())
@@ -732,10 +598,8 @@ fn folder(root: &Path) -> String {
 ///
 /// # Errors
 /// When the data folder, the socket or the port can't be had.
-#[allow(clippy::too_many_lines, reason = "the daemon's start, step by step")]
 pub async fn run(service: bool, takeover: bool) -> anyhow::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
 
     nit_app::store::private_data_dir()?;
     let f = files();
@@ -744,31 +608,13 @@ pub async fn run(service: bool, takeover: bool) -> anyhow::Result<()> {
         .truncate(false)
         .write(true)
         .open(&f.lock)?;
-    let mut waited = 0;
-    loop {
-        match held.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if takeover && waited < 200 => {
-                waited += 1;
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-        }
+    if !hold(&held, takeover).await? {
+        return Ok(());
     }
     nit_code::kept::keep(&data_dir().join("facts.redb"), &build());
     nit_repo::kept::keep(&data_dir().join("parts.redb"), &build());
-    if let Some(dir) = f.socket.parent() {
-        private_dir(dir, owner()?)?;
-    }
-    let _ = std::fs::remove_file(&f.socket);
-    let socket = tokio::net::UnixListener::bind(&f.socket)?;
-    std::fs::set_permissions(&f.socket, std::fs::Permissions::from_mode(0o600))?;
-    let preferred: u16 = std::env::var("NIT_PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(DEFAULT_PORT);
-    let (listener, listener6) = bind_loopbacks(preferred).await?;
+    let socket = listen_on(&f.socket)?;
+    let (listener, listener6) = bind_loopbacks(preferred_port()).await?;
     let port = listener.local_addr()?.port();
     let d = Arc::new(Daemon::new(port, service)?);
     // Before any review opens: a nit with none behind it is a new one, with nothing to say changed.
@@ -796,89 +642,8 @@ pub async fn run(service: bool, takeover: bool) -> anyhow::Result<()> {
     }
 
     tokio::spawn(socket::listen(Arc::clone(&d), socket));
-    *lock(&THIS) = Arc::downgrade(&d);
-    if takeover {
-        update::took_over();
-    }
-    tokio::spawn(update::offer_updates(Arc::clone(&d)));
-    tokio::spawn(launchpad::notify_review_requests(Arc::clone(&d)));
-    #[cfg(not(target_os = "macos"))]
-    notify::desktop(&d);
-    tokio::spawn(license::check_license(Arc::clone(&d.license)));
-    tokio::task::spawn_blocking(links::tidy);
-    // The handler of nit's links on Linux, as nit's app is on a Mac: only for the nit you use,
-    // not one with a data folder of its own (a test's, or an agent's).
-    #[cfg(not(target_os = "macos"))]
-    if std::env::var_os("NIT_DATA_DIR").is_none() {
-        if let Ok(exe) = std::env::current_exe() {
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = desktop_entry::ensure(&exe) {
-                    term::warn(&format!("nit's links won't open nit: {e}"));
-                }
-            });
-        }
-    }
-    // One icon in the menu bar, and one sender of notifications: a nit with a data folder of its
-    // own (a second copy, as a test or an agent runs) puts up neither beside yours, unless told to
-    // (`NIT_MENU_BAR=1`, to try them).
-    #[cfg(target_os = "macos")]
-    if std::env::var_os("NIT_DATA_DIR").is_none()
-        || std::env::var("NIT_MENU_BAR").as_deref() == Ok("1")
-    {
-        tokio::spawn(menubar::keep(Arc::clone(&d)));
-    }
-    // Settings this nit kept in its database move into config.toml, once.
-    let file = nit_app::conf::ConfigFile::shared();
-    nit_app::conf::migrate(file, &d.settings);
-    file.write_schema();
-    let sweeper = Arc::clone(&d);
-    tokio::spawn(async move {
-        let every = idle_after(REVIEW_IDLE)
-            .min(idle_after(DAEMON_IDLE))
-            .div_f32(4.0)
-            .clamp(Duration::from_millis(250), Duration::from_secs(30));
-        let mut tick = tokio::time::interval(every);
-        loop {
-            tick.tick().await;
-            if sweeper.sweep() {
-                term::log(
-                    &term::color::dim("○ Stopping: no review open and nothing asked for a while"),
-                    &[],
-                );
-                let _ = sweeper.stopping.send(true);
-                return;
-            }
-        }
-    });
-    let signals = Arc::clone(&d);
-    tokio::spawn(async move {
-        let mut term_signal =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            Some(()) = async { match term_signal.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } } => {}
-        }
-        let _ = signals.stopping.send(true);
-    });
-
-    let served = serve(listener, listener6, &d);
-    // Pages hold their connections open; once they are told to close, serving ends.
-    let closing = Arc::clone(&d);
-    let mut stop = d.stopping.subscribe();
-    tokio::spawn(async move {
-        let _ = stop.wait_for(|stop| *stop).await;
-        closing.close_all().await;
-    });
-    // A connection that never ends holds the port only so long: the next nit waits for it.
-    let mut stop = d.stopping.subscribe();
-    let overdue = async move {
-        let _ = stop.wait_for(|stop| *stop).await;
-        tokio::time::sleep(STOP_WITHIN).await;
-    };
-    let result = tokio::select! {
-        result = served => result,
-        () = overdue => Ok(()),
-    };
+    start_background(&d, takeover);
+    let result = serve_on(listener, listener6, &d).await;
     d.close_all().await;
     let _ = std::fs::remove_file(&f.socket);
     term::log(&term::color::dim("○ Stopped"), &[]);
@@ -886,6 +651,135 @@ pub async fn run(service: bool, takeover: bool) -> anyhow::Result<()> {
     nit_repo::kept::close();
     drop(held);
     result.map_err(Into::into)
+}
+
+/// Takes the daemon's lock: false when another daemon holds it. One taking over after an update
+/// waits up to 20 seconds for the old one to let go.
+async fn hold(held: &std::fs::File, takeover: bool) -> std::io::Result<bool> {
+    let mut waited = 0;
+    loop {
+        match held.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) if takeover && waited < 200 => {
+                waited += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+/// The daemon's socket, in a folder only you can open, readable only by you.
+fn listen_on(path: &Path) -> anyhow::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(dir) = path.parent() {
+        private_dir(dir, owner()?)?;
+    }
+    let _ = std::fs::remove_file(path);
+    let socket = tokio::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(socket)
+}
+
+/// What runs beside the server: updates, review requests, the licence, nit's links, the menu bar,
+/// the idle sweep and the signals that stop it.
+fn start_background(d: &Arc<Daemon>, takeover: bool) {
+    if takeover {
+        d.updater.took_over();
+    }
+    tokio::spawn(update::offer_updates(Arc::clone(d)));
+    tokio::spawn(launchpad::notify_review_requests(Arc::clone(d)));
+    #[cfg(not(target_os = "macos"))]
+    notify::desktop(d);
+    tokio::spawn(license::check_license(Arc::clone(&d.license)));
+    tokio::task::spawn_blocking(links::tidy);
+    // The handler of nit's links on Linux, as nit's app is on a Mac: only for the nit you use,
+    // not one with a data folder of its own (a test's, or an agent's).
+    #[cfg(not(target_os = "macos"))]
+    if !nit_app::env::second_copy() {
+        let warn = |e: anyhow::Error| term::warn(&format!("nit's links won't open nit: {e}"));
+        match std::env::current_exe().map(|exe| crate::desktop::linux::place(&exe)) {
+            Ok(Ok(Some(entry))) => {
+                tokio::task::spawn_blocking(move || entry.register().unwrap_or_else(warn));
+            }
+            Ok(Err(e)) => warn(e),
+            Ok(Ok(None)) | Err(_) => {}
+        }
+    }
+    // One icon in the menu bar, and one sender of notifications: a nit with a data folder of its
+    // own (a second copy, as a test or an agent runs) puts up neither beside yours, unless told to
+    // (`NIT_MENU_BAR=1`, to try them).
+    #[cfg(target_os = "macos")]
+    if !nit_app::env::second_copy() || nit_app::env::menu_bar() {
+        tokio::spawn(menubar::keep(Arc::clone(d)));
+    }
+    // Settings this nit kept in its database move into config.toml, once.
+    let file = nit_app::conf::file::ConfigFile::shared();
+    nit_app::conf::migrate::once(file, &d.settings);
+    file.write_schema();
+    tokio::spawn(stop_when_idle(Arc::clone(d)));
+    tokio::spawn(stop_on_signal(Arc::clone(d)));
+}
+
+/// Stops the daemon once [`Daemon::sweep`] finds nothing left to keep it.
+async fn stop_when_idle(d: Arc<Daemon>) {
+    let every = idle_after(REVIEW_IDLE)
+        .min(idle_after(DAEMON_IDLE))
+        .div_f32(4.0)
+        .clamp(Duration::from_millis(250), Duration::from_secs(30));
+    let mut tick = tokio::time::interval(every);
+    loop {
+        tick.tick().await;
+        if d.sweep() {
+            term::log(
+                &term::color::dim("○ Stopping: no review open and nothing asked for a while"),
+                &[],
+            );
+            let _ = d.stopping.send(true);
+            return;
+        }
+    }
+}
+
+/// Stops the daemon on Ctrl-C or `SIGTERM`.
+async fn stop_on_signal(d: Arc<Daemon>) {
+    let mut term_signal =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        Some(()) = async { match term_signal.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } } => {}
+    }
+    let _ = d.stopping.send(true);
+}
+
+/// Serves on the port until the daemon stops: pages are told to close, and a connection that
+/// never ends holds the port only [`STOP_WITHIN`] longer.
+async fn serve_on(
+    listener: tokio::net::TcpListener,
+    listener6: Option<tokio::net::TcpListener>,
+    d: &Arc<Daemon>,
+) -> std::io::Result<()> {
+    let served = serve(listener, listener6, d);
+    // Pages hold their connections open; once they are told to close, serving ends.
+    let closing = Arc::clone(d);
+    let mut stop = d.stopping.subscribe();
+    tokio::spawn(async move {
+        let _ = stop.wait_for(|stop| *stop).await;
+        closing.close_all().await;
+    });
+    tokio::select! {
+        result = served => result,
+        () = until_stopped(d) => Ok(()),
+    }
+}
+
+/// Ends [`STOP_WITHIN`] after the daemon is told to stop: the next nit waits for the port only so
+/// long.
+async fn until_stopped(d: &Daemon) {
+    let mut stop = d.stopping.subscribe();
+    let _ = stop.wait_for(|stop| *stop).await;
+    tokio::time::sleep(STOP_WITHIN).await;
 }
 
 /// One port on both loopbacks: `preferred` when it is free on both, else one that is. A browser
@@ -959,23 +853,6 @@ mod tests {
         write_private(&file, "two").unwrap();
         assert_eq!(mode(), 0o600);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
-    }
-
-    #[test]
-    fn the_sockets_folder_is_yours_alone_or_refused() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let tmp = tempfile::tempdir().unwrap();
-        let me = std::fs::metadata(tmp.path()).unwrap().uid();
-        let dir = tmp.path().join("nit-abc");
-        private_dir(&dir, me).unwrap();
-        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
-        private_dir(&dir, me).unwrap();
-        // One someone else could enter, or someone else's, is not used.
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(private_dir(&dir, me).is_err());
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(private_dir(&dir, me + 1).is_err());
     }
 
     #[tokio::test]

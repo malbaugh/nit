@@ -1,24 +1,15 @@
 import { expect, test } from "bun:test";
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { noop } from "~/shared/lib/lifecycle";
-import { DEFAULT_PREFS } from "~/shared/server/types";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import { DEFAULT_PREFS } from "~/shared/server/wire";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import { Store } from "~/shared/state/service";
 import { hasAdjacentFile, listedOf, neighboursOf, ViewedService, type ViewedSlice } from "./viewed-service";
 
 const file = (name: string) => ({ name }) as FileDiffMetadata;
 
 function setUp(answer: (paths: string[], viewed: boolean, rev: string) => Promise<unknown> = async () => ({})) {
-  const toasts: string[] = [];
-  const undos: (() => void)[] = [];
-  const manager = {
-    add: (t: { title: string; actionProps?: { onClick?: () => void } }) => {
-      toasts.push(t.title);
-      if (t.actionProps?.onClick) undos.push(t.actionProps.onClick);
-      return String(toasts.length);
-    },
-    close: noop,
-  } as unknown as ToastManager;
+  const { manager, titles: toasts, buttons: undos } = fakeToasts();
   const store = new Store<ViewedSlice>({
     files: [file("a.ts"), file("package-lock.json"), file("b.ts"), file("c.ts")],
     current: 0,
@@ -30,7 +21,7 @@ function setUp(answer: (paths: string[], viewed: boolean, rev: string) => Promis
     data: null,
     rev: "r1",
     settingsOpen: false,
-    settingsSection: "appearance",
+    settingsPage: "appearance",
   });
   const opened: number[] = [];
   const review = {
@@ -86,11 +77,11 @@ test("a refused mark says why; marking every shown file and clearing them all un
   viewed.markShownViewed();
   expect([...store.get().viewed].sort()).toEqual(["a.ts", "b.ts", "c.ts"]); // not the lockfile set aside
   expect(saves.at(-1)).toBe("+a.ts,b.ts@r1");
-  undos.at(-1)?.();
+  undos().at(-1)?.();
   expect([...store.get().viewed]).toEqual(["c.ts"]);
   viewed.clearViewed();
   expect(store.get().viewed.size).toBe(0);
-  undos.at(-1)?.();
+  undos().at(-1)?.();
   expect([...store.get().viewed]).toEqual(["c.ts"]);
   // Changed since viewed: the only one is c.ts, from wherever the cursor is.
   store.set({ changedSinceViewed: new Set(["c.ts"]), current: 0 });
@@ -168,8 +159,8 @@ test("GitHub refusing the marks says why and leads to its settings, and the mark
   viewed.sayRefused("Resource not accessible by personal access token");
   expect(toasts).toEqual(["GitHub didn't take your viewed files: Resource not accessible by personal access token"]);
   expect([...store.get().viewed]).toEqual(["c.ts"]);
-  undos.at(-1)?.(); // the toast's button
-  expect(store.get()).toMatchObject({ settingsOpen: true, settingsSection: "github" });
+  undos().at(-1)?.(); // the toast's button
+  expect(store.get()).toMatchObject({ settingsOpen: true, settingsPage: "connections" });
 });
 
 test("what the list shows is worked out once per change of what decides it, and keeps its identity", () => {

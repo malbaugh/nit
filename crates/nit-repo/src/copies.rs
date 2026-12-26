@@ -7,25 +7,21 @@
 //! its own beside the copy's clone, and moved when the branch has: what is written there is lost.
 //! A copy no link has opened for [`UNUSED_FOR`] is removed.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
-
-use tokio::io::AsyncWriteExt;
 
 use crate::checkout::slug;
 use crate::fetch;
 use crate::git::{self, Remote};
-use crate::github::token;
+use crate::github::api::token;
+use nit_app::error::explained;
 use nit_app::progress::{Say, Step};
 use nit_app::store::data_dir;
-use nit_app::sync::lock;
-use nit_app::term::explained;
+use nit_app::sync::Turns;
 
 /// How long a copy stays with no link opening it.
-pub const UNUSED_FOR: Duration = Duration::from_hours(30 * 24);
+const UNUSED_FOR: Duration = Duration::from_hours(30 * 24);
 
 /// Touched each time a link opens the copy: when it was last used.
 const USED: &str = ".used";
@@ -86,10 +82,10 @@ impl Default for Copies {
 }
 
 /// What git is given to read `remote`: your GitHub sign-in, when the host is GitHub's and you
-/// are signed in, so a private repository copies too. Never a prompt behind the page.
+/// are signed in, so a private repository copies too.
 async fn reading(remote: &Remote, forge: Option<&Path>) -> Vec<(String, String)> {
-    let mut env = vec![("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned())];
-    if forge.is_none() && git::host_kind(&remote.host) == "github" {
+    let mut env = Vec::new();
+    if forge.is_none() && git::Host::of(&remote.host) == git::Host::GitHub {
         if let Some(token) = token(&remote.host).await {
             env.extend(fetch::signed_in(remote, &token));
         }
@@ -99,30 +95,25 @@ async fn reading(remote: &Remote, forge: Option<&Path>) -> Vec<(String, String)>
 
 /// git in the copy, reading `remote` as [`reading`] says.
 async fn run(at: &Path, env: &[(String, String)], args: &[&str]) -> anyhow::Result<()> {
-    let out = git::command(at)
-        .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .output()
-        .await
-        .map_err(|_| explained("git isn't installed", None, "Install git and try again."))?;
-    if out.status.success() {
-        return Ok(());
+    let mut cmd = git::command(at);
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+    match git::finished(cmd).await {
+        Ok(_) => Ok(()),
+        Err(git::Failed::NotStarted) => Err(explained(
+            "git isn't installed",
+            None,
+            "Install git and try again.",
+        )),
+        Err(git::Failed::Said(said)) => Err(anyhow::anyhow!(
+            "git {}: {said}",
+            args.first().copied().unwrap_or_default()
+        )),
     }
-    Err(anyhow::anyhow!(
-        "git {}: {}",
-        args.first().copied().unwrap_or_default(),
-        String::from_utf8_lossy(&out.stderr).trim()
-    ))
 }
 
 /// One at a time on a copy: two links to the same repository at once would both clone it, or
 /// move one worktree two ways.
-async fn turn(folder: &Path) -> tokio::sync::OwnedMutexGuard<()> {
-    static TURNS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
-        LazyLock::new(Mutex::default);
-    let turn = lock(&TURNS).entry(folder.to_owned()).or_default().clone();
-    turn.lock_owned().await
-}
+static TURNS: LazyLock<Turns<PathBuf>> = LazyLock::new(Turns::default);
 
 impl Copies {
     /// Whether `path` is in one of these copies.
@@ -151,7 +142,7 @@ impl Copies {
     /// # Errors
     /// Explained: a repository that isn't there, or that you can't read.
     pub async fn copy(&self, remote: &Remote, say: &Say) -> anyhow::Result<PathBuf> {
-        let _turn = turn(&self.folder(remote)).await;
+        let _turn = TURNS.take(self.folder(remote)).await;
         self.copied(remote, &self.reading(remote).await, say).await
     }
 
@@ -183,7 +174,7 @@ impl Copies {
         let next = folder.join(".cloning");
         let _ = std::fs::remove_dir_all(&next);
         let from = self.forge.as_ref().map_or_else(
-            || url(remote),
+            || remote.clone_url(),
             |forge| {
                 format!(
                     "file://{}/{}/{}.git",
@@ -223,7 +214,7 @@ impl Copies {
     /// # Errors
     /// Explained: a repository, branch, tag or commit that isn't there, or a checkout that failed.
     pub async fn show(&self, remote: &Remote, want: &Want<'_>, say: &Say) -> anyhow::Result<Shown> {
-        let _turn = turn(&self.folder(remote)).await;
+        let _turn = TURNS.take(self.folder(remote)).await;
         let env = self.reading(remote).await;
         let clone = self.copied(remote, &env, say).await?;
         let default =
@@ -293,10 +284,10 @@ impl Copies {
             &from,
             "HEAD",
         ];
-        let Some(raw) = git::run(root, args).await.filter(|o| o.status.success()) else {
+        let Some(raw) = git::stdout(root, args).await else {
             return;
         };
-        let ids = old_blobs(&String::from_utf8_lossy(&raw.stdout));
+        let ids = old_blobs(&String::from_utf8_lossy(&raw));
         let at = root.to_owned();
         let missing = tokio::task::spawn_blocking(move || {
             let Ok(repo) = gix::open(&at) else {
@@ -315,7 +306,8 @@ impl Copies {
         }
         let env = self.reading(remote).await;
         // As git fetches what a partial clone is missing: these objects, and nothing negotiated.
-        let spawned = git::command(root)
+        let mut fetch = git::command(root);
+        fetch
             .args([
                 "-c",
                 "fetch.negotiationAlgorithm=noop",
@@ -329,19 +321,9 @@ impl Copies {
                 "--recurse-submodules=no",
             ])
             .args(["--filter=blob:none", "--stdin"])
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(mut child) = spawned else {
-            return;
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let wanted = format!("{}\n", missing.join("\n"));
-            let _ = stdin.write_all(wanted.as_bytes()).await;
-        }
-        let _ = child.wait().await;
+            .envs(env.iter().map(|(k, v)| (k, v)));
+        let wanted = format!("{}\n", missing.join("\n"));
+        let _ = git::fed(fetch, wanted.as_bytes()).await;
     }
 
     /// Removes the copies no link has opened for [`UNUSED_FOR`]: the folders that went, for the
@@ -380,14 +362,6 @@ impl Copies {
         }
         gone
     }
-}
-
-/// Where the copy of `remote` is cloned from: its address on the host.
-fn url(remote: &Remote) -> String {
-    format!(
-        "https://{}/{}/{}.git",
-        remote.host, remote.owner, remote.name
-    )
 }
 
 /// How git names the branch or tag `name` in a copy: its branches are the origin's.

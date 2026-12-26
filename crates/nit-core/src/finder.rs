@@ -287,17 +287,15 @@ fn edges(name: &str) -> (&'static str, &'static str) {
     (edge(name.chars().next()), edge(name.chars().next_back()))
 }
 
-fn pattern(source: &str) -> Result<Regex, EngineError> {
-    Regex::new(source).map_err(|e| EngineError::Pattern(e.to_string()))
+/// Documentation: a mention there isn't a use.
+fn is_docs(path: &str) -> bool {
+    static DOCS: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)\.(md|mdx|markdown|txt|rst|adoc)$").ok());
+    DOCS.as_ref().is_some_and(|docs| docs.is_match(path))
 }
 
-/// A file's text as it is on disk; undecodable bytes are replaced, as a browser would.
-pub(crate) fn read(root: &Path, path: &str) -> Option<String> {
-    let bytes = std::fs::read(root.join(path)).ok()?;
-    Some(match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-    })
+fn pattern(source: &str) -> Result<Regex, EngineError> {
+    Regex::new(source).map_err(|e| EngineError::Pattern(e.to_string()))
 }
 
 /// Hits grouped by file, files in the order they first matched.
@@ -534,7 +532,6 @@ impl Finder {
         &self.root
     }
 
-    /// Lines holding `name` as a whole word, exact case, by file.
     /// The files with `name` as a whole word, in index order, and whether that is all of them:
     /// a word on more lines than one search returns may be in files it didn't reach.
     pub(crate) fn files_with_word(&self, name: &str) -> Result<(Vec<String>, bool), EngineError> {
@@ -544,6 +541,7 @@ impl Finder {
         Ok((files.into_iter().map(|(path, _)| path).collect(), all))
     }
 
+    /// Lines holding `name` as a whole word, exact case, by file.
     fn word(&self, name: &str) -> Result<Lines, EngineError> {
         let found = self.with(|picker| {
             let (start, end) = edges(name);
@@ -571,7 +569,7 @@ impl Finder {
             if !hits.iter().any(Hit::cut) {
                 continue;
             }
-            let source = read(&self.root, path).unwrap_or_default();
+            let source = facts::read_text(&self.root, path).unwrap_or_default();
             let lines: Vec<&str> = source.split('\n').collect();
             for hit in hits.iter_mut().filter(|h| h.cut()) {
                 let line = lines.get(hit.line.saturating_sub(1) as usize);
@@ -678,13 +676,12 @@ impl Finder {
         name: &str,
         in_diff: &[String],
     ) -> Result<References, EngineError> {
-        let docs = pattern(r"(?i)\.(md|mdx|markdown|txt|rst|adoc)$")?;
         let in_diff: HashSet<&str> = in_diff.iter().map(String::as_str).collect();
         // A mention in documentation isn't a use.
         let mut files: Vec<_> = self
             .word_among(words, name)?
             .into_iter()
-            .filter(|(path, _)| !docs.is_match(path))
+            .filter(|(path, _)| !is_docs(path))
             .collect();
         files.sort_by_key(|(path, _)| !in_diff.contains(path.as_str()));
         let truncated = files.len() > MAX_FILES_CHECKED;
@@ -713,11 +710,10 @@ impl Finder {
     /// # Errors
     /// When the index is closed.
     pub fn mentions_among(&self, words: &Words, name: &str) -> Result<References, EngineError> {
-        let docs = pattern(r"(?i)\.(md|mdx|markdown|txt|rst|adoc)$")?;
         let files = self.word_among(words, name)?;
         let items = files
             .into_iter()
-            .filter(|(path, _)| !docs.is_match(path))
+            .filter(|(path, _)| !is_docs(path))
             .flat_map(|(path, hits)| {
                 hits.into_iter().map(move |hit| Reference {
                     path: path.clone(),
@@ -856,7 +852,11 @@ fn references_in(root: &Path, path: &str, hits: &[Hit], name: &str) -> Vec<Refer
     };
     let named = || facts.definitions.iter().filter(|s| s.name == name);
     let declared: HashSet<u32> = named().map(|s| s.name_line).collect();
-    let declared_here = named().any(|s| !is_member(s.kind) && !s.is_nested(&facts.definitions));
+    let declared_here = named().any(|s| !is_member(s.kind)) && {
+        let all = &facts.definitions;
+        let nested = crate::symbols::nested(all);
+        (all.iter().zip(nested)).any(|(s, held)| s.name == name && !is_member(s.kind) && !held)
+    };
     let mut found = Vec::new();
     for hit in hits {
         let row = hit.line.saturating_sub(1);

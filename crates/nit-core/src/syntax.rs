@@ -5,12 +5,10 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use ast_grep_language::SupportLang;
-
-use crate::tokens::DiffSyntax;
 use tree_sitter::{Node as TsNode, Point, Tree};
 
-use crate::cols::{to_u32, utf16_col};
+use crate::cols::{to_u32, utf16_col, utf16_len};
+use crate::diff_lang::{config, Config, DiffSyntax};
 
 /// What an atom is, for how it compares.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,122 +113,6 @@ impl Doc<'_> {
         let text = |a: &Option<u32>| a.and_then(|a| self.atom(a)).map_or("", |a| a.text);
         Some((text(open), text(close)))
     }
-}
-
-/// Which nodes a language's grammar makes into what. Every language pairs `()`, `[]` and `{}`;
-/// strings are compared word by word; other atoms whole.
-struct Config {
-    delimiters: &'static [(&'static str, &'static str)],
-    strings: &'static [&'static str],
-    atoms: &'static [&'static str],
-}
-
-const BRACKETS: &[(&str, &str)] = &[("(", ")"), ("[", "]"), ("{", "}")];
-
-fn config(lang: DiffSyntax) -> Config {
-    use SupportLang as L;
-    let lang = match lang {
-        DiffSyntax::Grammar(lang) => lang,
-        // A literal is a string or a number; a keyword, a name and a comment are leaves already.
-        DiffSyntax::Sql => {
-            return Config {
-                delimiters: BRACKETS,
-                strings: &["literal"],
-                atoms: &[],
-            }
-        }
-        // `@import` is one name, not an `@` and a word.
-        DiffSyntax::Zig => {
-            return Config {
-                delimiters: BRACKETS,
-                strings: &["string", "multiline_string"],
-                atoms: &["character", "builtin_identifier"],
-            }
-        }
-    };
-    let (strings, atoms): (&[&str], &[&str]) = match lang {
-        L::Bash => (
-            &["string", "raw_string", "heredoc_body"],
-            &["simple_expansion"],
-        ),
-        L::C => (&["string_literal"], &["char_literal"]),
-        L::CSharp => (
-            &["string_literal", "verbatim_string_literal"],
-            &["character_literal", "modifier"],
-        ),
-        L::Css => (
-            &["string_value"],
-            &["integer_value", "float_value", "color_value"],
-        ),
-        L::Elixir => (&["string"], &["sigil"]),
-        L::Go => (&["interpreted_string_literal", "raw_string_literal"], &[]),
-        L::Hcl => (&["string_lit", "heredoc_template"], &[]),
-        L::Html => (
-            &["quoted_attribute_value", "raw_text", "text"],
-            &["doctype", "tag_name"],
-        ),
-        L::Java => (
-            &["string_literal"],
-            &[
-                "bool",
-                "boolean_type",
-                "integral_type",
-                "floating_point_type",
-                "void_type",
-            ],
-        ),
-        L::JavaScript => (&["string", "template_string", "jsx_text"], &["regex"]),
-        L::TypeScript | L::Tsx => (
-            &["string", "template_string", "jsx_text"],
-            &["regex", "predefined_type"],
-        ),
-        L::Json | L::Lua | L::Python => (&["string"], &[]),
-        L::Kotlin => (&["string_literal"], &["nullable_type", "character_literal"]),
-        L::Nix => (&["string_expression", "indented_string_expression"], &[]),
-        L::Php => (&["string", "encapsed_string"], &[]),
-        L::Ruby => (&["string", "heredoc_body"], &["regex"]),
-        L::Cpp | L::Rust => (&["string_literal", "raw_string_literal"], &["char_literal"]),
-        L::Scala => (&["string", "interpolated_string_expression"], &[]),
-        L::Solidity => (
-            &["string", "hex_string_literal", "unicode_string_literal"],
-            &[],
-        ),
-        L::Swift => (&["line_string_literal"], &[]),
-        L::Yaml => (
-            &[
-                "string_scalar",
-                "double_quote_scalar",
-                "single_quote_scalar",
-                "block_scalar",
-            ],
-            &[],
-        ),
-        L::Haskell => (&[], &[]),
-    };
-    let delimiters: &[(&str, &str)] = match lang {
-        L::Html => &[
-            ("<", ">"),
-            ("<!", ">"),
-            ("<!--", "-->"),
-            ("(", ")"),
-            ("[", "]"),
-            ("{", "}"),
-        ],
-        _ => BRACKETS,
-    };
-    Config {
-        delimiters,
-        strings,
-        atoms,
-    }
-}
-
-fn utf16_len(text: &str) -> u32 {
-    to_u32(if text.is_ascii() {
-        text.len()
-    } else {
-        text.encode_utf16().count()
-    })
 }
 
 fn hash(parts: impl FnOnce(&mut DefaultHasher)) -> u64 {

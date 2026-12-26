@@ -1,4 +1,4 @@
-import type { HostWeb } from "../server/types";
+import type { HostWeb } from "../server/wire";
 
 /** The host as people call it; one nit doesn't know by its own name. */
 export function hostName(host: HostWeb) {
@@ -81,7 +81,7 @@ export function changeLink(host: HostWeb) {
  * The scheme nit's links open at (`nit`; `nit-dev` for a build of your own), where something opens
  * them: nit's Mac app, or its desktop entry on Linux. None elsewhere.
  */
-export const appScheme = (): string | null => (window as { nitApp?: string | null }).nitApp ?? null;
+export const appScheme = (): string | null => window.nitApp ?? null;
 
 const PULL = /^https?:\/\/([^/?#]+\/[^/?#]+\/[^/?#]+\/pull\/\d+)(?=$|[/?#])/;
 

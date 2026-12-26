@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import { counted } from "~/shared/lib/words";
 import { Refused, type TrivyFinding, type TrivyScan } from "~/shared/server/answers";
 import { Store } from "~/shared/state/service";
 import { byVerdict, countOf, notesOf, type TrivyServer, TrivyService, verdictOf, verdictsSaid } from "./trivy-service";
@@ -133,4 +134,26 @@ test("what matters here comes first and what doesn't apply last, and the count s
   expect(byVerdict([a, b, c, d], verdicts).map((f) => f.rule)).toEqual(["C", "B", "A", "D"]);
   expect(verdictsSaid([a, b, c, d], verdicts)).toBe("The co-review says 1 matters here, 2 don't apply");
   expect(verdictsSaid([b], verdicts)).toBeNull();
+});
+
+test("a scan of 50,000 findings, each judged, is ordered, counted and placed in one pass each", () => {
+  const n = 50_000;
+  const levels = ["critical", "high", "medium", "low"] as const;
+  const many = Array.from({ length: n }, (_, i) =>
+    finding({ path: `f${i % 500}.json`, rule: `R${i}`, end: i % 97, severity: levels[i % 4] }),
+  );
+  // Every third matters, every third doesn't, the rest weren't judged.
+  const verdicts = many
+    .filter((_, i) => i % 3 !== 2)
+    .map((f, i) => ({ path: f.path, rule: f.rule, matters: i % 2 === 0, why: "" }));
+  const ranked = byVerdict(many, verdicts);
+  expect(ranked.length).toBe(n);
+  expect(verdictOf(verdicts, ranked[0])?.matters).toBe(true);
+  expect(verdictOf(verdicts, ranked[n - 1])?.matters).toBe(false);
+  expect(verdictsSaid(many, verdicts)).toBe(
+    `The co-review says ${counted(Math.ceil(verdicts.length / 2), "matters", "matter")} here, ${counted(Math.floor(verdicts.length / 2), "doesn't", "don't")} apply`,
+  );
+  expect(countOf(many)).toBe("50,000 findings: 12500 critical, 12500 high, 12500 medium, 12500 low");
+  const notes = notesOf(many, "f0.json");
+  expect([...notes.values()].reduce((sum, at) => sum + at.length, 0)).toBe(n / 500);
 });

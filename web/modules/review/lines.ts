@@ -1,6 +1,9 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { prepareFileTreeInput } from "@pierre/trees";
-import type { Prefs, Side, TokenDiff } from "~/shared/server/types";
+import { oncePer } from "~/shared/lib/memo";
+import type { TokenDiff } from "~/shared/server/code";
+import type { Revert } from "~/shared/server/types";
+import type { Prefs, Side } from "~/shared/server/wire";
 import { countsOf } from "./patch-files";
 
 /**
@@ -11,12 +14,35 @@ export type Row = { side: Side; line: number; changeStart: boolean; changed: boo
 
 type At = { side: Side; line: number };
 
+/**
+ * Each side's rows of a list of rows, as their indexes in it: on a side the lines only go up, so a
+ * line is found by halving, not by going over a file's 100,000 rows on every cursor move.
+ */
+const sidesOf = oncePer((r: readonly Row[]) => {
+  const sides: Record<Side, number[]> = { additions: [], deletions: [] };
+  for (let i = 0; i < r.length; i++) sides[r[i].side].push(i);
+  return sides;
+});
+
+/** The index in `r` of `line` on `side`, or -1. */
+function indexOfLine(r: readonly Row[], side: Side, line: number) {
+  const on = sidesOf(r)[side];
+  let [lo, hi] = [0, on.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (r[on[mid]].line < line) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < on.length && r[on[lo]].line === line ? on[lo] : -1;
+}
+
 /** Where the point is among the rows, or -1. */
-export const rowIndexOf = (r: readonly Row[], p: At | null) =>
-  p ? r.findIndex((x) => x.side === p.side && x.line === p.line) : -1;
+export const rowIndexOf = (r: readonly Row[], p: At | null) => (p ? indexOfLine(r, p.side, p.line) : -1);
 
 /** The rows each change starts at, top to bottom. */
-export const changeStartsOf = (r: readonly Row[]) => r.flatMap((x, i) => (x.changeStart ? [i] : []));
+export const changeStartsOf = oncePer((r: readonly Row[]): readonly number[] =>
+  r.flatMap((x, i) => (x.changeStart ? [i] : [])),
+);
 
 /**
  * Which change the point is in, or the last one above it, counted from 1: 0 above the first, or
@@ -25,7 +51,14 @@ export const changeStartsOf = (r: readonly Row[]) => r.flatMap((x, i) => (x.chan
 export function changeAt(r: readonly Row[], p: At | null): { at: number; of: number } {
   const starts = changeStartsOf(r);
   const here = rowIndexOf(r, p);
-  return { at: here < 0 ? 0 : starts.filter((i) => i <= here).length, of: starts.length };
+  if (here < 0) return { at: 0, of: starts.length };
+  let [lo, hi] = [0, starts.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (starts[mid] <= here) lo = mid + 1;
+    else hi = mid;
+  }
+  return { at: lo, of: starts.length };
 }
 
 /**
@@ -33,32 +66,46 @@ export function changeAt(r: readonly Row[], p: At | null): { at: number; of: num
  * deletions by old line. With `full`, the unchanged lines between hunks are included too (the
  * file must carry its full text, i.e. not be partial).
  */
-export function rows(file: FileDiffMetadata, full = false): readonly Row[] {
-  const fill = full && !file.isPartial;
-  const kept = fill ? wholeRows : hunkRows;
-  let held = kept.get(file);
-  if (!held) {
-    held = readRows(file, fill);
-    kept.set(file, held);
-  }
-  return held;
-}
+export const rows = (file: FileDiffMetadata, full = false): readonly Row[] =>
+  full && !file.isPartial ? wholeRows(file) : hunkRows(file);
 
-/** The rows of a file, at its hunks and whole: a long one has thousands, and each cursor move asks several times. */
-const hunkRows = new WeakMap<FileDiffMetadata, readonly Row[]>();
-const wholeRows = new WeakMap<FileDiffMetadata, readonly Row[]>();
+/**
+ * The rows of a file, at its hunks and whole: a long one has thousands, and each cursor move asks
+ * several times. The whole file's rows hold its hunks' row objects, not copies of them.
+ */
+const hunkRows = oncePer(hunkRowsOf);
+const wholeRows = oncePer((file: FileDiffMetadata): readonly Row[] => wholeRowsOf(file, hunkRows(file)));
 
-function readRows(file: FileDiffMetadata, fill: boolean) {
+/** `hunk`, the file's hunk rows, with the unchanged lines around each hunk put between. */
+function wholeRowsOf(file: FileDiffMetadata, hunk: readonly Row[]) {
   const out: Row[] = [];
   const context = (from: number, to: number) => {
     for (let l = from; l <= to; l++)
       out.push({ side: "additions", line: l, changeStart: false, changed: false, at: l - 1 });
   };
+  let taken = 0;
   let nextNew = 1;
+  for (const h of file.hunks) {
+    context(nextNew, h.additionStart - 1);
+    let count = 0;
+    let added = 0;
+    for (const part of h.hunkContent) {
+      const [del, add] = part.type === "context" ? [0, part.lines] : [part.deletions, part.additions];
+      count += del + add;
+      added += add;
+    }
+    for (const end = taken + count; taken < end; taken++) out.push(hunk[taken]);
+    nextNew = h.additionStart + added;
+  }
+  context(nextNew, file.additionLines.length);
+  return out;
+}
+
+function hunkRowsOf(file: FileDiffMetadata) {
+  const out: Row[] = [];
   for (const hunk of file.hunks) {
     let oldLine = hunk.deletionStart;
     let newLine = hunk.additionStart;
-    if (fill) context(nextNew, hunk.additionStart - 1);
     for (const part of hunk.hunkContent) {
       if (part.type === "context") {
         for (let i = 0; i < part.lines; i++)
@@ -89,27 +136,34 @@ function readRows(file: FileDiffMetadata, fill: boolean) {
           at: part.additionLineIndex + i,
         });
     }
-    nextNew = newLine;
   }
-  if (fill) context(nextNew, file.additionLines.length);
   return out;
+}
+
+/**
+ * Each part of each hunk with the old and new line numbers it starts at, and the parts beside it
+ * in its hunk. `hunkRowsOf` keeps its own count: it runs for every file drawn.
+ */
+function* partsOf(file: FileDiffMetadata) {
+  for (const hunk of file.hunks) {
+    let oldLine = hunk.deletionStart;
+    let newLine = hunk.additionStart;
+    const parts = hunk.hunkContent;
+    for (const [i, part] of parts.entries()) {
+      yield { part, previous: parts[i - 1], next: parts[i + 1], oldLine, newLine };
+      oldLine += part.type === "context" ? part.lines : part.deletions;
+      newLine += part.type === "context" ? part.lines : part.additions;
+    }
+  }
 }
 
 /** The runs of changed lines on each side, top to bottom. */
 export function changeRuns(file: FileDiffMetadata): { side: Side; start: number; end: number }[] {
   const runs: { side: Side; start: number; end: number }[] = [];
-  for (const hunk of file.hunks) {
-    let oldLine = hunk.deletionStart;
-    let newLine = hunk.additionStart;
-    for (const part of hunk.hunkContent) {
-      const [del, add] = part.type === "context" ? [part.lines, part.lines] : [part.deletions, part.additions];
-      if (part.type !== "context") {
-        if (del) runs.push({ side: "deletions", start: oldLine, end: oldLine + del - 1 });
-        if (add) runs.push({ side: "additions", start: newLine, end: newLine + add - 1 });
-      }
-      oldLine += del;
-      newLine += add;
-    }
+  for (const { part, oldLine, newLine } of partsOf(file)) {
+    if (part.type === "context") continue;
+    if (part.deletions) runs.push({ side: "deletions", start: oldLine, end: oldLine + part.deletions - 1 });
+    if (part.additions) runs.push({ side: "additions", start: newLine, end: newLine + part.additions - 1 });
   }
   return runs;
 }
@@ -119,12 +173,12 @@ export function changeRuns(file: FileDiffMetadata): { side: Side; start: number;
  * doesn't hold them all (a fold in a file whose full text isn't in yet).
  */
 export function textOfLines(file: FileDiffMetadata, side: Side, start: number, end: number): string | null {
-  const held = new Map(rows(file, !file.isPartial).flatMap((r) => (r.side === side ? [[r.line, r] as const] : [])));
+  const held = rows(file, !file.isPartial);
   const text: string[] = [];
   for (let line = start; line <= end; line++) {
-    const row = held.get(line);
-    if (!row) return null;
-    text.push(rowText(file, row));
+    const at = indexOfLine(held, side, line);
+    if (at === -1) return null;
+    text.push(rowText(file, held[at]));
   }
   return text.join("\n");
 }
@@ -149,9 +203,9 @@ export function rowsBetween(
 ): Row[] | null {
   const r = rows(file, full);
   const indexOf = (p: { side: Side; line: number }) => {
-    const i = r.findIndex((x) => x.side === p.side && x.line === p.line);
+    const i = indexOfLine(r, p.side, p.line);
     const moved = i === -1 && p.side === "deletions" ? diffLineAt(file, p) : null;
-    return moved ? r.findIndex((x) => x.side === "additions" && x.line === moved.new) : i;
+    return moved ? indexOfLine(r, "additions", moved.new) : i;
   };
   const [a, b] = [indexOf(from), indexOf(to)].sort((x, y) => x - y);
   if (a === -1) return null;
@@ -173,30 +227,20 @@ export function diffLineAt(
   at: { side: Side; line: number },
 ): { old: number; new: number } | null {
   const within = (start: number, count: number) => at.line >= start && at.line < start + count;
-  for (const hunk of file.hunks) {
-    let oldLine = hunk.deletionStart;
-    let newLine = hunk.additionStart;
-    for (const part of hunk.hunkContent) {
-      if (part.type === "context") {
-        if (at.side === "additions" && within(newLine, part.lines))
-          return { old: oldLine + at.line - newLine, new: at.line };
-        if (at.side === "deletions" && within(oldLine, part.lines))
-          return { old: at.line, new: newLine + at.line - oldLine };
-        oldLine += part.lines;
-        newLine += part.lines;
-        continue;
-      }
-      if (at.side === "deletions" && within(oldLine, part.deletions)) return { old: at.line, new: newLine };
-      oldLine += part.deletions;
-      if (at.side === "additions" && within(newLine, part.additions)) return { old: oldLine, new: at.line };
-      newLine += part.additions;
+  for (const { part, oldLine, newLine } of partsOf(file)) {
+    if (part.type === "context") {
+      if (at.side === "additions" && within(newLine, part.lines))
+        return { old: oldLine + at.line - newLine, new: at.line };
+      if (at.side === "deletions" && within(oldLine, part.lines))
+        return { old: at.line, new: newLine + at.line - oldLine };
+      continue;
     }
+    if (at.side === "deletions" && within(oldLine, part.deletions)) return { old: at.line, new: newLine };
+    if (at.side === "additions" && within(newLine, part.additions))
+      return { old: oldLine + part.deletions, new: at.line };
   }
   return null;
 }
-
-/** What reverting one change writes: from line `start` of the working tree's file, `expect` becomes `put`. */
-export type Revert = { start: number; expect: string[]; put: string[] };
 
 /** Lines of unchanged context kept on each side of a change, so the file is checked around it too. */
 const REVERT_CONTEXT = 3;
@@ -210,53 +254,42 @@ export function revertAt(file: FileDiffMetadata, at: { side: Side; line: number 
   if (file.type === "deleted") return null;
   const text = (lines: string[], from: number, count: number) =>
     lines.slice(from, from + count).map((l) => l.replace(/\n$/, ""));
-  for (const hunk of file.hunks) {
-    let oldLine = hunk.deletionStart;
-    let newLine = hunk.additionStart;
-    const parts = hunk.hunkContent;
-    for (const [i, part] of parts.entries()) {
-      if (part.type === "context") {
-        oldLine += part.lines;
-        newLine += part.lines;
-        continue;
-      }
-      const inside =
-        at.side === "deletions"
-          ? at.line >= oldLine && at.line < oldLine + part.deletions
-          : at.line >= newLine && at.line < newLine + part.additions;
-      if (inside) {
-        const prev = parts[i - 1];
-        const next = parts[i + 1];
-        const before = prev?.type === "context" ? Math.min(REVERT_CONTEXT, prev.lines) : 0;
-        const after = next?.type === "context" ? Math.min(REVERT_CONTEXT, next.lines) : 0;
-        const head =
-          prev?.type === "context"
-            ? text(file.additionLines, prev.additionLineIndex + prev.lines - before, before)
-            : [];
-        const tail = next?.type === "context" ? text(file.additionLines, next.additionLineIndex, after) : [];
-        return {
-          start: newLine - before,
-          expect: [...head, ...text(file.additionLines, part.additionLineIndex, part.additions), ...tail],
-          put: [...head, ...text(file.deletionLines, part.deletionLineIndex, part.deletions), ...tail],
-        };
-      }
-      oldLine += part.deletions;
-      newLine += part.additions;
-    }
+  for (const { part, previous, next, newLine, oldLine } of partsOf(file)) {
+    if (part.type === "context") continue;
+    const inside =
+      at.side === "deletions"
+        ? at.line >= oldLine && at.line < oldLine + part.deletions
+        : at.line >= newLine && at.line < newLine + part.additions;
+    if (!inside) continue;
+    const before = previous?.type === "context" ? Math.min(REVERT_CONTEXT, previous.lines) : 0;
+    const after = next?.type === "context" ? Math.min(REVERT_CONTEXT, next.lines) : 0;
+    const head =
+      previous?.type === "context"
+        ? text(file.additionLines, previous.additionLineIndex + previous.lines - before, before)
+        : [];
+    const tail = next?.type === "context" ? text(file.additionLines, next.additionLineIndex, after) : [];
+    return {
+      start: newLine - before,
+      expect: [...head, ...text(file.additionLines, part.additionLineIndex, part.additions), ...tail],
+      put: [...head, ...text(file.deletionLines, part.deletionLineIndex, part.deletions), ...tail],
+    };
   }
   return null;
 }
 
-/** Line numbers changed on each side of a file: added lines (new) and removed lines (old). */
+/** Line numbers changed on each side of a file, in order: added lines (new) and removed lines (old). */
 export function changedLines(file: FileDiffMetadata) {
-  const added = new Set<number>();
-  const removed = new Set<number>();
-  for (const r of rows(file)) if (r.changed) (r.side === "additions" ? added : removed).add(r.line);
+  const added: number[] = [];
+  const removed: number[] = [];
+  for (const r of rows(file)) if (r.changed) (r.side === "additions" ? added : removed).push(r.line);
   return { added, removed };
 }
 
+/** Whether the sorted `lines` hold `line`. */
+export const holdsLine = (lines: readonly number[], line: number) => firstInRange(lines, line, line) !== undefined;
+
 /** In a sorted list of changed lines, find the first one inside a symbol's span. */
-export function firstInRange(lines: number[], start: number, end: number) {
+export function firstInRange(lines: readonly number[], start: number, end: number) {
   let lo = 0;
   let hi = lines.length;
   while (lo < hi) {
@@ -322,19 +355,15 @@ export const lineDiffOf = (inline: Prefs["inlineChanges"]) =>
 export function withTokenDiff(file: FileDiffMetadata, d: TokenDiff): FileDiffMetadata {
   const additions: Record<number, [number, number][]> = {};
   const deletions: Record<number, [number, number][]> = {};
-  for (const hunk of file.hunks) {
-    let oldLine = hunk.deletionStart;
-    let newLine = hunk.additionStart;
-    for (const part of hunk.hunkContent) {
-      if (part.type === "context") {
-        oldLine += part.lines;
-        newLine += part.lines;
-        continue;
-      }
-      for (let i = 0; i < part.deletions; i++, oldLine++)
-        if (d.deletions[oldLine]) deletions[part.deletionLineIndex + i] = d.deletions[oldLine];
-      for (let i = 0; i < part.additions; i++, newLine++)
-        if (d.additions[newLine]) additions[part.additionLineIndex + i] = d.additions[newLine];
+  for (const { part, oldLine, newLine } of partsOf(file)) {
+    if (part.type === "context") continue;
+    for (let i = 0; i < part.deletions; i++) {
+      const spans = d.deletions[oldLine + i];
+      if (spans) deletions[part.deletionLineIndex + i] = spans;
+    }
+    for (let i = 0; i < part.additions; i++) {
+      const spans = d.additions[newLine + i];
+      if (spans) additions[part.additionLineIndex + i] = spans;
     }
   }
   return { ...file, cacheKey: `${file.cacheKey}:syntax`, spanDecorations: { additions, deletions } };

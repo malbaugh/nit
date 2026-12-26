@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-pub use spec::{Command, Spec};
+pub use spec::{Command, Spec, When};
 use worker::{Host, Job, Outcome, Reason, Stop, Worker};
 
 /// Lines kept of each plugin's log.
@@ -47,31 +47,41 @@ impl Default for Limits {
 /// What the page needs of a plugin to offer its commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "testing", derive(ts_rs::TS))]
 pub struct PluginInfo {
     pub name: String,
     pub label: String,
     pub version: String,
     pub description: String,
-    /// `on`; `off` after it crashed too often; `broken` when its spec can't be read.
-    pub state: &'static str,
+    pub state: PluginState,
     /// Why it's broken.
     pub error: Option<String>,
+    /// Commands left out of its spec, and why.
     pub problems: Vec<String>,
-    pub commands: Vec<CommandInfo>,
+    pub commands: Vec<Command>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CommandInfo {
-    pub id: String,
-    pub title: String,
-    pub keys: Vec<String>,
-    pub when: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "testing", derive(ts_rs::TS))]
+pub enum PluginState {
+    On,
+    /// It crashed too often.
+    Off,
+    /// Its spec can't be read.
+    Broken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "testing", derive(ts_rs::TS), ts(rename = "PluginLogLine"))]
 pub struct LogLine {
     pub at: i64,
+    /// What the plugin said it is, of the levels the prelude's `ctx:log` takes.
+    #[cfg_attr(
+        feature = "testing",
+        ts(type = "\"debug\" | \"info\" | \"warn\" | \"error\"")
+    )]
     pub level: String,
     pub command: Option<String>,
     /// The run that wrote it, and the trace that run is part of: the page's span for it.
@@ -164,7 +174,7 @@ impl Plugins {
     /// `plugins/` beside your config.toml.
     #[must_use]
     pub fn dir_for_user() -> PathBuf {
-        let config = nit_app::conf::user_config_path();
+        let config = nit_app::conf::file::user_config_path();
         config
             .parent()
             .map_or_else(|| PathBuf::from("plugins"), |d| d.join("plugins"))
@@ -195,9 +205,9 @@ impl Plugins {
                 self.refresh(&mut inner, name);
                 let read = inner.specs.get(name)?;
                 let (state, error, spec) = match &read.spec {
-                    Ok(spec) if inner.off.contains(name) => ("off", None, Some(spec)),
-                    Ok(spec) => ("on", None, Some(spec)),
-                    Err(why) => ("broken", Some(why.clone()), None),
+                    Ok(spec) if inner.off.contains(name) => (PluginState::Off, None, Some(spec)),
+                    Ok(spec) => (PluginState::On, None, Some(spec)),
+                    Err(why) => (PluginState::Broken, Some(why.clone()), None),
                 };
                 Some(PluginInfo {
                     name: name.clone(),
@@ -207,17 +217,7 @@ impl Plugins {
                     state,
                     error,
                     problems: spec.map_or_default(|s| s.problems.clone()),
-                    commands: spec.map_or_default(|s| {
-                        s.commands
-                            .iter()
-                            .map(|c| CommandInfo {
-                                id: c.id.clone(),
-                                title: c.title.clone(),
-                                keys: c.keys.clone(),
-                                when: c.when.clone(),
-                            })
-                            .collect()
-                    }),
+                    commands: spec.map_or_default(|s| s.commands.clone()),
                 })
             })
             .collect()
@@ -248,12 +248,12 @@ impl Plugins {
     /// Starts `command` for the page of `review`: the run as it begins, its changes through
     /// `publish` until it ends. Run inside nit's tokio runtime.
     ///
+    /// `traceparent` (W3C) puts the run in the trace of the page's span for it: its trace id is
+    /// on the run and on every line of the log the run writes. Without one, the run starts a trace.
+    ///
     /// # Errors
     ///
     /// [`NoCommand`] when no plugin declares `command`.
-    ///
-    /// `traceparent` (W3C) puts the run in the trace of the page's span for it: its trace id is
-    /// on the run and on every line of the log the run writes. Without one, the run starts a trace.
     #[allow(clippy::needless_pass_by_value)] // Kept by the run until it ends.
     pub fn run(
         &self,
@@ -321,11 +321,9 @@ impl Plugins {
 
         let (me, id) = (self.me.clone(), run.id.clone());
         tokio::spawn(async move {
-            let outcome = answer.await.unwrap_or_else(|_| Outcome::Threw {
-                kind: None,
-                message: "the plugin's thread stopped".into(),
-                retry_after: None,
-            });
+            let outcome = answer
+                .await
+                .unwrap_or_else(|_| Outcome::bug("the plugin's thread stopped"));
             if let Some(me) = me.upgrade() {
                 me.finish(&id, outcome);
             }
@@ -629,18 +627,53 @@ fn label(name: &str) -> String {
         .map_or_default(|c| c.to_uppercase().chain(chars).collect())
 }
 
-/// A `NitError`'s kind; None for `cancelled`, which isn't a fault.
+/// The kind `nit.error` takes that stops a command without a fault.
+const CANCELLED: &str = "cancelled";
+
+/// What `nit.error`'s `kind` is shown as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Raised {
+    Fault(PluginFaultKind),
+    /// The command stopped without a fault.
+    Cancelled,
+}
+
+/// What `nit.error`'s `kind`, by its name, is shown as: one of the faults a plugin raises, or
+/// [`CANCELLED`]; `None` for a name that is neither.
+fn raised(kind: &str) -> Option<Raised> {
+    use serde::de::{value, Deserialize, IntoDeserializer};
+    if kind == CANCELLED {
+        return Some(Raised::Cancelled);
+    }
+    let fault =
+        PluginFaultKind::deserialize(IntoDeserializer::<value::Error>::into_deserializer(kind))
+            .ok()?;
+    raisable(fault).then_some(Raised::Fault(fault))
+}
+
+/// Whether a plugin may raise it: running too long and being turned off are nit's to say.
+fn raisable(kind: PluginFaultKind) -> bool {
+    use PluginFaultKind as K;
+    match kind {
+        K::TooLong | K::Stopped => false,
+        K::Forbidden
+        | K::NotFound
+        | K::RateLimited
+        | K::Offline
+        | K::Unavailable
+        | K::Invalid
+        | K::Failed => true,
+    }
+}
+
+/// A `NitError`'s kind: none for `cancelled`, which isn't a fault, and `failed` for a name nit
+/// doesn't know.
 fn fault_kind(kind: &str) -> Option<PluginFaultKind> {
-    Some(match kind {
-        "forbidden" => PluginFaultKind::Forbidden,
-        "not_found" => PluginFaultKind::NotFound,
-        "rate_limited" => PluginFaultKind::RateLimited,
-        "offline" => PluginFaultKind::Offline,
-        "unavailable" => PluginFaultKind::Unavailable,
-        "invalid" => PluginFaultKind::Invalid,
-        "cancelled" => return None,
-        _ => PluginFaultKind::Failed,
-    })
+    match raised(kind) {
+        Some(Raised::Fault(fault)) => Some(fault),
+        Some(Raised::Cancelled) => None,
+        None => Some(PluginFaultKind::Failed),
+    }
 }
 
 fn fault(kind: PluginFaultKind, message: &str, retry_after: Option<f64>) -> PluginFault {

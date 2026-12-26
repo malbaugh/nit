@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
 import { commandsQuery, queryClient } from "~/shared/server/query";
-import type { CommandSetting, CommandSettings } from "~/shared/server/types";
+import type { CommandSetting, CommandSettings } from "~/shared/server/repo";
 import { IKeybindingService } from "~/shared/services/keybinding-service";
 import { useService } from "~/shared/state/service";
 import { Button } from "~/ui/Button";
 import { NavArrowRight } from "~/ui/icons";
 import { Tooltip } from "~/ui/Tooltip";
-import { Status } from "../controls/CheckAgain";
+import { useWork } from "~/ui/use-work";
+import { Unread } from "../controls/CheckAgain";
 import { TextField } from "../controls/fields";
 import { Card, Cmd, Page, Pending, RepoPicker, Row, Section, useSettingsRepo } from "../controls/layout";
 
@@ -17,7 +18,7 @@ function CommandRow({
   name,
   label,
   doc,
-  keys,
+  action,
   setting,
   placeholder,
   editable,
@@ -25,39 +26,35 @@ function CommandRow({
   name: "checkout" | "editor";
   label: string;
   doc: string;
-  keys?: string;
+  /** The action that runs the command, whose key the row shows. */
+  action?: string;
   setting: CommandSetting;
   placeholder: string;
   editable: boolean;
 }) {
   const { review } = useSettingsRepo();
   // A command nit refuses: the field goes back to the saved one (a new field, so what was typed
-  // goes with it), and the reason stays by the row until a save goes through.
-  const [refused, setRefused] = useState<{ why: string; at: number; text: string } | null>(null);
-  const save = async (text: string) => {
-    try {
-      queryClient.setQueryData(
-        commandsQuery(review).queryKey,
-        await api.saveCommands({ [name]: text || null }, review),
-      );
-      setRefused(null);
-    } catch (e) {
-      setRefused({ why: e instanceof Error ? e.message : "nit didn't answer.", at: Date.now(), text });
-    }
-  };
+  // goes with it), and the reason stays by the row until a save is tried again.
+  const saving = useWork();
+  const save = (text: string) =>
+    saving.start(async () => {
+      const saved = await api.saveCommands({ [name]: text || null }, review);
+      queryClient.setQueryData(commandsQuery(review).queryKey, saved);
+    }, text);
+  const refused = saving.error ? { why: reasonOf(saving.error, "nit didn't answer."), text: saving.of ?? "" } : null;
   // A repo's file or an environment variable can win over yours here: say so, and which.
   const over = setting.effective && setting.effective.run !== (setting.yours ?? "") ? setting.effective : null;
   return (
     <Row
       label={label}
       doc={doc}
-      keys={keys}
+      action={action}
       configKey={`commands.${name}`}
       failed={
         refused
           ? {
               said: `${refused.text || "Empty"} wasn't saved: ${refused.why.replace(/\.?$/, ".")}`,
-              retry: () => void save(refused.text),
+              retry: () => save(refused.text),
             }
           : undefined
       }
@@ -78,7 +75,7 @@ function CommandRow({
           </Tooltip>
         ) : null}
         <TextField
-          key={refused?.at ?? 0}
+          key={saving.failures}
           label={`${label} command`}
           value={setting.yours ?? ""}
           placeholder={placeholder}
@@ -100,7 +97,7 @@ export function Commands() {
     <Page title="Commands" about="Your keys, and the commands nit runs for you.">
       <Section>
         <Card>
-          <Row label="Keyboard shortcuts" keys="Mod+/" find="keys hotkeys bindings rebind keyboard">
+          <Row label="Keyboard shortcuts" action="shortcuts" find="keys hotkeys bindings rebind keyboard">
             {/* The sheet is its own dialog and opens over Settings: Esc there comes back here. */}
             <Button tone="ghost" className="-mr-1.5 pr-1.5" onClick={() => keybindings.openShortcutsSheet(true)}>
               See and change
@@ -131,7 +128,7 @@ export function Commands() {
             <CommandRow
               name="editor"
               label="Editor"
-              keys="o"
+              action="open-in-editor"
               doc="Opens the file you're on, at your line."
               setting={s.editor}
               placeholder="zed {file}:{line}"
@@ -147,11 +144,7 @@ export function Commands() {
             />
           </Card>
         ) : q.error ? (
-          <Card>
-            <Row label="Config file" find="editor checkout">
-              <Status tone="bg-red" text="Couldn't be read" onCheck={() => void q.refetch()} />
-            </Row>
-          </Card>
+          <Unread label="Config file" find="editor checkout" onCheck={() => void q.refetch()} />
         ) : (
           <Pending labels={["Editor", "Checkout"]} />
         )}

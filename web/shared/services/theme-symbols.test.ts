@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { colorUtils, normalizeThemeColors } from "@pierre/theming/color";
 import { themes } from "@pierre/theming/themes";
 import { toHighlighterTheme } from "./editor-themes";
@@ -74,7 +75,7 @@ function toHex(lab: Lab) {
 const inkLab = (ink: string): Lab => [Math.cbrt(colorUtils.relativeLuminance(ink) ?? 0), 0, 0];
 
 /** The marks each colour vision paints on a dark and on a light theme, as tokens.css has them. */
-const css = await Bun.file(`${import.meta.dir}/../../styles/tokens.css`).text();
+const css = readFileSync(`${import.meta.dir}/../../styles/tokens.css`, "utf8");
 const LABELS = [...css.matchAll(/--a-label: (\d+)%/g)].map(([, share]) => Number(share) / 100);
 /** A mark as text on its own tint (`--green-ink`). */
 const labelOf = (color: Lab, ink: Lab, share: number) => color.map((v, i) => v * share + ink[i] * (1 - share)) as Lab;

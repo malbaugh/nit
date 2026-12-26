@@ -10,7 +10,7 @@ use nit_app::types::Side;
 use nit_core::{stamp, Lang, Symbol};
 use serde_json::{json, Value};
 
-use super::{blocking, Navigator};
+use super::Navigator;
 
 /// The most lines of difference shown for one definition; past them, `cut` says how many more.
 const MOST_LINES: usize = 120;
@@ -66,8 +66,7 @@ impl Navigator {
         if Lang::from_path(path) != Some(Lang::Sql) {
             return json!([]);
         }
-        let info = self.diff_info(diff);
-        self.ready.clone().await;
+        let info = self.diff_info(diff).await;
         let Some(file) = self.parsed(path, Side::Additions).await else {
             return json!([]);
         };
@@ -78,13 +77,13 @@ impl Navigator {
             // Restated by CREATE OR REPLACE, or by DROP then CREATE: either way, a definition of
             // the name elsewhere is what it replaces.
             let definition = matches!(symbol.kind, "function" | "view");
-            let touched =
-                changed.is_some_and(|c| (symbol.line..=symbol.end_line).any(|l| c.contains(&l)));
+            let touched = changed.is_some_and(|c| c.overlaps(symbol.line, symbol.end_line));
             if !definition || !touched {
                 continue;
             }
-            let (finder, name) = (self.finder.clone(), symbol.name.clone());
-            let found = blocking(move || finder.definitions(&name, false))
+            let name = symbol.name.clone();
+            let found = (self.index)
+                .ask(move |finder| finder.definitions(&name, false))
                 .await
                 .unwrap_or_default();
             let dated: Vec<_> = found

@@ -1,17 +1,25 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Popover } from "@base-ui/react/popover";
+import { docsUrl, openDocs } from "@docs/toc";
 import { HotkeysProvider, useHotkeys } from "@tanstack/react-hotkeys";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useIsAiLocked } from "~/modules/ai/license-service";
-import { docsUrl, openDocs } from "~/modules/docs/toc";
 import { onDom } from "~/shared/lib/event";
+import { roundFrom } from "~/shared/lib/words";
+import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
-import { askForSettings, claudeAuthQuery, codexAuthQuery, githubAccountQuery } from "~/shared/server/query";
-import { IKeybindingService } from "~/shared/services/keybinding-service";
+import {
+  aiRunsQuery,
+  askForSettings,
+  claudeAuthQuery,
+  codexAuthQuery,
+  githubAccountQuery,
+} from "~/shared/server/query";
+import { IKeybindingService, useCustomKeys } from "~/shared/services/keybinding-service";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
-import { type State, setState, useStore } from "~/shared/state/state";
+import { getState, type SettingsPage, setState, settingsPageOf, useStore } from "~/shared/state/state";
 import { IconButton } from "~/ui/Button";
 import { EmptyList } from "~/ui/EmptyState";
 import { Field } from "~/ui/Field";
@@ -34,11 +42,12 @@ import {
   Terminal,
   WarningTriangle,
 } from "~/ui/icons";
+import { toHotkey } from "~/ui/keys";
 import { POPUP } from "~/ui/Menu";
 import { FRAME, NAV_ITEM, NAV_LABEL, PANEL, SIDEBAR, WINDOW } from "~/ui/marks";
 import { Select } from "~/ui/Select";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
-import { authStatus, engineReady, runsWith } from "../engine";
+import { authStatus } from "../engine";
 import { Find, useSettingsRepo } from "./controls/layout";
 import { useConfig } from "./controls/Setting";
 import { Languages } from "./Languages";
@@ -52,34 +61,27 @@ import { Diff } from "./pages/Diff";
 import { Mcp } from "./pages/Mcp";
 import { Notifications } from "./pages/Notifications";
 
-type PageId =
-  | "appearance"
-  | "diff"
-  | "notifications"
-  | "ai"
-  | "mcp"
-  | "languages"
-  | "connections"
-  | "commands"
-  | "about"
-  | "pro";
+type PageEntry = { group?: string; title: string; icon: ReactNode; body: ReactNode };
 
 /**
  * The pages in the order the list shows them, each under its group's name. About and nit Pro have
  * no group: they stand at the foot of the list.
  */
-const PAGES: { id: PageId; group?: string; title: string; icon: ReactNode; body: ReactNode }[] = [
-  { id: "appearance", group: "General", title: "Appearance", icon: <HalfMoon />, body: <Appearance /> },
-  { id: "diff", group: "General", title: "Diff", icon: <GitCompare />, body: <Diff /> },
-  { id: "notifications", group: "General", title: "Notifications", icon: <Bell />, body: <Notifications /> },
-  { id: "ai", group: "Tools", title: "AI", icon: <Sparks />, body: <Ai /> },
-  { id: "mcp", group: "Tools", title: "MCP", icon: <PlugTypeA />, body: <Mcp /> },
-  { id: "languages", group: "Tools", title: "Languages", icon: <Code />, body: <Languages /> },
-  { id: "connections", group: "Tools", title: "Connections", icon: <Link />, body: <Connections /> },
-  { id: "commands", group: "Tools", title: "Commands", icon: <Terminal />, body: <Commands /> },
-  { id: "about", title: "About", icon: <InfoCircle />, body: <About /> },
-  { id: "pro", title: "nit Pro", icon: <BadgeCheck />, body: <Pro /> },
-];
+const PAGES = Object.entries({
+  appearance: { group: "General", title: "Appearance", icon: <HalfMoon />, body: <Appearance /> },
+  diff: { group: "General", title: "Diff", icon: <GitCompare />, body: <Diff /> },
+  notifications: { group: "General", title: "Notifications", icon: <Bell />, body: <Notifications /> },
+  ai: { group: "Tools", title: "AI", icon: <Sparks />, body: <Ai /> },
+  mcp: { group: "Tools", title: "MCP", icon: <PlugTypeA />, body: <Mcp /> },
+  languages: { group: "Tools", title: "Languages", icon: <Code />, body: <Languages /> },
+  connections: { group: "Tools", title: "Connections", icon: <Link />, body: <Connections /> },
+  commands: { group: "Tools", title: "Commands", icon: <Terminal />, body: <Commands /> },
+  about: { title: "About", icon: <InfoCircle />, body: <About /> },
+  pro: { title: "nit Pro", icon: <BadgeCheck />, body: <Pro /> },
+} satisfies Record<SettingsPage, PageEntry>).map(([id, page]): PageEntry & { id: SettingsPage } => ({
+  id: id as SettingsPage,
+  ...page,
+}));
 const GROUPS = [...new Set(PAGES.flatMap((p) => p.group ?? []))];
 
 /**
@@ -93,7 +95,7 @@ function ShortcutsLink() {
       <KeyCommand />
       <span className="min-w-0 flex-1 truncate">Keyboard shortcuts</span>
       <span className="-mr-1">
-        <Kbd k="Mod+/" quiet />
+        <Kbd action="shortcuts" quiet />
       </span>
     </button>
   );
@@ -106,43 +108,32 @@ function DocsLink() {
       <Book />
       <span className="min-w-0 flex-1 truncate">Docs</span>
       <span className="-mr-1">
-        <Kbd k="F1" quiet />
+        <Kbd action="docs" quiet />
       </span>
     </a>
   );
 }
 
-/** The page a link into Settings ("Sign in to GitHub") lands on. */
-const PAGE_OF: Record<State["settingsSection"], PageId> = {
-  appearance: "appearance",
-  diff: "diff",
-  reviewer: "ai",
-  github: "connections",
-  commands: "commands",
-  license: "pro",
-};
-
 /** The pages that want something from you, each as a dot beside its name in the sidebar. */
-function useAttention(open: boolean): Partial<Record<PageId, string>> {
+function useAttention(open: boolean): Partial<Record<SettingsPage, string>> {
   const p = useStore((s) => s.prefs);
   const isLocked = useIsAiLocked();
   const claude = useQuery({ ...claudeAuthQuery, enabled: open }).data ?? null;
   const codex = useQuery({ ...codexAuthQuery, enabled: open }).data ?? null;
+  const runs = useQuery({ ...aiRunsQuery, enabled: open }).data;
   const { review } = useSettingsRepo();
   const github = useQuery({ ...githubAccountQuery(review), enabled: open }).data;
+  const chosen = runs?.chosen;
   // Another agent's sign-in is its own: only a missing command is nit's to point out.
-  const runs = runsWith(p, claude, codex);
-  const ai =
-    runs === "acp"
+  const ai = !chosen
+    ? { ok: true, text: "" }
+    : chosen.runs === "acp"
       ? { ok: !!p.acpAgent || !!p.acpCommand.trim(), text: "The agent has no command" }
-      : runs === "nit"
-        ? {
-            ok: !claude || !codex || engineReady(p, claude, codex),
-            text: "No API key is saved",
-          }
-        : runs === "claude"
-          ? authStatus("Claude Code", claude, p.auth === "apiKey")
-          : authStatus("Codex", codex, p.codexAuth === "apiKey");
+      : chosen.runs === "nit"
+        ? { ok: runs.runs !== null, text: "No API key is saved" }
+        : chosen.runs === "claude"
+          ? authStatus("Claude Code", claude, chosen.key !== null)
+          : authStatus("Codex", codex, chosen.key !== null);
   return {
     ai: ai.ok ? undefined : ai.text,
     connections: github && !github.login ? "GitHub isn't signed in" : undefined,
@@ -160,7 +151,7 @@ function ConfigFile() {
   const open = () =>
     api.openConfig().then(
       () => notifications.info("Opened config.toml in your editor"),
-      (e) => notifications.error(e instanceof Error ? e.message : "Couldn't open config.toml."),
+      (e) => notifications.error("Couldn't open config.toml", { why: reasonOf(e) }),
     );
   return (
     <div className="flex shrink-0 items-center gap-0.5">
@@ -242,11 +233,15 @@ function Keys({
   // In the capture phase: the dialog stops arrow keys on their way up, and would close on Esc.
   const inSide = { target: side, ignoreInputs: false, capture: true } as const;
   const keybindings = useService(IKeybindingService);
+  // Drawn again when your keys change, so the three below follow them.
+  useCustomKeys();
+  // Three of the page's actions, by the keys they have now: Settings holds the keyboard, so it binds them too.
+  const own = (id: string, callback: () => void) =>
+    keybindings.keysOf(id).map((k) => ({ hotkey: toHotkey(k), callback, options: { ignoreInputs: false } }));
   useHotkeys([
-    { hotkey: "Mod+,", callback: close, options: { ignoreInputs: false } },
-    { hotkey: "F1", callback: () => openDocs("settings"), options: { ignoreInputs: false } },
-    // The key the Keyboard shortcuts link shows: Settings holds the keyboard, so it is bound here too.
-    { hotkey: "Mod+/", callback: () => keybindings.openShortcutsSheet(true), options: { ignoreInputs: false } },
+    ...own("settings", close),
+    ...own("docs", () => openDocs("settings")),
+    ...own("shortcuts", () => keybindings.openShortcutsSheet(true)),
     { hotkey: "ArrowDown", callback: step(1), options: inSide },
     { hotkey: "ArrowUp", callback: step(-1), options: inSide },
     // Before the dialog hears it: the first Esc empties the field, the next one closes Settings.
@@ -275,12 +270,23 @@ export function SettingsDialog({
   standalone?: { close: () => void; page?: string; go: (page: string) => void };
 } = {}) {
   const open = useStore((s) => s.settingsOpen) || !!standalone;
-  // The page is part of the address, so Back, Forward and a reload keep it.
-  const stored = useStore((s) => s.settingsPage);
-  const wanted = standalone ? standalone.page : stored;
-  const page: PageId = PAGES.find((p) => p.id === wanted)?.id ?? "appearance";
+  // The page is part of the address, so Back, Forward and a reload keep it. On its own page the
+  // address holds it and the store follows; a link to a page ("nit Pro") sets the store, and the
+  // address follows that.
+  const page = useStore((s) => s.settingsPage);
   const goStandalone = standalone?.go;
-  const setPage = (id: PageId) => (goStandalone ? goStandalone(id) : setState({ settingsPage: id }));
+  const standalonePage = standalone ? settingsPageOf(standalone.page) : null;
+  const setPage = (id: SettingsPage) => (goStandalone ? goStandalone(id) : setState({ settingsPage: id }));
+  useEffect(() => {
+    if (standalonePage) setState({ settingsPage: standalonePage });
+  }, [standalonePage]);
+  const followLink = useEffectEvent(() => {
+    const linked = getState().settingsPage;
+    if (goStandalone && linked !== standalonePage) goStandalone(linked);
+  });
+  // A link (Settings → Pro from a toast) changes the stored page: the standalone page goes there too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: run when the stored page changes; what it reads is read then
+  useEffect(() => followLink(), [page]);
   const [filter, setFilter] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const pages = useRef<HTMLElement>(null);
@@ -306,19 +312,8 @@ export function SettingsDialog({
     void askForSettings(review);
   }, [open, review]);
 
-  // Opened at a page ("Sign in to GitHub"): show it, once.
-  const section = useStore((s) => s.settingsSection);
-  const openAt = useEffectEvent((at: Exclude<typeof section, "appearance">) => {
-    setPage(PAGE_OF[at]);
-    setFilter("");
-    setState({ settingsSection: "appearance" });
-  });
-  useEffect(() => {
-    if (open && section !== "appearance") openAt(section);
-  }, [open, section]);
-
   const community = useIsAiLocked();
-  const go = (id: PageId) => {
+  const go = (id: SettingsPage) => {
     if (id !== page) setPage(id);
     show(id);
     setFilter("");
@@ -328,7 +323,7 @@ export function SettingsDialog({
     setState({ settingsOpen: false });
   };
   /** What every row that opens a page shares. */
-  const item = (id: PageId) => ({
+  const item = (id: SettingsPage) => ({
     id: `settings-nav-${id}`,
     type: "button" as const,
     tabIndex: shown === id ? 0 : -1,
@@ -337,7 +332,14 @@ export function SettingsDialog({
   });
   /** The page before or after this one; from the list itself, focus goes with it. */
   const walk = (d: number, focus: boolean) => {
-    const next = PAGES[(PAGES.findIndex((p) => p.id === shown) + d + PAGES.length) % PAGES.length].id;
+    const next =
+      PAGES[
+        roundFrom(
+          PAGES.length,
+          PAGES.findIndex((p) => p.id === shown),
+          d,
+        )
+      ].id;
     go(next);
     if (focus) document.getElementById(`settings-nav-${next}`)?.focus();
   };

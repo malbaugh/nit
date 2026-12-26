@@ -1,11 +1,16 @@
-//! Fetching a repository's commits from where its origin is.
+//! Fetching a repository's commits from where its origin is, and the refs nit keeps a pull
+//! request's commits in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use nit_app::sync::Turns;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 
-use crate::git::{self, Remote};
+use crate::git::{self, Host, Remote};
 
 /// Where nit fetches from: the origin, as git is set up to reach it, or first straight from GitHub
 /// when you are signed in to it.
@@ -34,10 +39,7 @@ impl Origin {
         let sign_in = BASE64_STANDARD.encode(format!("x-access-token:{token}"));
         Self {
             direct: Some(Direct {
-                url: format!(
-                    "https://{}/{}/{}.git",
-                    remote.host, remote.owner, remote.name
-                ),
+                url: remote.clone_url(),
                 header: format!("Authorization: Basic {sign_in}"),
             }),
         }
@@ -68,32 +70,128 @@ impl Origin {
     }
 }
 
+/// The ref `host` keeps pull request `number`'s head at, for a plain `git fetch`. Bitbucket Cloud
+/// keeps none.
+#[must_use]
+pub(crate) fn head_ref(host: Host, number: u64) -> Option<String> {
+    match host {
+        Host::GitLab => Some(format!("refs/merge-requests/{number}/head")),
+        Host::Bitbucket => None,
+        Host::GitHub | Host::Gitea => Some(github_head(number)),
+    }
+}
+
+/// The ref GitHub (and Gitea) keeps pull request `number`'s head at.
+#[must_use]
+pub(crate) fn github_head(number: u64) -> String {
+    format!("refs/pull/{number}/head")
+}
+
+/// The ref nit fetches pull request `number`'s head into. What a worktree was last brought to is
+/// apart from it, in [`own_ref`].
+pub(crate) fn next_ref(number: u64) -> String {
+    format!("refs/nit/next/{number}")
+}
+
+/// Where pull request `number`'s worktree was last brought to: what it had, against what is new.
+pub(crate) fn own_ref(number: u64) -> String {
+    format!("refs/nit/pull/{number}")
+}
+
+/// The refspec that brings the origin's `branch` to its remote-tracking ref, whatever branches
+/// the clone is set up to fetch.
+pub(crate) fn base_refspec(branch: &str) -> String {
+    format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")
+}
+
+/// Whose turn it is to fetch a pull request of a clone: one fetch at a time each.
+static FETCHING: LazyLock<Turns<(PathBuf, u64)>> = LazyLock::new(Turns::default);
+
+/// A turn to fetch pull request `number` of a clone into [`next_ref`]. Two fetches of it at once
+/// would each hold the other's ref, so the only way to fetch into it is with a turn.
+pub(crate) struct NextFetch {
+    root: PathBuf,
+    number: u64,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl NextFetch {
+    /// The turn, once another fetch of it under way is done.
+    pub(crate) async fn wait(root: &Path, number: u64) -> Self {
+        let turn = FETCHING.take((root.to_owned(), number)).await;
+        Self {
+            root: root.to_owned(),
+            number,
+            _turn: turn,
+        }
+    }
+
+    /// Fetches the head from the host's ref `from` ([`head_ref`]), and `also` in the same
+    /// connection: git's own output, or `None` when git can't be started.
+    pub(crate) async fn fetch(&self, origin: &Origin, from: &str, also: &[&str]) -> Option<Output> {
+        let into = format!("+{from}:{}", next_ref(self.number));
+        origin
+            .fetch(&self.root, &[&[into.as_str()], also].concat())
+            .await
+    }
+}
+
+/// Fetches pull request `number`'s head from the host's ref `from` into [`next_ref`], and `also`
+/// with it, after another fetch of it under way: git's own output, or `None` when git can't be
+/// started.
+pub(crate) async fn fetch_next(
+    root: &Path,
+    origin: &Origin,
+    from: &str,
+    number: u64,
+    also: &[&str],
+) -> Option<Output> {
+    NextFetch::wait(root, number)
+        .await
+        .fetch(origin, from, also)
+        .await
+}
+
+/// [`fetch_next`] without `also`, given up on after `within`: `None` then. git goes on, and keeps
+/// the turn until it ends. Killing it instead could leave a `.lock` file that fails every later
+/// fetch.
+pub(crate) async fn fetch_next_within(
+    root: &Path,
+    origin: &Origin,
+    from: &str,
+    number: u64,
+    within: Duration,
+) -> Option<Output> {
+    let (root, origin, from) = (root.to_owned(), origin.clone(), from.to_owned());
+    let fetch = tokio::spawn(async move { fetch_next(&root, &origin, &from, number, &[]).await });
+    tokio::time::timeout(within, fetch).await.ok()?.ok()?
+}
+
+/// The number of settings your environment gives git (`GIT_CONFIG_COUNT`).
+fn your_config_count() -> usize {
+    std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
 /// What git is given, by the environment, to read `remote` on GitHub with `token`: every fetch,
 /// clone and checkout of nit's copy of it (`copies.rs`), the files git fetches on its own included.
 pub(crate) fn signed_in(remote: &Remote, token: &str) -> Vec<(String, String)> {
     let Some(direct) = Origin::on_github(remote, token).direct else {
         return Vec::new();
     };
-    let count = std::env::var("GIT_CONFIG_COUNT")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0);
-    direct.config(count)
+    direct.config(your_config_count())
 }
 
 impl Direct {
     async fn fetch(&self, root: &Path, tips: &[String], refspecs: &[&str]) -> Option<Output> {
-        let count = std::env::var("GIT_CONFIG_COUNT")
-            .ok()
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(0);
         git::command(root)
             .args(["fetch", "--quiet", "--no-tags"])
             .args(tips)
             .arg(&self.url)
             .args(refspecs)
-            .envs(self.config(count))
-            .env("GIT_TERMINAL_PROMPT", "0")
+            .envs(self.config(your_config_count()))
             .output()
             .await
             .ok()
@@ -182,6 +280,33 @@ mod tests {
         let fetched = origin.fetch(&here, &["+refs/heads/main:refs/nit/x"]).await;
         assert!(fetched.unwrap().status.success());
         assert!(git::exists(&here, "refs/nit/x").await);
+    }
+
+    /// A fetch given up on goes on until git ends, and keeps its turn until then: another fetch
+    /// would write the ref it is still writing.
+    #[tokio::test]
+    async fn a_fetch_given_up_on_keeps_its_turn_until_git_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (theirs, here) = (dir.path().join("theirs"), dir.path().join("here"));
+        repository(&theirs);
+        git(&theirs, &["update-ref", "refs/pull/7/head", "HEAD"]);
+        repository(&here);
+        git(
+            &here,
+            &["remote", "add", "origin", theirs.to_str().unwrap()],
+        );
+        // The origin answers only after the fetch is given up on.
+        let slow = "sleep 1; git-upload-pack";
+        git(&here, &["config", "remote.origin.uploadpack", slow]);
+        let from = github_head(7);
+        let within = Duration::from_millis(50);
+        let gave_up = fetch_next_within(&here, &Origin::default(), &from, 7, within).await;
+        assert!(gave_up.is_none());
+        let _turn = NextFetch::wait(&here, 7).await;
+        assert!(
+            git::exists(&here, &next_ref(7)).await,
+            "the turn was free while git still fetched"
+        );
     }
 
     #[test]

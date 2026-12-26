@@ -1,15 +1,11 @@
 import { expect, test } from "bun:test";
-import type { IGitHubService } from "~/modules/pull-request/github-service";
-import type { IUpdateService } from "~/modules/updates/update-service";
 import { noop, toDisposable } from "~/shared/lib/lifecycle";
+import { onTestClock, wait } from "~/shared/lib/test-clock";
 import { Questions } from "~/shared/server/questions";
-import type { AgentEvent } from "~/shared/server/types";
-import type { IPreferencesService } from "~/shared/services/preferences-service";
-import type { IThemeService } from "~/shared/services/theme-service";
 import { Store } from "~/shared/state/service";
-import { type LiveEnvironment, LiveService, type LiveSlice } from "./live-service";
+import { type LiveEnvironment, type LiveHandlers, type LiveParts, LiveService, type LiveSlice } from "./live-service";
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+onTestClock();
 
 /** Enough of a WebSocket for the service: what it sent, and the handlers it set. */
 class FakeSocket {
@@ -26,7 +22,7 @@ class FakeSocket {
   }
 }
 
-function setUp(drafts?: ConstructorParameters<typeof LiveService>[10]) {
+function setUp(drafts?: LiveParts["drafts"]) {
   const sockets: FakeSocket[] = [];
   const visibility = Object.assign(new EventTarget(), { hidden: false });
   const environment: LiveEnvironment = {
@@ -40,20 +36,12 @@ function setUp(drafts?: ConstructorParameters<typeof LiveService>[10]) {
   const heard: string[] = [];
   const questions = new Questions();
   const store = new Store<LiveSlice>({ stale: null, data: null });
-  const live = new LiveService(
-    store,
-    { applySharedTheme: () => heard.push("theme") } as unknown as IThemeService,
-    { applySharedPreferences: () => heard.push("prefs") } as unknown as IPreferencesService,
-    { handleHello: (build: string) => heard.push(`hello ${build}`) } as unknown as IUpdateService,
-    { applyLiveUpdate: () => heard.push("github") } as unknown as IGitHubService,
-    { invalidateQueries: async (which) => void heard.push(`${which?.queryKey?.[0]}`) },
-    { catchUp: () => heard.push("catch up"), handleEvent: (e: AgentEvent) => heard.push(`agent ${e.type}`) },
-    environment,
-    undefined,
-    undefined,
+  const handlers = new Proxy({} as LiveHandlers, { get: (_, key) => () => void heard.push(String(key)) });
+  const live = new LiveService(store, handlers, environment, {
+    onOpen: () => heard.push("catch up"),
     drafts,
     questions,
-  );
+  });
   const receive = (socket: FakeSocket, event: object) =>
     socket.onmessage?.({ data: JSON.stringify(event) } as MessageEvent);
   const openSocket = (socket: FakeSocket) => {
@@ -63,15 +51,15 @@ function setUp(drafts?: ConstructorParameters<typeof LiveService>[10]) {
   return { live, questions, store, sockets, heard, visibility, receive, openSocket };
 }
 
-test("each event goes to the service it belongs to, and the agent's to the agent", () => {
+test("each event goes to its handler, and a change underneath the review is marked", () => {
   const { live, store, sockets, heard, receive, openSocket } = setUp();
   const connection = live.connect();
   openSocket(sockets[0]);
-  for (const type of ["settings", "config", "conflicts", "github", "run"]) receive(sockets[0], { type });
-  receive(sockets[0], { type: "hello", build: "b1" });
-  receive(sockets[0], { type: "stale", commits: 2, forcePushed: false, baseMoved: false, files: false, seen: 1 });
-  expect(heard).toEqual(["catch up", "theme", "prefs", "config", "conflicts", "github", "agent run", "hello b1"]);
-  expect(store.get().stale).toEqual({ commits: 2, forcePushed: false, baseMoved: false, files: false, seen: 1 });
+  for (const type of ["settings", "config", "github", "run"]) receive(sockets[0], { type });
+  const stale = { commits: 2, forcePushed: false, baseMoved: false, files: false, agent: [], seen: 1 };
+  receive(sockets[0], { type: "stale", ...stale });
+  expect(heard).toEqual(["catch up", "settings", "config", "github", "run"]);
+  expect(store.get().stale).toEqual(stale);
   expect(sockets[0].sent).toEqual(['{"visible":true}']);
   connection.dispose();
 });
@@ -79,7 +67,6 @@ test("each event goes to the service it belongs to, and the agent's to the agent
 test("a page says what is being written again on each connection, and not on a closed one", async () => {
   let say = (_: string[]) => {};
   const { live, sockets, openSocket } = setUp({
-    addArrived: noop,
     tellWriting: (tell) => {
       say = tell;
       tell(["c_1"]);

@@ -4,10 +4,11 @@ import { IJobService } from "~/modules/ai/job-service";
 import { useIsAiLocked } from "~/modules/ai/license-service";
 import { useProGate } from "~/modules/ai/ui/CoReviewButton";
 import { listedOf } from "~/modules/review/viewed-service";
-import type { Prefs } from "~/shared/server/types";
+import { ASIDE } from "~/modules/settings/settings-defs";
+import type { Prefs } from "~/shared/server/wire";
 import { IPreferencesService } from "~/shared/services/preferences-service";
 import { useService } from "~/shared/state/service";
-import { useStore } from "~/shared/state/state";
+import { isAiBusy, useStore } from "~/shared/state/state";
 import { IconButton } from "~/ui/Button";
 import {
   ArrowsInLineVertical,
@@ -25,12 +26,11 @@ import { tree } from "../reveal";
 import { ChangedTree } from "./ChangedTree";
 import { GuideList } from "./Guide";
 
+/** The kinds Settings sets aside, with whitespace changes beside them, viewed files last. */
 const HIDE: { pref: keyof Prefs; label: string; category?: string }[] = [
-  { pref: "hideGenerated", label: "Generated files", category: "generated" },
-  { pref: "hideTests", label: "Tests", category: "test" },
-  { pref: "hideDocs", label: "Docs", category: "docs" },
+  ...ASIDE.filter((a) => a.key !== "hideViewed").map((a) => ({ pref: a.key, label: a.label, category: a.category })),
   { pref: "hideWhitespace", label: "Whitespace changes", category: "formatting" },
-  { pref: "hideViewed", label: "Viewed files" },
+  ...ASIDE.filter((a) => a.key === "hideViewed").map((a) => ({ pref: a.key, label: a.label })),
 ];
 
 /** Closes every folder of the tree, then opens them all again. */
@@ -70,7 +70,7 @@ function GuideButton() {
   const preferences = useService(IPreferencesService);
   const has = useStore((s) => !!s.data?.guide);
   const on = useStore((s) => s.prefs.guided && !!s.data?.guide);
-  const busy = useStore((s) => s.job?.state === "running" || s.agent?.state === "running");
+  const busy = useStore(isAiBusy);
   const ordering = useStore((s) => s.job?.state === "running" && s.job.kind === "guide");
   // Community: the button stays, says it is Pro's, and opens nit Pro in Settings.
   const locked = useIsAiLocked();

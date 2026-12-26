@@ -10,7 +10,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use nit_lsp::code_intel::CodeIntel;
 use nit_lsp::{self as lsp, Command, Lsp};
 
 #[tokio::main(flavor = "current_thread")]
@@ -48,7 +47,7 @@ async fn main() {
         _ => lsp::spawn(),
     };
     let server = Lsp::with_connect(lsp::typescript(), Path::new(root), connect);
-    println!("probe: {:?}", server.probe().await);
+    println!("status: {:?}", server.status().await);
     let t = Instant::now();
     println!(
         "start: {:?} ({} ms)",
@@ -73,9 +72,6 @@ async fn main() {
         server.references(path, line, col).await,
         t.elapsed().as_millis()
     );
-    let t = Instant::now();
-    let symbols = server.document_symbols(path).await;
-    println!("symbols: {symbols:?} ({} ms)", t.elapsed().as_millis());
     drop(server);
     lsp::stop_all();
 }

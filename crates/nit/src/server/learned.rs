@@ -10,10 +10,7 @@ use super::state::{AppState, Shared};
 /// What dismissals are remembered by: the repository as config.toml names it, else its path,
 /// so every branch and worktree of one repository learns together.
 pub(super) fn repo_key(s: &AppState) -> String {
-    s.repo
-        .get()
-        .cloned()
-        .unwrap_or_else(|| s.root.to_string_lossy().into_owned())
+    s.repo.clone()
 }
 
 /// The summary of this repository's dismissals: what the co-review prompt carries, through

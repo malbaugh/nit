@@ -1,7 +1,7 @@
 //! The pixel diff on the pictures in `fixtures/pictures`, each with the count it should give.
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
-use nit_code::pixeldiff::{compare, decode, decode_png, encode_png, Image, Options, Output};
+use nit_code::pixeldiff::{compare, decode, decode_png, Image, Options};
 
 fn load(name: &str) -> Image {
     let path = format!(
@@ -53,50 +53,11 @@ fn leaves_out_anti_aliased_pixels() {
 fn leaves_out_anti_aliased_pixels_of_pictures_of_different_sizes() {
     let options = Options {
         antialiasing: true,
-        output: Output::Mask,
         ..Options::default()
     };
     let (n, pct) = count("antialiasing-on", "antialiasing-off-small", &options);
     assert_eq!(n, 417);
     assert!(near(pct, 1.0425, 0.01), "{pct}");
-}
-
-#[test]
-fn counts_the_same_with_a_mask_or_without() {
-    let mask = Options {
-        output: Output::Mask,
-        ..Options::default()
-    };
-    let overlay = Options {
-        output: Output::Overlay(0.5),
-        ..Options::default()
-    };
-    let plain = count("orange", "orange_changed", &Options::default());
-    assert_eq!(count("orange", "orange_changed", &mask), plain);
-    assert_eq!(count("orange", "orange_changed", &overlay), plain);
-}
-
-/// The saved diff picture and ours have no pixel between them that differs.
-fn draws_as_saved(expected: &str, options: &Options) {
-    let ours = compare(&load("orange"), &load("orange_changed"), options).output;
-    // Through PNG and back, as the saved one went.
-    let ours = decode_png(&encode_png(&ours)).unwrap();
-    let d = compare(&load(expected), &ours, &Options::default());
-    assert_eq!((d.count, d.percentage), (0, 0.0));
-}
-
-#[test]
-fn draws_the_changed_pixels_over_the_old_picture() {
-    draws_as_saved("orange_diff", &Options::default());
-}
-
-#[test]
-fn draws_changed_pixels_in_the_colour_asked_for() {
-    let green = Options {
-        diff_pixel: 0xFF00_FF00,
-        ..Options::default()
-    };
-    draws_as_saved("orange_diff_green", &green);
 }
 
 #[test]
@@ -139,11 +100,11 @@ fn leaves_out_transparent_pixels_outside_the_shared_part() {
 
 #[test]
 fn draws_a_mask_transparent_but_for_the_changed_pixels() {
-    let mask = Options {
-        output: Output::Mask,
-        ..Options::default()
-    };
-    let d = compare(&load("orange"), &load("orange_changed"), &mask);
+    let d = compare(
+        &load("orange"),
+        &load("orange_changed"),
+        &Options::default(),
+    );
     let red = d.output.data.iter().filter(|&&p| p == 0xFF00_00FF).count();
     let clear = d.output.data.iter().filter(|&&p| p == 0).count();
     assert_eq!(red, 1366);

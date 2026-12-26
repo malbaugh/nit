@@ -5,8 +5,7 @@ const comeBack = () => document.dispatchEvent(new Event("visibilitychange"));
 
 test("main merged in: coming back shows the branch's own change, not main's files, and nothing is out of date", async ({
   shop,
-  browser,
-  screen,
+  page,
 }) => {
   const repo = await shop.open({ "total.ts": lines(5) }, { "total.ts": lines(5, (n) => `line ${n} changed`) });
   // Main moves on by two files, and is merged into the branch being reviewed.
@@ -16,11 +15,11 @@ test("main merged in: coming back shows the branch's own change, not main's file
   repo.git("merge", "-q", "--no-edit", "main");
   repo.write({ "mine.ts": lines(2) });
 
-  const outOfDate = screen.getByRole("button", { name: "Refresh R" });
+  const outOfDate = page.getByRole("button", { name: "Refresh R" });
   await expect(outOfDate).toBeVisible();
-  await browser.evaluate(comeBack);
+  await page.evaluate(comeBack);
 
-  await expect(fileRow(screen, "mine.ts")).toBeVisible();
+  await expect(fileRow(page, "mine.ts")).toBeVisible();
   await expect(outOfDate).toBeHidden();
-  await expect(fileRow(screen, "from-main.ts")).toHaveCount(0);
+  await expect(fileRow(page, "from-main.ts")).toHaveCount(0);
 });

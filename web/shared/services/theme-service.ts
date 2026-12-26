@@ -15,6 +15,7 @@ import { flushSync } from "react-dom";
 import { scheduleAtNextFrame } from "../lib/async";
 import { isMotionReduced } from "../lib/event";
 import { Disposable, noop, toDisposable } from "../lib/lifecycle";
+import { reasonOf } from "../server/answers";
 import { createServiceId, useService } from "../state/service";
 import type { INotificationService } from "./notification-service";
 import { ZINC_THEMES } from "./zinc-themes";
@@ -45,7 +46,7 @@ export type SavedTheme = ThemeSelection & { vars?: Partial<Record<ColorScheme, C
 export type EditorTheme = { name: string; label: string; scheme: ColorScheme };
 
 /** They come with the page (`page.rs`), so the one you use is known before anything is drawn. */
-export const editorThemes = (): EditorTheme[] => (globalThis as { nitThemes?: EditorTheme[] }).nitThemes ?? [];
+export const editorThemes = (): EditorTheme[] => globalThis.nitThemes ?? [];
 
 /** What the service needs from the page, so a test can give its own. */
 export type ThemeEnvironment = {
@@ -353,7 +354,7 @@ export class ThemeService extends Disposable implements IThemeService {
       },
       (error) => {
         if (saveNumber !== this._saveCount) return; // a newer choice is on its way; its answer decides
-        const reason = error instanceof Error ? error.message : "nit didn't take that theme.";
+        const reason = reasonOf(error, "nit didn't take that theme.");
         this.applySharedTheme(this._lastSavedSelection);
         this._notifications.error("Couldn't save the theme", { why: reason });
       },

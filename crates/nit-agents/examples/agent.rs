@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use nit_agents::{
-    agents, Access, AgentEvent, Credential, Decision, Effort, Request, SessionConfig, ToolServer,
-    Turn,
+    Access, AgentDriver, AgentEvent, Credential, Decision, Effort, Request, SessionConfig,
+    ToolServer, Turn,
 };
 
 #[tokio::main(flavor = "current_thread")]
@@ -66,7 +66,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(usage.into()),
         }
     }
-    let driver = agents()
+    let drivers: Vec<Box<dyn AgentDriver>> = vec![
+        Box::new(nit_agents::claude::ClaudeDriver::new()),
+        Box::new(nit_agents::codex::CodexDriver::new()),
+    ];
+    let driver = drivers
         .into_iter()
         .find(|d| d.id() == id)
         .ok_or("no such agent")?;

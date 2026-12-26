@@ -7,8 +7,8 @@ use std::time::Duration;
 use nit_app::store::{data_dir, Store, StoreError};
 use serde_json::json;
 
-use super::selfcmd;
-use super::VERSION;
+use super::release::{asset_url, newer};
+use crate::this_nit::VERSION;
 
 /// The notes of this nit and every release before it.
 pub const CHANGES: &str = include_str!("../../../../CHANGES.md");
@@ -28,9 +28,9 @@ fn versions(text: &str) -> impl Iterator<Item = &str> {
 #[must_use]
 pub fn notes_from(seen: Option<&str>) -> Option<String> {
     match seen {
-        Some(seen) => selfcmd::newer(VERSION, seen).then(|| seen.to_owned()),
+        Some(seen) => newer(VERSION, seen).then(|| seen.to_owned()),
         None => versions(CHANGES)
-            .find(|v| selfcmd::newer(VERSION, v))
+            .find(|v| newer(VERSION, v))
             .map(str::to_owned),
     }
 }
@@ -74,14 +74,14 @@ pub async fn of_release(version: &str) -> Result<String, String> {
     if !is_version(version) {
         return Err(format!("{version} isn't a version of nit."));
     }
-    if version == VERSION || selfcmd::newer(VERSION, version) {
+    if version == VERSION || newer(VERSION, version) {
         return Ok(CHANGES.to_owned());
     }
     let kept = data_dir().join("changes").join(format!("{version}.md"));
     if let Ok(text) = std::fs::read_to_string(&kept) {
         return Ok(text);
     }
-    let url = selfcmd::asset_url(version, "CHANGES.md");
+    let url = asset_url(version, "CHANGES.md");
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
@@ -117,12 +117,7 @@ mod tests {
             "CHANGES.md has no section for {VERSION}: a release adds its notes with its version"
         );
         for pair in all.windows(2) {
-            assert!(
-                selfcmd::newer(pair[0], pair[1]),
-                "{} after {}",
-                pair[1],
-                pair[0]
-            );
+            assert!(newer(pair[0], pair[1]), "{} after {}", pair[1], pair[0]);
         }
         let this = CHANGES.split("\n## ").nth(1).unwrap_or_default();
         assert!(

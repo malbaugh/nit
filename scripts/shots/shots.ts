@@ -1,19 +1,19 @@
 // The pictures of nit on its website and in its docs, taken from a debug build in a browser of
 // their own. Run it again after the UI changes:
 //   mise run build:ui && cargo build -p nit
-//   bun scripts/shots/shots.ts [name…]   all of them, or the ones named, into docs/site/public/shots
+//   bun scripts/shots/shots.ts [name…]   all of them, or the ones named, into docs/public/shots
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Browser, type BrowserContextOptions, chromium, type Page } from "../../e2e/node_modules/playwright-core/index.mjs";
+import { type Browser, type BrowserContextOptions, chromium, type Page } from "../../e2e/node_modules/@playwright/test";
 import { type FakeGitHub, startGitHub } from "../../e2e/github.ts";
 import { type Nit, type Repo, startNit } from "../../e2e/nit.ts";
 import { SHOTS } from "./scenes.ts";
 import { CHANGES, type Change, cloneNit } from "./repo.ts";
 
-export const OUT = join(import.meta.dir, "../../docs/site/public/shots");
+export const OUT = join(import.meta.dir, "../../docs/public/shots");
 
 export type Size = { width: number; height: number };
 export const SIZE: Size = { width: 1160, height: 680 };

@@ -1,13 +1,12 @@
 import { type AsyncStorage, experimental_createQueryPersister } from "@tanstack/query-persist-client-core";
-import { type DataTag, keepPreviousData, QueryCache, QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { type DataTag, QueryCache, QueryClient, queryOptions } from "@tanstack/react-query";
 import { createStore, del, entries, get, set, type UseStore } from "idb-keyval";
-import { useEffect, useMemo } from "react";
 import { runWhenIdle, settledWithin } from "../lib/async";
 import { noop } from "../lib/lifecycle";
-import { lastSeen } from "../state/last-seen";
-import { type State, useStore } from "../state/state";
-import { type At, api, licenseQuery, remembered, type Waiting, waitingForYou } from "./api";
-import type { Draft, ImpactSymbol, Symbol as Sym } from "./types";
+import { loadBrowserKept } from "../lib/storage";
+import { type At, api, licenseQuery, remembered, waitingForYou } from "./api";
+import type { Waiting } from "./nit";
+import type { FileContents } from "./wire";
 
 /**
  * Server data the page reads, cached by TanStack Query; what a page needs before it draws is
@@ -51,8 +50,25 @@ const LOADED = { staleTime: 2_000 } as const;
  */
 const UNSAID = { retry: false, meta: { isUnsaid: true } } as const;
 
-/** How AI runs now, or what is missing (`api.aiRuns`): asked whenever a screen that needs AI shows. */
-export const aiRunsQuery = queryOptions({ queryKey: ["ai-runs"], queryFn: api.aiRuns, ...LIVE });
+/**
+ * How AI runs now, or what is missing (`api.aiRuns`): asked whenever a screen that needs AI shows.
+ * Settings loads it before it draws (`askForSettings`).
+ */
+export const aiRunsQuery = queryOptions({ queryKey: ["ai-runs"], queryFn: api.aiRuns, ...LOADED });
+
+/**
+ * What this browser keeps (`storage.ts`), read once a page: the root route (router.tsx) loads it
+ * before any page draws, so `useSuspenseQuery` has it at once. Never asked again, since every
+ * change goes through the one in memory, and not persisted: it is the store, not an answer.
+ */
+export const keptQuery = queryOptions({
+  queryKey: ["kept"],
+  queryFn: () => loadBrowserKept(),
+  staleTime: "static",
+  gcTime: Number.POSITIVE_INFINITY,
+  retry: false,
+  networkMode: "always", // nothing goes over the network
+});
 
 /** The reviews nit remembers and its version, for the Launchpad and Settings' repositories. */
 export const launchpadQuery = queryOptions({ ...remembered, ...LOADED });
@@ -90,6 +106,45 @@ export async function setWaiting(found: Waiting) {
 /** Both sides of a file's text at this version of the review. */
 export const fileQuery = (rev: string, path: string, prev?: string) =>
   queryOptions({ queryKey: ["file", rev, path, prev ?? ""], queryFn: () => api.file(path, prev), ...FIXED });
+
+/** The most files' text kept, in characters, for files no screen shows: a long read-through holds no more. */
+export const FILE_TEXT_KEPT = 64 * 1024 * 1024;
+
+/**
+ * Keeps the text of files read under `most` characters in all: past it, the text read longest ago
+ * goes, down to three quarters of it so a read-through doesn't sort the cache at every file. Text a
+ * screen shows stays. Each answer otherwise goes five minutes after its last use (TanStack's `gcTime`).
+ */
+export function boundFileText(client: QueryClient, most = FILE_TEXT_KEPT) {
+  const cache = client.getQueryCache();
+  const sizes = new Map<string, number>();
+  let total = 0;
+  const sizeOf = (data: unknown) => {
+    const text = data as FileContents | undefined;
+    return (text?.old?.length ?? 0) + (text?.new?.length ?? 0);
+  };
+  const trim = () => {
+    const kept = cache
+      .findAll({ queryKey: ["file"] })
+      .toSorted((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt);
+    for (const query of kept) {
+      if (total <= (most * 3) / 4) break;
+      if (query.getObserversCount() === 0) cache.remove(query);
+    }
+  };
+  return cache.subscribe((event) => {
+    if (event.query.queryKey[0] !== "file") return;
+    const was = sizes.get(event.query.queryHash) ?? 0;
+    const now = event.type === "removed" ? 0 : sizeOf(event.query.state.data);
+    if (now === was) return;
+    total += now - was;
+    if (now) sizes.set(event.query.queryHash, now);
+    else sizes.delete(event.query.queryHash);
+    if (total > most) trim();
+  });
+}
+
+boundFileText(queryClient);
 
 export const fileSizesQuery = (rev: string, path: string, prev?: string) =>
   queryOptions({ queryKey: ["sizes", rev, path, prev ?? ""], queryFn: () => api.fileSizes(path, prev), ...FIXED });
@@ -354,6 +409,7 @@ export const askForSettings = (review: string | null) =>
       queryClient.query(githubAccountQuery(review)),
       queryClient.query(claudeAuthQuery),
       queryClient.query(codexAuthQuery),
+      queryClient.query(aiRunsQuery),
       queryClient.query(agentsQuery),
       queryClient.query(languagesQuery(review)),
       ...(review ? [queryClient.query(learnedQuery(review))] : []),
@@ -365,77 +421,8 @@ export const askForSettings = (review: string | null) =>
 export const intelStatusQuery = (path: string | undefined) =>
   queryOptions({ queryKey: ["intel-status", path ?? ""], queryFn: () => api.intelStatus(path), ...LIVE });
 
-export type Outline = { new: Sym[] | null; old: Sym[] | null };
-const NONE: Outline = { new: null, old: null };
-
-/**
- * A file's outline, or undefined while it loads. One that can't be read is an empty outline
- * ("No outline for this file"), not a wait that never ends.
- */
-export function useOutline(path: string | undefined, prev?: string, withOld = true): Outline | undefined {
-  const rev = useStore((s) => s.rev);
-  const q = useQuery({ ...symbolsQuery(rev, path ?? "", prev, withOld), enabled: !!path });
-  return q.isError ? NONE : q.data;
-}
-
-/** The merge, rebase, cherry-pick or revert in progress, asked again when the tree changes. */
-export function useConflicts() {
-  const rev = useStore((s) => s.rev);
-  const stale = useStore((s) => s.stale);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new review version or a changed tree is when to ask again
-  useEffect(() => void queryClient.invalidateQueries({ queryKey: conflictsQuery.queryKey }), [rev, stale]);
-  return useQuery(conflictsQuery).data ?? undefined;
-}
-
-/** The co-review proposals as the rating's key reads them: each, and whether it was dismissed. */
-export const proposalsKey = (drafts: readonly Draft[]) =>
-  drafts
-    .filter((d) => d.proposal)
-    .map((d) => `${d.id}${d.proposal?.dismissed ? "-" : ""}`)
-    .join();
-
-/**
- * How much the change asks of its reviewer: undefined while it is being worked out, null when it
- * can't be. When the code moves, the last answer stands until the new one is in.
- */
-export function useRatingAnswer() {
-  const rev = useStore((s) => s.rev);
-  const proposals = useStore((s) => proposalsKey(s.drafts));
-  const q = useQuery({ ...ratingQuery(rev, proposals), placeholderData: keepPreviousData });
-  return q.isError ? null : q.data;
-}
-
-/** The same, for what has nothing to say until it is known. */
-export const useRating = () => useRatingAnswer() ?? undefined;
-
-/**
- * Whether the base may still be merged in: not for a pull request that was merged or closed. Not
- * before nit has heard of the pull request either: a warning that then goes away is worse than a
- * late one.
- */
-const takesBase = ({ github }: Pick<State, "github">) =>
-  !!github && (github.status !== "ready" || github.pr.state === "OPEN");
-
-/** What merging the base in would do; undefined until it is known, and when it won't be merged in. */
-export function useMergeCheck() {
-  const rev = useStore((s) => s.rev);
-  const takes = useStore(takesBase);
-  const isLoading = useStore((s) => s.data === null);
-  const { data } = useQuery({ ...mergeQuery(rev), enabled: !isLoading, placeholderData: keepPreviousData });
-  const merge = (isLoading ? lastSeen?.merge : data) ?? undefined;
-  return takes ? merge : undefined;
-}
-
-/** The same as `useMergeCheck`, for the file list's marks, which read the store when drawn. */
-export const mergeCheck = (s: Pick<State, "github" | "rev">) =>
-  takesBase(s) ? (latestAnswer(mergeQuery(s.rev).queryKey) ?? undefined) : undefined;
-
-/** The rating as `useRating` has it, for what is drawn outside React. */
-export const ratingNow = (s: Pick<State, "rev" | "drafts">) =>
-  latestAnswer(ratingQuery(s.rev, proposalsKey(s.drafts)).queryKey) ?? undefined;
-
 /** The answer to `queryKey` or, until it is in, the last one to the same question of an earlier version. */
-function latestAnswer<T>(queryKey: DataTag<string[], T, Error>): T | undefined {
+export function latestAnswer<T>(queryKey: DataTag<string[], T, Error>): T | undefined {
   const now = queryClient.getQueryState<T>(queryKey);
   if (now?.data !== undefined) return now.data;
   // It couldn't be had for this version: what an earlier one said is no answer to it.
@@ -445,19 +432,6 @@ function latestAnswer<T>(queryKey: DataTag<string[], T, Error>): T | undefined {
     .findAll({ queryKey: queryKey.slice(0, 1) })
     .toSorted((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0]?.state.data as T | undefined;
 }
-
-/** The declarations of `path` that lines outside the change still use, by name. */
-export function useImpact(path: string | undefined): Map<string, ImpactSymbol> | undefined {
-  const rev = useStore((s) => s.rev);
-  const q = useQuery({ ...impactQuery(rev), enabled: !!path });
-  return useMemo(() => {
-    const here = q.data?.symbols.filter((s) => s.path === path);
-    return here?.length ? new Map(here.map((s) => [s.name, s])) : undefined;
-  }, [q.data, path]);
-}
-
-/** The rating of the review as it is answered with. */
-export const ratingOf = (rev: string, drafts: readonly Draft[]) => ratingQuery(rev, proposalsKey(drafts));
 
 /** The commits page as it opens: the commits, what each changed, and the newest one's patch. */
 export const askForCommits = async (client: QueryClient, rev: string) => {

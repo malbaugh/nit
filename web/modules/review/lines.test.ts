@@ -2,11 +2,14 @@ import { expect, test } from "bun:test";
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import {
   changeAt,
+  changedLines,
   changeRuns,
   diffLineAt,
   firstInRange,
+  holdsLine,
   inTreeOrder,
   revertAt,
+  rowIndexOf,
   rows,
   rowsBetween,
   rowText,
@@ -247,4 +250,67 @@ test("rows are read once for a file, apart at its hunks and whole", () => {
   expect(rows(file).map((r) => r.line)).toEqual([3]);
   expect(rows(file, true)).toBe(rows(file, true));
   expect(rows(file, true).map((r) => r.line)).toEqual([1, 2, 3, 4]);
+});
+
+test("in a file of 100,000 changed lines a line is found by its number, and its text read without the rest", () => {
+  const n = 100_000;
+  const additionLines = Array.from({ length: n }, (_, i) => `new ${i + 1}\n`);
+  const deletionLines = Array.from({ length: n }, (_, i) => `old ${i + 1}\n`);
+  // Every other line changed: 50,000 hunks' worth of parts in one hunk.
+  const hunkContent = Array.from({ length: n / 2 }, (_, i) => [
+    { type: "context", lines: 1, additionLineIndex: 2 * i, deletionLineIndex: 2 * i },
+    { type: "change", deletions: 1, additions: 1, additionLineIndex: 2 * i + 1, deletionLineIndex: 2 * i + 1 },
+  ]).flat();
+  const file = {
+    name: "big.ts",
+    hunks: [{ deletionStart: 1, additionStart: 1, hunkContent }],
+    additionLines,
+    deletionLines,
+    isPartial: true,
+  } as unknown as FileDiffMetadata;
+  const all = rows(file);
+  expect(all.length).toBe(n + n / 2);
+  for (let line = 1; line <= n; line += 997) {
+    expect(all[rowIndexOf(all, { side: "additions", line })].line).toBe(line);
+    expect(textOfLines(file, "additions", line, line)).toBe(`new ${line}`);
+  }
+  expect(rowIndexOf(all, { side: "deletions", line: 1 })).toBe(-1);
+  expect(textOfLines(file, "deletions", 2, 4)).toBeNull();
+  expect(textOfLines(file, "deletions", 2, 2)).toBe("old 2");
+  const { added, removed } = changedLines(file);
+  expect([added.length, removed.length]).toEqual([n / 2, n / 2]);
+  expect(holdsLine(added, n)).toBe(true);
+  expect(holdsLine(added, n - 1)).toBe(false);
+});
+
+test("a 100,000-line file shown whole holds its hunks' rows once, and finds changes and selections by halving", () => {
+  const n = 100_000;
+  const additionLines = Array.from({ length: n }, (_, i) => `line ${i + 1}\n`);
+  // A one-line change every 1,000 lines: 100 hunks, the rest unchanged.
+  const hunks = Array.from({ length: n / 1000 }, (_, k) => {
+    const line = k * 1000 + 500;
+    return {
+      deletionStart: line,
+      additionStart: line,
+      hunkContent: [{ type: "change", deletions: 1, additions: 1, deletionLineIndex: k, additionLineIndex: line - 1 }],
+    };
+  });
+  const file = {
+    isPartial: false,
+    additionLines,
+    deletionLines: hunks.map((_, k) => `old ${k}\n`),
+    hunks,
+  } as unknown as FileDiffMetadata;
+  const atHunks = rows(file);
+  const whole = rows(file, true);
+  expect(whole.length).toBe(n + n / 1000);
+  const shared = new Set(atHunks);
+  expect(whole.filter((r) => shared.has(r)).length).toBe(atHunks.length);
+  expect(changeAt(whole, { side: "additions", line: n })).toEqual({ at: n / 1000, of: n / 1000 });
+  expect(changeAt(whole, { side: "additions", line: 1 })).toEqual({ at: 0, of: n / 1000 });
+  expect(changeAt(whole, { side: "additions", line: 50_500 })).toEqual({ at: 51, of: n / 1000 });
+  const [from, to] = [99_990, 99_999].map((line) => ({ side: "additions" as const, line }));
+  const picked = rowsBetween(file, true, from, to, "new");
+  expect(picked?.map((r) => rowText(file, r))).toEqual(Array.from({ length: 10 }, (_, i) => `line ${99_990 + i}`));
+  expect(textOfLines(file, "additions", 70_001, 70_002)).toBe("line 70001\nline 70002");
 });

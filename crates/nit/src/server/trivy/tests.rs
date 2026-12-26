@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::*;
-use nit_app::conf::Trivy;
+use nit_app::conf::settings::{Trivy, TrivySeverity};
 
 /// Trivy's SARIF, cut down: a vulnerability, two on one package's lines, a misconfiguration and
 /// a secret, each with the severity Trivy tags its rule with.

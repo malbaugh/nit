@@ -2,7 +2,8 @@ import { Debouncer } from "@tanstack/pacer/debouncer";
 import { disposablePacer } from "~/shared/lib/async";
 import { Emitter, type Event, onDom } from "~/shared/lib/event";
 import { Disposable } from "~/shared/lib/lifecycle";
-import type { At, PackagesProblem } from "~/shared/server/api";
+import type { At } from "~/shared/server/api";
+import type { PackagesProblem } from "~/shared/server/repo";
 import { createServiceId } from "~/shared/state/service";
 
 /**

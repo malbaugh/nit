@@ -1,74 +1,69 @@
-import { getState, type State, setState } from "./state/state";
+import { type Beside, getState, type Page, readyGitHub, type SettingsPage, type State, setState } from "./state/state";
 
-/** What the right pane shows, one at a time. */
-export type Pane = "outline" | "comments" | "ai" | "people";
-/** What the middle of the window shows. */
-export type Page = "overview" | "files" | "commits";
+/** What the right pane shows, one at a time: the outline when nothing else is beside the code. */
+export type Pane = "outline" | Beside;
 
-type Panes = Pick<State, "reviewOpen" | "agentOpen" | "peopleOpen">;
-export const paneOf = (s: Panes): Pane =>
-  s.reviewOpen ? "comments" : s.agentOpen ? "ai" : s.peopleOpen ? "people" : "outline";
-export const pageOf = (s: Pick<State, "prOpen" | "commitsOpen">): Page =>
-  s.prOpen ? "overview" : s.commitsOpen ? "commits" : "files";
+export const paneOf = (s: Pick<State, "beside">): Pane => s.beside ?? "outline";
 
 /** Whether the right pane is on screen. The outline is a file's, so it is there only beside one. */
 export const isRightPaneShown = (s: State) =>
   !s.focusMode &&
-  (s.reviewOpen ||
-    s.agentOpen ||
-    s.peopleOpen ||
+  (s.beside !== null ||
     ((s.narrow ? s.overlay === "outline" : s.outlineOpen) &&
-      pageOf(s) === "files" &&
+      s.page === "files" &&
       (s.files.length > 0 || s.browse !== null)));
 
+/**
+ * The store with one of the right pane's tabs shown, and the pane with it: out of focus mode, which
+ * hides it, and out of the conflict view, which has no panes. Every writer that opens a tab uses it.
+ */
+export const paneShown = (s: State, pane: Pane): Partial<State> => ({
+  beside: pane === "outline" ? null : pane,
+  focusMode: false,
+  overlay: s.narrow && pane === "outline" ? "outline" : null,
+  ...(pane === "outline" && !s.narrow ? { outlineOpen: true } : {}),
+  ...(s.view === "conflicts" ? { view: "review" as const } : {}),
+});
+
 /** Shows one of the right pane's tabs, and the pane with it. */
-export function showPane(pane: Pane) {
-  setState((s) => ({
-    reviewOpen: pane === "comments",
-    agentOpen: pane === "ai",
-    peopleOpen: pane === "people",
-    focusMode: false,
-    overlay: s.narrow && pane === "outline" ? "outline" : null,
-    ...(pane === "outline" && !s.narrow ? { outlineOpen: true } : {}),
-  }));
-}
+export const showPane = (pane: Pane) => setState((s) => paneShown(s, pane));
 
 /** Shows the right pane, or puts it away with whatever it shows. */
 export function toggleRightPane() {
-  if (!isRightPaneShown(getState())) return showPane(pageOf(getState()) === "files" ? "outline" : "comments");
-  setState((s) => ({
-    reviewOpen: false,
-    agentOpen: false,
-    peopleOpen: false,
-    overlay: null,
-    ...(s.narrow ? {} : { outlineOpen: false }),
-  }));
+  if (!isRightPaneShown(getState())) return showPane(getState().page === "files" ? "outline" : "comments");
+  setState((s) => ({ beside: null, overlay: null, ...(s.narrow ? {} : { outlineOpen: false }) }));
 }
 
 /** Goes to a page of the review. */
-export const showPage = (page: Page) =>
-  setState({ prOpen: page === "overview", commitsOpen: page === "commits", focusMode: false, overlay: null });
-
-/** Your comments in the right pane, or the pull request's page. */
-export const openSheet = (side: "review" | "pr") => (side === "review" ? showPane("comments") : showPage("overview"));
+export const showPage = (page: Page) => setState({ page, focusMode: false, overlay: null });
 
 /**
- * There is a pull request to submit to, or GitHub hasn't said yet whether there is one: the box then
- * opens once it has. A branch opened from its folder has no pull request here until GitHub answers.
+ * Where your review is submitted from: the box, for a pull request nit has read or one GitHub hasn't
+ * answered about yet (a branch opened from its folder has none here until it does); the Overview, which
+ * says why, for a pull request nit couldn't read; your comments on a branch without one.
  */
-export const canSubmit = ({ github, data }: Pick<State, "github" | "data">) =>
-  github ? github.status === "ready" : !!data?.web && (!!data.web.pr || data.web.kind === "github");
+export function placeToSubmit({ github, data }: Pick<State, "github" | "data">): "box" | "overview" | "comments" {
+  const isAwaited = !github && !!data?.web && (!!data.web.pr || data.web.kind === "github");
+  if (readyGitHub({ github }) || isAwaited) return "box";
+  const isUnread = !!data?.web?.pr || (github?.status === "unavailable" && !!github.unanswered);
+  return isUnread ? "overview" : "comments";
+}
 
-/** ⌘⇧↵: the box that submits your review; without a pull request to submit to, your comments. */
-export function toggleReview() {
+/** Goes where your review is submitted from; `toggle` closes the box or your comments when they are open. */
+export function openToSubmit(toggle = false) {
   const s = getState();
-  if (canSubmit(s)) setState({ submitOpen: !s.submitOpen });
-  else if (s.reviewOpen) toggleRightPane();
+  const place = placeToSubmit(s);
+  if (place === "box") setState({ submitOpen: toggle ? !s.submitOpen : true });
+  else if (place === "overview") showPage("overview");
+  else if (toggle && s.beside === "comments") toggleRightPane();
   else showPane("comments");
 }
 
-/**
- * Opens the box that submits your review, for a verdict picked elsewhere (the palette's Approve…).
- * A pull request nit can't read has no review to submit; its page says why.
- */
-export const openAtYourReview = () => (canSubmit(getState()) ? setState({ submitOpen: true }) : showPage("overview"));
+/** ⌘⇧↵: the box that submits your review, or where it says why there is none. */
+export const toggleReview = () => openToSubmit(true);
+
+/** The store with Settings open at `page`: for a service, which sets its own slice. */
+export const atSettings = (page: SettingsPage) => ({ settingsOpen: true, settingsPage: page });
+
+/** Opens Settings at `page` ("Sign in to GitHub" opens Connections). */
+export const openSettings = (page: SettingsPage) => setState(atSettings(page));

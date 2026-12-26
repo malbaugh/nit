@@ -1,4 +1,6 @@
-import type { Rating, RatingRisk } from "~/shared/server/types";
+import { oncePer } from "~/shared/lib/memo";
+import { count } from "~/shared/lib/words";
+import type { Rating, RatingRisk } from "~/shared/server/code";
 import { type ChangedFile, FEW, inOrder, type Kind, linesOf, type Part, partsOf } from "./change-parts";
 
 /** The order to read a change in: what can break first, the code by where it is, then what only needs a skim. */
@@ -51,27 +53,30 @@ export function stagesOf(files: readonly ChangedFile[]): Stage[] {
 }
 
 /** The file to read next: the first in that order you haven't viewed, of those the file list shows. */
-export function nextToRead(files: readonly ChangedFile[], isShown: (path: string) => boolean): string | null {
-  const next = stagesOf(files)
+export function nextToRead(stages: readonly Stage[], isShown: (path: string) => boolean): string | null {
+  const next = stages
     .flatMap((s) => (s.groups.length ? s.groups.flatMap((g) => g.files) : s.files))
     .find((f) => !f.viewed && isShown(f.path));
   return next?.path ?? null;
 }
 
+const risksByPath = oncePer((rating: Rating) => Map.groupBy(rating.risks, (r) => r.path));
+
+/** The rating's risks in the file at `path`, in the rating's order. */
+const risksAt = (rating: Rating, path: string): readonly RatingRisk[] => risksByPath(rating).get(path) ?? [];
+
 /** Why to look closely at a file, each reason with its number apart. */
 export function reasonsOf(f: ChangedFile, rating: Rating | undefined): { n: string; words: string }[] {
   // The rating names only what the most places use: the other files say how many.
-  const top = rating?.risks.find((r) => r.kind === "callers" && r.path === f.path && r.uses === f.uses);
+  const top = rating && risksAt(rating, f.path).find((r) => r.kind === "callers" && r.uses === f.uses);
   const what = top?.kind === "callers" ? `${top.name}${top.removed ? ", which is gone" : ""}` : "it";
   return [
     ...(f.isBackdated ? [{ n: "", words: "dated before the newest migration" }] : []),
-    ...(f.uses
-      ? [{ n: f.uses.toLocaleString("en"), words: `${f.uses === 1 ? "place uses" : "places use"} ${what}` }]
-      : []),
-    ...(f.untested ? [{ n: f.untested.toLocaleString("en"), words: "untested" }] : []),
+    ...(f.uses ? [{ n: count(f.uses), words: `${f.uses === 1 ? "place uses" : "places use"} ${what}` }] : []),
+    ...(f.untested ? [{ n: count(f.untested), words: "untested" }] : []),
   ];
 }
 
 /** Where a risk in this file is, so its row opens there and not at the top. */
 export const riskIn = (path: string, rating: Rating | undefined): RatingRisk | undefined =>
-  rating?.risks.find((r) => r.path === path && r.kind !== "found");
+  rating && risksAt(rating, path).find((r) => r.kind !== "found");

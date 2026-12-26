@@ -17,32 +17,37 @@ function plugin(nit: Nit, name: string, commands: string) {
 test("a command that can't reach its service says so in the status bar until it's dismissed", async ({
   nit,
   shop,
-  screen,
-  browser,
+  page,
 }) => {
   const tracker = plugin(
     nit,
     "tracker",
-    `{ id = "tracker.sync", title = "Sync issues", keys = "g y", run = function()
-		error(nit.error("offline", "The issue tracker didn't answer"))
-	end },`,
+    `{ id = "tracker.sync", title = "Sync issues", keys = "g y", run = (function()
+		local tries = 0
+		return function()
+			tries += 1
+			error(nit.error("offline", "No answer to try " .. tries))
+		end
+	end)() },`,
   );
   try {
     await shop.open({ "a.ts": "one\n" }, { "a.ts": "two\n" });
-    await expect(screen.getByText("two")).toBeVisible();
-    await browser.keyboard.press("g");
-    await browser.keyboard.press("y");
+    await expect(page.getByText("two")).toBeVisible();
+    await page.keyboard.press("g");
+    await page.keyboard.press("y");
 
-    const fault = screen.getByRole("button", { name: "Sync issues" });
+    const fault = page.getByRole("button", { name: "Sync issues" });
     await fault.click();
-    const popup = screen.getByRole("dialog", { name: "Can't reach Tracker" });
-    await expect(popup.getByText("The issue tracker didn't answer")).toBeVisible();
+    const popup = page.getByRole("dialog", { name: "Can't reach Tracker" });
+    await expect(popup.getByText("No answer to try 1")).toBeVisible();
 
     await popup.getByRole("button", { name: "Try again" }).click();
-    await expect(fault).toBeVisible();
-
-    await fault.click();
-    await screen.getByRole("dialog", { name: "Can't reach Tracker" }).getByRole("button", { name: "Dismiss" }).click();
+    // The first try's message stays in the bar until the second begins: opened then, it would go.
+    await expect(async () => {
+      if (await popup.isHidden()) await fault.click();
+      await expect(popup.getByText("No answer to try 2")).toBeVisible({ timeout: 1_000 });
+    }).toPass();
+    await popup.getByRole("button", { name: "Dismiss" }).click();
     await expect(fault).toBeHidden();
   } finally {
     tracker.remove();
@@ -52,8 +57,7 @@ test("a command that can't reach its service says so in the status bar until it'
 test("a command that crashes offers its log, and three crashes turn its plugin off until it's turned back on", async ({
   nit,
   shop,
-  screen,
-  browser,
+  page,
 }) => {
   const crashy = plugin(
     nit,
@@ -61,32 +65,32 @@ test("a command that crashes offers its log, and three crashes turn its plugin o
     `{ id = "crashy.go", title = "Go", run = function() local t = nil; return t.field end },`,
   );
   const runFromPalette = async () => {
-    await browser.keyboard.press("ControlOrMeta+k");
-    await browser.keyboard.type("Crashy: Go");
-    await browser.keyboard.press("Enter");
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.type("Crashy: Go");
+    await page.keyboard.press("Enter");
   };
   try {
     await shop.open({ "a.ts": "one\n" }, { "a.ts": "two\n" });
     await runFromPalette();
-    const fault = screen.getByRole("button", { name: "Go" });
+    const fault = page.getByRole("button", { name: "Go" });
     await fault.click();
-    const failed = screen.getByRole("dialog", { name: "Go failed" });
+    const failed = page.getByRole("dialog", { name: "Go failed" });
     await expect(failed.getByText(/^crashy\/plugin\.lua:\d+: attempt to index nil with 'field'$/)).toBeVisible();
     await failed.getByRole("button", { name: "Show the log" }).click();
     await expect(failed.getByText(/error crashy\.go crashy\/plugin\.lua:\d+: attempt to index nil/)).toBeVisible();
-    await browser.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
 
     await runFromPalette();
     await runFromPalette();
     await fault.click();
-    const stopped = screen.getByRole("dialog", { name: "Crashy stopped" });
+    const stopped = page.getByRole("dialog", { name: "Crashy stopped" });
     await expect(stopped.getByText("Crashy failed 3 times in a minute, so nit turned it off.")).toBeVisible();
     await stopped.getByRole("button", { name: "Turn back on" }).click();
     await expect(fault).toBeHidden();
 
     await runFromPalette();
     await fault.click();
-    await expect(screen.getByRole("dialog", { name: "Go failed" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Go failed" })).toBeVisible();
   } finally {
     crashy.remove();
   }
@@ -95,7 +99,7 @@ test("a command that crashes offers its log, and three crashes turn its plugin o
 test("nit --debug prints a run's lines, its effects and the page's span for it under one trace", async ({
   nit,
   shop,
-  browser,
+  page,
 }) => {
   const traced = plugin(
     nit,
@@ -108,9 +112,9 @@ test("nit --debug prints a run's lines, its effects and the page's span for it u
   await nit.debug(true);
   try {
     await shop.open({ "a.ts": "one\n" }, { "a.ts": "two\n" });
-    await browser.keyboard.press("ControlOrMeta+k");
-    await browser.keyboard.type("Traced: Open the issue");
-    await browser.keyboard.press("Enter");
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.type("Traced: Open the issue");
+    await page.keyboard.press("Enter");
 
     await expect.poll(() => nit.log()).toContain("span Plugins.run");
     const log = nit.log();

@@ -9,6 +9,7 @@ import {
 import DiffWorker from "@pierre/diffs/worker/worker.js?worker";
 import { type ReactNode, useEffect, useState } from "react";
 import { ISuggestionService } from "~/modules/comments/suggestion-service";
+import { HIGHLIGHTER, loadHighlighting } from "~/modules/highlight/ui/CodeBlock";
 import { HIGHLIGHT_AT_ONCE, lineDiffOf, withTokenDiff } from "~/modules/review/lines";
 import { neighboursOf } from "~/modules/review/viewed-service";
 import { settledWithin } from "~/shared/lib/async";
@@ -16,9 +17,8 @@ import { noop } from "~/shared/lib/lifecycle";
 import { queryClient, tokenDiffQuery } from "~/shared/server/query";
 import { useTheme } from "~/shared/services/theme-service";
 import { useService } from "~/shared/state/service";
-import { getState, useStore } from "~/shared/state/state";
+import { getState, type Style, useStore } from "~/shared/state/state";
 import { DIFF_CSS } from "../code-view";
-import { HIGHLIGHTER, loadHighlighting } from "./Code";
 
 // Pierre's worker from source, bundled by Vite, so nit's patch to Pierre reaches it too.
 /**
@@ -142,19 +142,22 @@ export function CodeProviders({ children }: { children: ReactNode }) {
   );
 }
 
+type Theme = Pick<ReturnType<typeof useTheme>, "darkThemeName" | "lightThemeName" | "resolvedColorScheme">;
+
+/** How a change shown inside something else is drawn: in the review's own colours, with no file header. */
+export const plainDiffOptions = ({ darkThemeName, lightThemeName, resolvedColorScheme }: Theme, diffStyle: Style) => ({
+  theme: { dark: darkThemeName, light: lightThemeName },
+  themeType: resolvedColorScheme,
+  diffStyle,
+  preferredHighlighter: HIGHLIGHTER,
+  diffIndicators: "bars" as const,
+  lineDiffType: "word-alt" as const,
+  hunkSeparators: "line-info-basic" as const,
+  disableFileHeader: true,
+  unsafeCSS: DIFF_CSS,
+});
+
 /** A change in one column, in the review's own colours, with nothing around it: one shown inside something else. */
 export function PlainDiff({ diff }: { diff: FileDiffMetadata }) {
-  const { darkThemeName, lightThemeName, resolvedColorScheme } = useTheme();
-  const options = {
-    theme: { dark: darkThemeName, light: lightThemeName },
-    themeType: resolvedColorScheme,
-    diffStyle: "unified" as const,
-    preferredHighlighter: HIGHLIGHTER,
-    diffIndicators: "bars" as const,
-    lineDiffType: "word-alt" as const,
-    hunkSeparators: "line-info-basic" as const,
-    disableFileHeader: true,
-    unsafeCSS: DIFF_CSS,
-  };
-  return <FileDiff fileDiff={diff} options={options} />;
+  return <FileDiff fileDiff={diff} options={plainDiffOptions(useTheme(), "unified")} />;
 }

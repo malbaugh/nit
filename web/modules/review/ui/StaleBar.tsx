@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 import { barOf, isReplyKey, newsPaths } from "~/modules/ai/agent-news";
 import { IAgentService } from "~/modules/ai/agent-service";
+import { basename, counted } from "~/shared/lib/words";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
 import { Button, ButtonKey, IconButton } from "~/ui/Button";
-import { basename } from "~/ui/files";
 import { Refresh, Xmark } from "~/ui/icons";
 import { Shimmer } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
@@ -53,7 +53,7 @@ function OutOfDate() {
       </span>
       <Button tone="primary" size="sm" className="rounded-chip" onClick={() => review.refreshFromCode()}>
         <Refresh width={14} height={14} />
-        Refresh <ButtonKey tone="primary">R</ButtonKey>
+        Refresh <ButtonKey tone="primary" action="reload" />
       </Button>
     </Bar>
   );
@@ -87,9 +87,7 @@ function AgentChangedFiles() {
     <span className="flex items-center gap-2 text-body text-ink-2">
       <Agent />
       <span className="@max-3xl/pane:hidden">Agent changed</span>
-      <span className="-ml-0.5 font-medium text-ink tabular-nums @max-3xl/pane:ml-0">
-        {count} {count === 1 ? "file" : "files"}
-      </span>
+      <span className="-ml-0.5 font-medium text-ink tabular-nums @max-3xl/pane:ml-0">{counted(count, "file")}</span>
     </span>
   );
 }
@@ -118,7 +116,7 @@ function AgentChanged() {
       <AgentChangedFiles />
       <span className="flex items-center">
         <Button tone="ghost" size="sm" onClick={() => agent.showAnswers()}>
-          Show {taken ? null : <ButtonKey>R</ButtonKey>}
+          Show {taken ? null : <ButtonKey action="agent-news" />}
         </Button>
         <IconButton label="Dismiss" size="sm" onClick={() => agent.dismissNews()}>
           <Xmark />

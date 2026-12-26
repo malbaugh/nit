@@ -1,35 +1,30 @@
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useMemo } from "react";
 import { IAgentService } from "~/modules/ai/agent-service";
 import { IJobService } from "~/modules/ai/job-service";
 import { CoReviewButton, ProChip, useProGate } from "~/modules/ai/ui/CoReviewButton";
 import { CoReviewLine } from "~/modules/ai/ui/CoReviewCard";
-import { baseLabel, baseName, otherThanPullRequest } from "~/modules/review/base-service";
+import { baseLabel, baseName, otherThanPullRequest } from "~/modules/review/base";
 import { textOfLines } from "~/modules/review/lines";
 import { INavigationService } from "~/modules/review/navigation-service";
-import { disposableTimeout } from "~/shared/lib/async";
-import type { AskThread, Draft, Side, Thread } from "~/shared/server/types";
+import { fileAt } from "~/modules/review/patch-files";
+import { basename, counted, folderOf } from "~/shared/lib/words";
+import type { Thread } from "~/shared/server/github";
+import type { AskThread, Draft, Side } from "~/shared/server/wire";
 import { IClipboardService } from "~/shared/services/notification-service";
+import { openSettings } from "~/shared/sheets";
 import { useService } from "~/shared/state/service";
-import { getState, setState, useStore } from "~/shared/state/state";
+import { getState, readyGitHub, setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { EmptyList } from "~/ui/EmptyState";
-import { basename, dirname } from "~/ui/files";
 import { ChatLines, Copy, EditPencil, Lock, Sparks, WarningTriangle } from "~/ui/icons";
 import { SidePanelBody } from "~/ui/SidePanel";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
+import { isYours, linesOf } from "../drafts";
 import { IDraftsService } from "../drafts-service";
 import { draftsAsMarkdown, splitLabel } from "../review";
+import { LABEL_TONE } from "./Card";
 
-const labelTone: Record<string, string> = {
-  blocking: "text-red-ink inset-ring inset-ring-red/45",
-  issue: "text-red-ink inset-ring inset-ring-red/45",
-  question: "text-accent-ink inset-ring inset-ring-accent/45",
-  suggestion: "text-green-ink inset-ring inset-ring-green/45",
-  praise: "text-green-ink inset-ring inset-ring-green/45",
-};
-
-const where = (d: Draft) =>
-  d.replyTo ? "Reply" : d.start === 0 ? "File" : d.start === d.end ? `${d.end}` : `${d.start}–${d.end}`;
+const where = (d: Draft) => (d.replyTo ? "Reply" : d.start === 0 ? "File" : linesOf(d));
 
 /** First line of a comment as plain text, for the list. */
 const preview = (body: string) =>
@@ -55,16 +50,14 @@ function copyAll(clipboard: IClipboardService) {
       drafts,
       files.map((f) => f.name),
     ),
-    `${drafts.length} ${drafts.length === 1 ? "comment" : "comments"} as Markdown`,
+    `${counted(drafts.length, "comment")} as Markdown`,
   );
 }
 
 /** Hands the comments to Claude instead of (or before) posting them. */
 function ApplyButton({ primary = false }: { primary?: boolean }) {
   const agentService = useService(IAgentService);
-  const count = useStore(
-    (s) => s.drafts.filter((d) => !d.replyTo && !d.proposal && (d.body.trim() || d.suggestion !== null)).length,
-  );
+  const count = useStore((s) => s.drafts.filter((d) => !d.replyTo && isYours(d)).length);
   const running = useStore((s) => s.agent?.state === "running");
   const gate = useProGate();
   return (
@@ -76,7 +69,7 @@ function ApplyButton({ primary = false }: { primary?: boolean }) {
             ? "Apply comments with AI"
             : "Write a comment first: AI makes the changes your comments ask for"
       }
-      keys="Mod+Shift+a"
+      action="agent-apply"
       side="top"
     >
       <Button
@@ -95,8 +88,11 @@ function ApplyButton({ primary = false }: { primary?: boolean }) {
 
 /** What GitHub and this checkout don't agree on, which decides where your comments land. */
 function Behind() {
-  const local = useStore((s) => (s.github?.status === "ready" ? s.github.local : null));
-  const isMoved = useStore((s) => s.github?.status === "ready" && s.github.local.headSha !== s.github.pr.headSha);
+  const local = useStore((s) => readyGitHub(s)?.local ?? null);
+  const isMoved = useStore((s) => {
+    const gh = readyGitHub(s);
+    return !!gh && gh.local.headSha !== gh.pr.headSha;
+  });
   const otherBase = useStore(otherThanPullRequest);
   const base = useStore((s) => s.data?.base ?? "");
   if (!(local?.dirty || isMoved || otherBase)) return null;
@@ -123,24 +119,9 @@ function Questions() {
     const order = new Map(files.map((f, i) => [f.name, i]));
     return asks.toSorted((a, b) => (order.get(a.path) ?? 1e9) - (order.get(b.path) ?? 1e9) || a.start - b.start);
   }, [asks, files]);
-  // Opened from the sidebar's questions button: start at them.
-  const questionsRef = useRef<HTMLElement>(null);
-  const at = useStore((s) => s.reviewAt);
-  useEffect(() => {
-    if (at !== "questions") return;
-    const scrolling = disposableTimeout(() => {
-      const el = questionsRef.current;
-      // Scroll the list itself: the nearest box around the questions that scrolls.
-      let box = el?.parentElement;
-      while (box && box.scrollHeight <= box.clientHeight) box = box.parentElement;
-      if (el && box) box.scrollTop = el.offsetTop - 12;
-      setState({ reviewAt: null });
-    }, 50);
-    return () => scrolling.dispose();
-  }, [at]);
   if (!questions.length) return null;
   return (
-    <section ref={questionsRef}>
+    <section>
       <div className="flex h-7 items-center gap-1.5 px-2 text-caption">
         <span className="font-medium text-ink">Your questions</span>
         <Tooltip label="Only you see these: they are never posted">
@@ -162,8 +143,7 @@ export function CommentsPane() {
   // A finding you dismissed is folded away in the code: it isn't part of what you are writing.
   const drafts = everyDraft.filter((d) => !d.proposal?.dismissed);
   const files = useStore((s) => s.files);
-  const gh = useStore((s) => s.github);
-  const pr = gh?.status === "ready" ? gh : null;
+  const pr = useStore(readyGitHub);
   // A sign-in is what is missing (not GitHub failing to answer, or a host nit doesn't read).
   const signedOut = useStore((s) => s.github?.status === "unavailable" && !!s.github.signedOut);
   // What AI proposed isn't a comment of yours until you accept it: counted apart, as the file list does.
@@ -197,7 +177,7 @@ export function CommentsPane() {
         </div>
         {groups.length || hasQuestions ? null : (
           <EmptyList title="No comments yet">
-            Press <Kbd k="c" bound /> on a line to start one.
+            Press <Kbd action="comment" /> on a line to start one.
             {pr ? " A review can approve or request changes without any." : null}
           </EmptyList>
         )}
@@ -228,7 +208,7 @@ export function CommentsPane() {
           <Copy />
         </IconButton>
         {signedOut ? (
-          <Button tone="ghost" size="sm" onClick={() => setState({ settingsOpen: true, settingsSection: "github" })}>
+          <Button tone="ghost" size="sm" onClick={() => openSettings("connections")}>
             Sign in to GitHub
           </Button>
         ) : null}
@@ -245,7 +225,7 @@ export function CommentsPane() {
 const FileHeading = ({ path }: { path: string }) => (
   <h3 className="flex h-7 items-center gap-1.5 px-2 text-caption" title={path}>
     <span className="shrink-0 font-medium text-ink">{basename(path)}</span>
-    <span className="min-w-0 truncate text-ink-3">{dirname(path).replace(/\/$/, "")}</span>
+    <span className="min-w-0 truncate text-ink-3">{folderOf(path)}</span>
   </h3>
 );
 
@@ -323,7 +303,7 @@ function DraftRow({ d, onOpen }: { d: Draft; onOpen: () => void }) {
     >
       {label ? (
         <span
-          className={`mr-1.5 inline-flex h-4.5 items-center rounded-chip px-1.5 align-[1px] text-micro font-medium ${labelTone[label] ?? "bg-selected text-ink-2"}`}
+          className={`mr-1.5 inline-flex h-4.5 items-center rounded-chip px-1.5 align-[1px] text-micro font-medium ${LABEL_TONE[label] ?? "bg-selected text-ink-2"}`}
         >
           {label}
         </span>
@@ -337,7 +317,7 @@ function DraftRow({ d, onOpen }: { d: Draft; onOpen: () => void }) {
 function ThreadRow({ t }: { t: Thread }) {
   const navigation = useService(INavigationService);
   const text = useStore((s) => {
-    const file = t.line !== null && !t.outdated ? s.files.find((f) => f.name === t.path) : undefined;
+    const file = t.line !== null && !t.outdated ? fileAt(s.files, t.path) : undefined;
     return file && t.line !== null ? textOfLines(file, t.side, t.line, t.line) : null;
   });
   const first = t.comments[0];

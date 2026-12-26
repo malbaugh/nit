@@ -3,10 +3,6 @@
 local raw = ...
 
 local ERR = { __tostring = function(e) return `{e.kind}: {e.message}` end }
-local KINDS = {
-	forbidden = true, not_found = true, rate_limited = true, offline = true,
-	unavailable = true, invalid = true, cancelled = true, failed = true,
-}
 
 local function fail(kind: string, message: string)
 	error(setmetatable({ kind = kind, message = message }, ERR), 3)
@@ -16,7 +12,7 @@ nit = {
 	plugin = function(spec) return spec end,
 	-- `error(nit.error("offline", "Linear didn't answer"))`: a fault nit shows by its kind.
 	error = function(kind: string, message: string?, extra: { retry_after: number? }?)
-		if not KINDS[kind] then
+		if not raw.known_kind(kind) then
 			fail("invalid", `nit.error: there's no kind "{kind}"`)
 		end
 		return setmetatable({

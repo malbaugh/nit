@@ -14,11 +14,8 @@ use crate::agent::{
     Access, AgentDriver, AgentEvent, AgentSession, Auth, Credential, Decision, FailureClass, Item,
     ItemKind, Probe, SessionConfig, Status, Turn,
 };
+use crate::rpc::{Frames, AUTH_REQUIRED, INTERNAL, INVALID, NO_METHOD};
 
-const INVALID: i64 = -32602;
-const NO_METHOD: i64 = -32601;
-const INTERNAL: i64 = -32603;
-const AUTH_REQUIRED: i64 = -32000;
 /// Sessions kept between turns; opening one more lets the oldest go, agent and all.
 const MAX_SESSIONS: usize = 8;
 
@@ -95,17 +92,16 @@ impl<W: AsyncWrite + Unpin> Server<'_, W> {
     }
 
     async fn answer(&mut self, id: &Value, result: Value) -> std::io::Result<()> {
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}))
-            .await
+        self.send(&Frames::ACP.answer(id, result)).await
     }
 
     async fn refuse(&mut self, id: &Value, code: i64, why: &str) -> std::io::Result<()> {
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": why}}))
-            .await
+        self.send(&Frames::ACP.refuse(id, code, why)).await
     }
 
     async fn update(&mut self, session: &str, update: Value) -> std::io::Result<()> {
-        self.send(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}))
+        let params = json!({"sessionId": session, "update": update});
+        self.send(&Frames::ACP.notify("session/update", params))
             .await
     }
 
@@ -270,7 +266,7 @@ impl<W: AsyncWrite + Unpin> Server<'_, W> {
                     .iter()
                     .map(|p| json!({"path": p}))
                     .collect();
-                self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+                let params = json!({
                     "sessionId": session,
                     "toolCall": {"toolCallId": request.id, "title": request.action, "locations": locations},
                     "options": [
@@ -278,8 +274,9 @@ impl<W: AsyncWrite + Unpin> Server<'_, W> {
                         {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
                         {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
                     ],
-                }}))
-                .await
+                });
+                self.send(&Frames::ACP.request(&json!(id), "session/request_permission", params))
+                    .await
             }
             Some(AgentEvent::Usage(_)) => Ok(()),
             Some(AgentEvent::Done(outcome)) => {

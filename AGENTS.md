@@ -16,13 +16,13 @@
 - A part of the page is a module, `web/modules/<name>/`: its state, services and logic at the top, and its components in `ui/`.
 - A file is named in kebab-case (`review-service.ts`), and a component's as the component is (`Peek.tsx`). The lint checks it.
 - Dates are read, said and compared in `web/shared/lib/date.ts`, with `@internationalized/date`; `Date.now()` is only a clock.
-- What can wait to be read is kept with `idb-keyval` (`web/shared/server/query.ts`). What the page draws from first, or must hold as a tab closes, stays in `localStorage`, which answers at once.
+- Browser storage goes through `web/shared/lib/storage.ts` only (Biome bans `localStorage` and `sessionStorage` elsewhere). What lasts between visits is in IndexedDB through `idb-keyval`, read once a page by `keptQuery`, which the root route's loader (`web/router.tsx`) loads before the page draws: a component reads it with `useSuspenseQuery(keptQuery)`, and what is made outside React is handed the loaded `Kept`. What is one tab's alone is in `sessionStorage`. The query cache has its own store (`web/shared/server/query.ts`).
 - What every module uses is in `web/shared/`: `state/` (the store), `server/` (calls and their types), `services/` (the page itself) and `lib/` (no nit in it). `web/ui/` has the pieces screens are drawn with, and `web/app/` the window that puts the modules together.
 - Import another folder or module with `~/`, as in `~/shared/state/state`, and a file of the same one with `./` or `../`.
 - Import from the file that has it: no index files, and no file that passes on another's exports.
 - `scripts/layers.ts` runs with `mise lint` and says which folder may import which.
 - A file holds one topic, not one function. Under about 50 lines it belongs in the file that uses it, its machine and its small components with it; past about 400, look for the second topic in it.
-- What stays small is loaded on its own (`menubar.tsx`), read by a script (`modules/docs/toc.ts`) or put in the place of a package (`modules/diff/no-shiki-langs.ts`).
+- What stays small is loaded on its own (`menubar.tsx`), read by a script (`ui/keys.ts`) or put in the place of a package (`modules/diff/no-shiki-langs.ts`).
 - What the first page needs doesn't go into a file that imports a part of Base UI it doesn't: that part then loads with every page.
 - Page tests run without a browser: `scripts/test-setup.ts` stands in for the window.
 

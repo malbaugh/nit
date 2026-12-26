@@ -1,14 +1,14 @@
-// The code in the site's animated examples (docs/site/src/components/demos): read off a real nit, so its
+// The code in the site's animated examples (docs/src/components/demos): read off a real nit, so its
 // lines, marks and colours are nit's own.
 //
-//   bun scripts/shots/code.ts   into docs/site/src/components/demos/code.json
+//   bun scripts/shots/code.ts   into docs/src/components/demos/code.json
 
 import { join } from "node:path";
-import { chromium, type Locator } from "../../e2e/node_modules/playwright-core/index.mjs";
+import { chromium, type Locator } from "../../e2e/node_modules/@playwright/test";
 import { CHANGES, mergePull5, NEXT_COMMIT } from "./repo.ts";
 import { onStage, type Stage } from "./shots.ts";
 
-const OUT = join(import.meta.dir, "../../docs/site/src/components/demos/code.json");
+const OUT = join(import.meta.dir, "../../docs/src/components/demos/code.json");
 
 /** A piece of a line: its colour's place in `palette`, its text, and 1 when it is what changed in the line. */
 type Piece = [color: number, text: string, isChanged?: 1];

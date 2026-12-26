@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
-import { Locked } from "~/shared/server/api";
-import type { Draft, Job } from "~/shared/server/types";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import { Effect } from "effect";
+import { Locked, NeedsGitHub, Unsure } from "~/shared/server/answers";
+import type { Draft, Job } from "~/shared/server/wire";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import { Store } from "~/shared/state/service";
 import type { State } from "~/shared/state/state";
 import { JobService } from "./job-service";
@@ -21,14 +23,7 @@ const job = (patch: Partial<Job>): Job =>
   }) as Job;
 
 function setUp(api: object = {}) {
-  const toasts: string[] = [];
-  const actions: (() => void)[] = [];
-  const manager = {
-    add: (t: { title: string; actionProps?: { onClick: () => void } }) => {
-      toasts.push(t.title);
-      if (t.actionProps) actions.push(t.actionProps.onClick);
-    },
-  } as unknown as ToastManager;
+  const { manager, titles: toasts, buttons: actions } = fakeToasts();
   const store = new Store<State>({ job: null, agentActivity: [], drafts: [], asks: [], files: [] } as unknown as State);
   const calls: string[] = [];
   const license = {
@@ -39,9 +34,9 @@ function setUp(api: object = {}) {
     store,
     api as never,
     new NotificationService(manager),
-    { loadReview: async () => void calls.push("reload"), getSelection: () => null, findAskAt: () => undefined },
+    { loadReview: async () => void calls.push("reload"), getSelection: () => null },
     {
-      focusDraft() {},
+      focusDraft: (id: string) => void calls.push(`focus ${id}`),
       startComment() {},
       updateDraft() {},
       replaceDraft: (next) => store.set((s) => ({ drafts: s.drafts.map((d) => (d.id === next.id ? next : d)) })),
@@ -71,18 +66,26 @@ test("an answer streams in while its job runs", () => {
 
 test("Community is told so, with a way to nit Pro, instead of an error", async () => {
   const { jobs, calls, toasts } = setUp({
-    guide: async () => {
-      throw new Locked("AI features are in nit Pro.", "community");
-    },
+    guide: () => Effect.fail(new Locked("AI features are in nit Pro.", "community")),
   });
   await jobs.guide();
   expect(calls).toEqual(["license"]);
   expect(toasts).toEqual(["AI features are in nit Pro."]);
 });
 
+test("a co-review nit didn't answer about isn't said to be refused: it may have started", async () => {
+  const { jobs, store, toasts, calls } = setUp({
+    coreview: () => Effect.fail(new Unsure({ asked: "POST /api/coreview", cause: null })),
+  });
+  await jobs.coreview();
+  expect(toasts).toEqual(["Couldn't start the co-review."]);
+  expect(calls).toEqual([]);
+  expect(store.get().job).toBeNull();
+});
+
 test("a job the live stream ended before its request answered stays ended", async () => {
   const { promise, resolve: answer } = Promise.withResolvers<{ job: Job }>();
-  const { jobs, store } = setUp({ guide: () => promise });
+  const { jobs, store } = setUp({ guide: () => Effect.promise(() => promise) });
   const started = jobs.guide();
   jobs.handleEvent({ type: "job", job: job({}) });
   jobs.handleEvent({ type: "job", job: job({ state: "failed", error: "boom" }) });
@@ -99,8 +102,8 @@ test("a co-review that finds nothing says what it read, and its toast opens the 
   await Promise.resolve();
   await Promise.resolve();
   expect(toasts).toEqual(["AI found nothing to raise · read 1 of 3 files"]);
-  actions[0]?.();
-  expect(store.get().agentOpen).toBe(true);
+  actions()[0]?.();
+  expect(store.get().beside).toBe("ai");
 });
 
 test("rules from past reviews read the review again, and their toast shows REVIEW.md, in the diff or not", async () => {
@@ -111,26 +114,22 @@ test("rules from past reviews read the review again, and their toast shows REVIE
   await Promise.resolve();
   expect(calls).toEqual(["reload"]);
   expect(toasts).toEqual(["Added 3 rules to REVIEW.md"]);
-  actions[0]?.();
+  actions()[0]?.();
   expect(calls).toEqual(["reload", "open REVIEW.md:1"]);
 });
 
 test("reading past reviews without a GitHub sign-in offers one", async () => {
   const { jobs, store, toasts, actions } = setUp({
-    learn: async () => {
-      throw new Error("Not signed in to GitHub. Sign in to read past reviews.");
-    },
+    learn: () => Effect.fail(new NeedsGitHub()),
   });
   await jobs.learn();
   expect(toasts).toEqual(["Reading the last 50 merged pull requests…", "Sign in to GitHub to read past reviews."]);
-  actions[0]?.();
-  expect(store.get()).toMatchObject({ settingsOpen: true, settingsSection: "github" });
+  actions()[0]?.();
+  expect(store.get()).toMatchObject({ settingsOpen: true, settingsPage: "connections" });
 });
 
 test("the co-review is its next finding in the code, and the AI panel once none waits", () => {
-  const focused: string[] = [];
-  const { jobs, store } = setUp();
-  Object.assign(Reflect.get(jobs, "_drafts"), { focusDraft: (id: string) => void focused.push(id) });
+  const { jobs, store, calls } = setUp();
   const finding = (id: string, start: number) => ({ id, path: "a.ts", start, end: start, proposal: {} });
   store.set({ files: [{ name: "a.ts" }], drafts: [finding("f2", 9), finding("f1", 2)] } as never);
   jobs.openCoReview();
@@ -138,11 +137,11 @@ test("the co-review is its next finding in the code, and the AI panel once none 
   jobs.openCoReview();
   store.set({ focused: "f2" });
   jobs.openCoReview();
-  expect(focused).toEqual(["f1", "f2", "f1"]);
-  expect(store.get().agentOpen).toBeFalsy();
+  expect(calls).toEqual(["focus f1", "focus f2", "focus f1"]);
+  expect(store.get().beside).not.toBe("ai");
   store.set({ drafts: [] });
   jobs.openCoReview();
-  expect(store.get().agentOpen).toBe(true);
+  expect(store.get().beside).toBe("ai");
 });
 
 test("a finding accepted is taken back by undo, unless you have changed it since", () => {
@@ -158,13 +157,13 @@ test("a finding accepted is taken back by undo, unless you have changed it since
   jobs.accept("a");
   expect(yours()).toEqual(["a"]);
   expect(toasts).toEqual(["Finding accepted"]);
-  actions.pop()?.();
+  actions().at(-1)?.();
   expect(yours()).toEqual([]);
 
   jobs.acceptAll();
   expect(toasts.slice(1)).toEqual(["All findings answered", "2 findings accepted"]);
   store.set((s) => ({ drafts: s.drafts.map((d) => (d.id === "b" ? { ...d, body: "my words" } : d)) }));
-  actions.at(-1)?.();
+  actions().at(-1)?.();
   expect(yours()).toEqual(["b"]);
 });
 
@@ -184,15 +183,25 @@ test("accepting some of the findings accepts only those, and doesn't say they're
 });
 
 test("a co-review started from the pull request panel shows its progress in the AI panel", async () => {
-  const { jobs, store } = setUp({ coreview: async () => ({ job: job({ kind: "review" }) }) });
-  store.set({ prOpen: true, reviewOpen: true } as Partial<State>);
+  const { jobs, store } = setUp({ coreview: () => Effect.succeed({ job: job({ kind: "review" }) }) });
+  store.set({ page: "overview", beside: "comments" } as Partial<State>);
   await jobs.coreview("risks");
   const s = store.get();
-  expect([s.agentOpen, s.prOpen, s.reviewOpen, s.job?.state]).toEqual([true, false, false, "running"]);
+  expect([s.beside, s.page, s.job?.state]).toEqual(["ai", "files", "running"]);
+});
+
+test("in focus mode, a co-review started or opened shows the AI panel, which focus mode would hide", async () => {
+  const { jobs, store } = setUp({ coreview: () => Effect.succeed({ job: job({ kind: "review" }) }) });
+  store.set({ focusMode: true });
+  await jobs.coreview();
+  expect([store.get().focusMode, store.get().beside]).toEqual([false, "ai"]);
+  store.set({ focusMode: true, beside: null });
+  jobs.openCoReview();
+  expect([store.get().focusMode, store.get().beside]).toEqual([false, "ai"]);
 });
 
 test("asking for a reading order shows the file list, where it arrives and its making is said", async () => {
-  const { jobs, store } = setUp({ guide: async () => ({ job: job({}) }) });
+  const { jobs, store } = setUp({ guide: () => Effect.succeed({ job: job({}) }) });
   store.set({ sidebar: false, narrow: false } as Partial<State>);
   await jobs.guide();
   expect(store.get().sidebar).toBe(true);
@@ -210,7 +219,7 @@ test("a reading order that finishes while the file list is closed says so, and S
   await Promise.resolve();
   await Promise.resolve();
   expect(toasts).toEqual(["Reading order ready"]);
-  actions[0]?.();
+  actions()[0]?.();
   expect(store.get().sidebar).toBe(true);
 });
 
@@ -232,10 +241,10 @@ test("Review on proposed comments answered meanwhile says they are all answered"
   await Promise.resolve();
   expect(toasts).toEqual(["AI proposed 1 comment"]);
   store.set({ drafts: [{ id: "a", proposal: null }] } as never);
-  actions[0]?.();
+  actions()[0]?.();
   expect(toasts).toEqual(["AI proposed 1 comment", "All findings answered"]);
-  actions[1]?.();
-  expect(store.get()).toMatchObject({ reviewOpen: true });
+  actions()[1]?.();
+  expect(store.get()).toMatchObject({ beside: "comments" });
 });
 
 test("a toast's panel opens over the review when the conflict view, which has no panels, is up", async () => {
@@ -245,16 +254,16 @@ test("a toast's panel opens over the review when the conflict view, which has no
   jobs.handleEvent({ type: "job", job: job({ kind: "review", state: "done" }) });
   await Promise.resolve();
   await Promise.resolve();
-  actions[0]?.();
-  expect(store.get()).toMatchObject({ view: "review", agentOpen: true });
+  actions()[0]?.();
+  expect(store.get()).toMatchObject({ view: "review", beside: "ai" });
 
-  store.set({ view: "conflicts", agentOpen: false } as Partial<State>);
+  store.set({ view: "conflicts", beside: null } as Partial<State>);
   jobs.openCoReview();
-  expect(store.get()).toMatchObject({ view: "review", agentOpen: true });
+  expect(store.get()).toMatchObject({ view: "review", beside: "ai" });
 
   const finding = { id: "f", path: "a.ts", start: 1, end: 1, body: "x", suggestion: null, proposal: {} } as Draft;
   store.set({ view: "conflicts", drafts: [finding] } as Partial<State>);
   jobs.accept("f");
-  actions.at(-2)?.(); // "Review 1", under the accepted finding's Undo
-  expect(store.get()).toMatchObject({ view: "review", reviewOpen: true });
+  actions().at(-2)?.(); // "Review 1", under the accepted finding's Undo
+  expect(store.get()).toMatchObject({ view: "review", beside: "comments" });
 });

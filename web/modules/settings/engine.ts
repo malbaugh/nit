@@ -1,4 +1,4 @@
-import type { AuthStatus, Prefs } from "~/shared/server/types";
+import type { AuthStatus, KeyProvider } from "~/shared/server/wire";
 
 export type Auth = AuthStatus | null;
 
@@ -19,54 +19,7 @@ export function authStatus(name: string, a: Auth, usingKey: boolean) {
     : { tone: "bg-orange", text: "Not signed in", ok: false };
 }
 
-/** Whether an API key has something to run on: a key saved for its provider, or a model server. */
-export function engineReady(p: Prefs, claude: Auth, codex: Auth) {
-  const anthropic = !!claude?.hasKey;
-  const openai = !!codex?.hasKey;
-  const server = !!p.nitUrl.trim();
-  if (p.nitProvider === "anthropic") return anthropic;
-  if (p.nitProvider === "openai") return openai;
-  if (p.nitProvider === "compatible") return server;
-  return anthropic || openai || server;
-}
-
-/**
- * What runs AI when nothing is picked: your subscription when Claude Code is signed in, else a
- * saved API key, else Claude Code (which then says to sign in). The server decides the same way.
- */
-export function runsWith(p: Prefs, claude: Auth, codex: Auth) {
-  if (p.reviewer !== "auto") return p.reviewer;
-  const signedIn = !!claude?.installed && !!claude.loggedIn && p.auth !== "apiKey";
-  return engineReady(p, claude, codex) && !signedIn ? "nit" : "claude";
-}
-
-export type Provider = Exclude<Prefs["nitProvider"], "auto">;
-
-/** Whose API a key runs on: the one picked, else the first that has something saved. */
-const providerOf = (p: Prefs, claude: Auth, codex: Auth): Provider =>
-  p.nitProvider !== "auto"
-    ? p.nitProvider
-    : claude?.hasKey
-      ? "anthropic"
-      : codex?.hasKey
-        ? "openai"
-        : p.nitUrl.trim()
-          ? "compatible"
-          : "anthropic";
-
-/**
- * The provider of the API key AI runs on, or null when it runs on a subscription. An agent set to
- * run on a key (a choice from before there was one way to) is an API key to the reader too.
- */
-export function keyProvider(p: Prefs, claude: Auth, codex: Auth): Provider | null {
-  const runs = runsWith(p, claude, codex);
-  if (runs === "nit") return providerOf(p, claude, codex);
-  if (runs === "claude" && p.auth === "apiKey") return "anthropic";
-  if (runs === "codex" && p.codexAuth === "apiKey") return "openai";
-  return null;
-}
-
-export const PROVIDERS: { value: Provider; label: string }[] = [
+export const PROVIDERS: { value: KeyProvider; label: string }[] = [
   { value: "anthropic", label: "Anthropic" },
   { value: "openai", label: "OpenAI" },
   { value: "compatible", label: "Another server" },

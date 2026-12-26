@@ -7,13 +7,6 @@ import { useService } from "~/shared/state/service";
 import { Button } from "~/ui/Button";
 import { Card, RepoPicker, Row, Section, useSettingsRepo } from "../../controls/layout";
 
-/** A switch nit didn't save, in a toast that offers to try again. */
-export const useSwitchNotSaved = () => {
-  const notifications = useService(INotificationService);
-  return (label: string, on: boolean, error: unknown, again: () => void) =>
-    notifications.error(`Couldn't turn ${on ? "on" : "off"} “${label}”`, { why: reasonOf(error), again });
-};
-
 /** What co-review has learned from the proposals dismissed in this repository, and a way to forget it. */
 export function Learned() {
   const { review } = useSettingsRepo();

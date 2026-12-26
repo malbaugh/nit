@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Rating } from "~/shared/server/types";
+import type { Rating } from "~/shared/server/code";
 import { areasLine, levelLabel, parts, readLine, riskChip, riskLine, riskWhy } from "./rating";
 
 const rating = (over: Partial<Rating> = {}): Rating => ({
@@ -14,6 +14,7 @@ const rating = (over: Partial<Rating> = {}): Rating => ({
   generated: 1210,
   areas: ["payments"],
   risks: [],
+  atRisk: [],
   ...over,
 });
 

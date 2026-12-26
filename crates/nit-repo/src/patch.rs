@@ -1,6 +1,6 @@
 //! git's patch for what a review changed, written here from git's objects instead of by git: the
 //! same text, one file per core at a time (13,166 files of Linux: 0.2 s, where one git run takes
-//! 2.4 s). git still lists the files and pairs renames (`git diff --raw -M`, [`listed`]); a file
+//! 2.4 s). git still lists the files and pairs renames (`git diff --raw -M`, [`crate::listing::listed`]); a file
 //! this can't write as git would is left to git ([`write`] gives `None` for it): a submodule, a
 //! changed mode or type, a file only the working tree has, a name git quotes, a diff driver
 //! nit has no pattern for.
@@ -10,157 +10,22 @@
 //! all but 10 of 11,531 files, where a closing brace lands one line apart. git's own runs are
 //! asked for histogram too ([`crate::git::PATCH`]), so every patch nit shows reads alike.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
+
+use crate::listing::Entry;
 
 use gix::bstr::ByteSlice;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use rayon::prelude::*;
 use regex::bytes::{Regex, RegexBuilder};
 
-/// One file of `git diff --raw -z -M --no-abbrev`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Entry<'a> {
-    pub old_mode: &'a str,
-    pub new_mode: &'a str,
-    pub old: &'a str,
-    pub new: &'a str,
-    /// The ids as git abbreviates them, from a listing without `--no-abbrev` ([`abbreviated`]).
-    pub old_short: &'a str,
-    pub new_short: &'a str,
-    /// `M`, `A`, `D`, `R`, `T`, `C`, `U` or `X`.
-    pub status: u8,
-    /// A rename's similarity, `087`, as git lists it.
-    pub score: &'a str,
-    /// The path before, and after: the same but for a rename or a copy.
-    pub from: &'a str,
-    pub to: &'a str,
-}
-
-/// The files of `git diff --raw -z -M --no-abbrev`, in git's order. `None` when a name isn't
-/// UTF-8 or the listing isn't one.
-pub(crate) fn listed(raw: &[u8]) -> Option<Vec<Entry<'_>>> {
-    let mut fields = raw.split(|&b| b == 0).filter(|f| !f.is_empty());
-    let mut entries = Vec::new();
-    while let Some(head) = fields.next() {
-        // ":<mode> <mode> <id> <id> <status><score>", then its path or a rename's two.
-        let head = std::str::from_utf8(head.strip_prefix(b":")?).ok()?;
-        let mut words = head.split(' ');
-        let (old_mode, new_mode, old, new, state) = (
-            words.next()?,
-            words.next()?,
-            words.next()?,
-            words.next()?,
-            words.next()?,
-        );
-        let status = *state.as_bytes().first()?;
-        let from = std::str::from_utf8(fields.next()?).ok()?;
-        let to = if matches!(status, b'R' | b'C') {
-            std::str::from_utf8(fields.next()?).ok()?
-        } else {
-            from
-        };
-        entries.push(Entry {
-            old_mode,
-            new_mode,
-            old,
-            new,
-            old_short: "",
-            new_short: "",
-            status,
-            score: &state[1..],
-            from,
-            to,
-        });
-    }
-    Some(entries)
-}
-
-/// The listing's ids as git abbreviates them, from the same listing without `--no-abbrev`: git's
-/// own lengths, unique among every object, where asking each id of gix reads the loose objects'
-/// folders each time (most of the time nit took to write Linux's patch). `None` when the two
-/// listings don't name the same files.
-pub(crate) fn abbreviated<'a>(full: &mut [Entry<'a>], short: &'a [u8]) -> Option<()> {
-    let short = listed(short)?;
-    if short.len() != full.len() {
-        return None;
-    }
-    for (e, s) in full.iter_mut().zip(short) {
-        if (e.from, e.to, e.status) != (s.from, s.to, s.status)
-            || !e.old.starts_with(s.old)
-            || !e.new.starts_with(s.new)
-        {
-            return None;
-        }
-        (e.old_short, e.new_short) = (s.old, s.new);
-    }
-    Some(())
-}
-
-/// The range's listings against the working tree (`full`, and `short` without `--no-abbrev`),
-/// from its listings against HEAD and from what the checkout changes against HEAD (`own`: `diff
-/// --raw -z --no-abbrev HEAD`), so git reads the checkout once and not three times. A file the
-/// checkout changed is listed without its new id, for git to write. `None` when the checkout adds
-/// or deletes a file, or changes one the range adds, deletes, renames or copies: renames could
-/// pair otherwise, so git lists the range against the checkout itself.
-pub(crate) fn with_checkout(full: &[u8], short: &[u8], own: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let own = listed(own)?;
-    if own.iter().any(|e| e.status != b'M') {
-        return None;
-    }
-    let changed: HashMap<&str, &Entry<'_>> = own.iter().map(|e| (e.to, e)).collect();
-    let (full, short) = (listed(full)?, listed(short)?);
-    if full.len() != short.len()
-        || full.iter().any(|e| {
-            e.status != b'M' && (changed.contains_key(e.from) || changed.contains_key(e.to))
-        })
-    {
-        return None;
-    }
-    let listed_too: HashSet<&str> = full.iter().map(|e| e.to).collect();
-    // git lists by path, a rename where its new path is: the checkout's files go where theirs do.
-    let mut only_own = own.iter().filter(|e| !listed_too.contains(e.to)).peekable();
-    let (mut whole, mut abbrev) = (Vec::new(), Vec::new());
-    let mut put = |e: &Entry<'_>, s: &Entry<'_>| {
-        if let Some(c) = changed.get(e.to) {
-            let unstored = "0".repeat(e.new.len().max(c.old.len()));
-            listing_line(&mut whole, e, c.new_mode, &unstored);
-            listing_line(&mut abbrev, s, c.new_mode, &unstored);
-        } else {
-            listing_line(&mut whole, e, e.new_mode, e.new);
-            listing_line(&mut abbrev, s, s.new_mode, s.new);
-        }
-    };
-    for (e, s) in full.iter().zip(&short) {
-        while let Some(o) = only_own.next_if(|o| o.to.as_bytes() < e.to.as_bytes()) {
-            put(o, o);
-        }
-        put(e, s);
-    }
-    for o in only_own {
-        put(o, o);
-    }
-    Some((whole, abbrev))
-}
-
-/// One file of a `--raw -z` listing, with `new_mode` and `new` in place of its own.
-fn listing_line(out: &mut Vec<u8>, e: &Entry<'_>, new_mode: &str, new: &str) {
-    let head = format!(
-        ":{} {new_mode} {} {new} {}{}",
-        e.old_mode,
-        e.old,
-        char::from(e.status),
-        e.score
-    );
-    out.extend_from_slice(head.as_bytes());
-    out.push(0);
-    out.extend_from_slice(e.from.as_bytes());
-    out.push(0);
-    if matches!(e.status, b'R' | b'C') {
-        out.extend_from_slice(e.to.as_bytes());
-        out.push(0);
-    }
+/// The first line of a file's part of a patch, as nit asks git to write it: `a/` and `b/`, names
+/// never quoted.
+pub(crate) fn header(from: &str, to: &str) -> String {
+    format!("diff --git a/{from} b/{to}")
 }
 
 /// What a path's `diff` attribute says, from `git check-attr diff`: nothing, `diff`, `-diff`,
@@ -173,22 +38,13 @@ pub(crate) type Head = (String, Vec<u8>);
 pub(crate) type Starts = HashMap<String, Arc<[u8]>>;
 
 /// Each entry's part of the patch, as git writes it with nit's options ([`crate::git::PATCH`]),
-/// or `None` where git must write it. Run on every core: call it off the async threads. The start
-/// of each file it read is kept for [`heads`].
+/// or `None` where git must write it. Run on every core: call it off the async threads.
 #[cfg(test)]
 pub(crate) fn write(root: &Path, entries: &[Entry<'_>], drivers: &Drivers) -> Vec<Option<Vec<u8>>> {
     let Some(how) = how(root) else {
         return vec![None; entries.len()];
     };
-    let written = write_each(root, &how, entries, drivers, |part| part, |_| true);
-    let starts = written
-        .iter()
-        .flatten()
-        .filter_map(|(_, start)| start.clone())
-        .map(|(path, start)| (path, Arc::from(start)))
-        .collect();
-    keep_heads(root, starts);
-    written
+    write_each(root, &how, entries, drivers, |part| part, |_| true)
         .into_iter()
         .map(|w| w.map(|(part, _)| part))
         .collect()
@@ -198,13 +54,6 @@ pub(crate) fn write(root: &Path, entries: &[Entry<'_>], drivers: &Drivers) -> Ve
 /// as the repository kept open was opened with it.
 pub(crate) fn how(root: &Path) -> Option<Arc<How>> {
     crate::git::repo(root).map(|r| Arc::new(How::of(&r)))
-}
-
-/// The starts of the files a patch of `root` read, for [`heads`].
-pub(crate) fn keep_heads(root: &Path, starts: Starts) {
-    if let Ok(mut kept) = HEADS.lock() {
-        kept.insert(root.to_owned(), Arc::new(starts));
-    }
 }
 
 /// The `wanted` entries' parts, as [`write`] writes them, each handed to `keep` on the core that
@@ -315,16 +164,6 @@ impl Owned {
 
 /// How much of a file's start is kept: what the categories read for a generated header.
 pub(crate) const HEAD_BYTES: usize = 600;
-
-/// The start of each file the last patch of each repository wrote, as committed or staged: read
-/// once, for the patch, and not again for the categories.
-static HEADS: LazyLock<std::sync::Mutex<HashMap<std::path::PathBuf, Arc<Starts>>>> =
-    LazyLock::new(Default::default);
-
-/// The starts of the files the last patch of `root` wrote, by path.
-pub(crate) fn heads(root: &Path) -> Option<Arc<Starts>> {
-    HEADS.lock().ok()?.get(root).cloned()
-}
 
 /// What the repository's config asks of a patch.
 pub(crate) struct How {
@@ -774,50 +613,32 @@ fn written(
     }
 
     let mut out = Vec::with_capacity(before.len().max(after.len()) / 4 + 128);
-    let line = |out: &mut Vec<u8>, text: &str| {
-        out.extend_from_slice(text.as_bytes());
-        out.push(b'\n');
-    };
-    line(&mut out, &format!("diff --git a/{} b/{}", e.from, e.to));
+    // Written straight into the part: a big list writes these lines for 100,000 files.
+    let _ = writeln!(out, "diff --git a/{} b/{}", e.from, e.to);
     if e.status == b'R' {
         let score = e.score.trim_start_matches('0');
-        line(
-            &mut out,
-            &format!(
-                "similarity index {}%",
-                if score.is_empty() { "0" } else { score }
-            ),
-        );
-        line(&mut out, &format!("rename from {}", e.from));
-        line(&mut out, &format!("rename to {}", e.to));
+        let score = if score.is_empty() { "0" } else { score };
+        let _ = writeln!(out, "similarity index {score}%");
+        let _ = writeln!(out, "rename from {}\nrename to {}", e.from, e.to);
         if e.old == e.new {
             return Some(out);
         }
     }
     if added {
-        line(&mut out, &format!("new file mode {}", e.new_mode));
+        let _ = writeln!(out, "new file mode {}", e.new_mode);
     } else if deleted {
-        line(&mut out, &format!("deleted file mode {}", e.old_mode));
+        let _ = writeln!(out, "deleted file mode {}", e.old_mode);
     }
     if e.old_short.is_empty() || e.new_short.is_empty() {
         return None;
     }
-    let ids = format!("index {}..{}", e.old_short, e.new_short);
-    if added || deleted {
-        line(&mut out, &ids);
-    } else {
-        line(&mut out, &format!("{ids} {}", e.old_mode));
+    let _ = write!(out, "index {}..{}", e.old_short, e.new_short);
+    if !added && !deleted {
+        let _ = write!(out, " {}", e.old_mode);
     }
-    let a = if added {
-        "/dev/null".to_owned()
-    } else {
-        format!("a/{}", e.from)
-    };
-    let b = if deleted {
-        "/dev/null".to_owned()
-    } else {
-        format!("b/{}", e.to)
-    };
+    out.push(b'\n');
+    let a = if added { NULL } else { Name("a/", e.from) };
+    let b = if deleted { NULL } else { Name("b/", e.to) };
     // The file before's driver names the hunks, as in git; the one after's when it has none.
     let func = if added || !matches!(*func_old, Func::Patterns(_)) {
         &func_new
@@ -825,8 +646,21 @@ fn written(
         &func_old
     };
     let binary = is_binary(&before, &func_old) || is_binary(&after, &func_new);
-    lines(&mut out, how, [&a, &b], [&before, &after], binary, func);
+    lines(&mut out, how, [a, b], [&before, &after], binary, func);
     Some(out)
+}
+
+/// A side's name in a part's `---`/`+++` lines: `a/` or `b/` and the path, or [`NULL`].
+#[derive(Clone, Copy)]
+struct Name<'a>(&'static str, &'a str);
+
+/// The side a file added or deleted doesn't have.
+const NULL: Name<'static> = Name("", "/dev/null");
+
+impl std::fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", self.0, self.1)
+    }
 }
 
 /// Text git calls binary: a driver's word, or a NUL byte near its start.
@@ -839,25 +673,20 @@ fn is_binary(bytes: &[u8], func: &Func) -> bool {
 fn lines(
     out: &mut Vec<u8>,
     how: &How,
-    [a, b]: [&str; 2],
+    [a, b]: [Name<'_>; 2],
     [before, after]: [&[u8]; 2],
     binary: bool,
     func: &Func,
 ) {
-    let mut line = |text: &str| {
-        out.extend_from_slice(text.as_bytes());
-        out.push(b'\n');
-    };
     if binary {
-        line(&format!("Binary files {a} and {b} differ"));
+        let _ = writeln!(out, "Binary files {a} and {b} differ");
         return;
     }
     // An empty file added or deleted has no lines to show, and git writes no `---`/`+++`.
     if before.is_empty() && after.is_empty() {
         return;
     }
-    line(&format!("--- {a}"));
-    line(&format!("+++ {b}"));
+    let _ = writeln!(out, "--- {a}\n+++ {b}");
     hunks(before, after, how, func, out);
 }
 
@@ -937,17 +766,16 @@ fn added(
     let id = gix::objs::compute_hash(r.object_hash(), gix::objs::Kind::Blob, &bytes).ok()?;
     let none = gix::ObjectId::null(r.object_hash());
     let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 16 + 128);
-    let header = format!(
-        "diff --git a/{path} b/{path}\nnew file mode {mode}\nindex {}..{}\n",
+    let _ = writeln!(
+        out,
+        "diff --git a/{path} b/{path}\nnew file mode {mode}\nindex {}..{}",
         short(r, &none, width)?,
         short(r, &id, width)?,
     );
-    out.extend_from_slice(header.as_bytes());
-    let b = format!("b/{path}");
     lines(
         &mut out,
         how,
-        ["/dev/null", &b],
+        [NULL, Name("b/", path)],
         [&[], &bytes],
         binary,
         &DEFAULT,
@@ -994,8 +822,6 @@ fn short(r: &gix::Repository, id: &gix::oid, width: usize) -> Option<String> {
 
 /// The hunks between two texts, as git writes them.
 fn hunks(before: &[u8], after: &[u8], how: &How, func: &Func, out: &mut Vec<u8>) {
-    let old: Vec<&[u8]> = before.lines_with_terminator().collect();
-    let new: Vec<&[u8]> = after.lines_with_terminator().collect();
     let input = InternedInput::new(
         imara_diff::sources::byte_lines(before),
         imara_diff::sources::byte_lines(after),
@@ -1003,7 +829,11 @@ fn hunks(before: &[u8], after: &[u8], how: &How, func: &Func, out: &mut Vec<u8>)
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
     let changes: Vec<imara_diff::Hunk> = diff.hunks().collect();
-    let (c, old_len) = (how.context, u32::try_from(old.len()).unwrap_or(u32::MAX));
+    // Each line read back through the diff's own tokens: the same bytes as the text's line.
+    let old = |k: u32| input.interner[input.before[k as usize]];
+    let new = |k: u32| input.interner[input.after[k as usize]];
+    let old_len = u32::try_from(input.before.len()).unwrap_or(u32::MAX);
+    let c = how.context;
     let print = |out: &mut Vec<u8>, sign: u8, l: &[u8]| {
         out.push(sign);
         out.extend_from_slice(l);
@@ -1028,13 +858,14 @@ fn hunks(before: &[u8], after: &[u8], how: &How, func: &Func, out: &mut Vec<u8>)
         let (n0, n1) = (f.after.start - lead, l.after.end + trail);
         // The nearest line above the hunk that names a function, as far up as the last search.
         let top = o0 as usize;
-        if let Some(found) = (searched..top).rev().find_map(|k| func.name(old[k])) {
+        if let Some(found) = (searched..top)
+            .rev()
+            .find_map(|k| func.name(input.interner[input.before[k]]))
+        {
             named = Some(found);
         }
         searched = top;
-        out.extend_from_slice(
-            format!("@@ -{} +{} @@", range(o0, o1 - o0), range(n0, n1 - n0)).as_bytes(),
-        );
+        let _ = write!(out, "@@ -{} +{} @@", Range(o0, o1 - o0), Range(n0, n1 - n0));
         if let Some(name) = named.filter(|n| !n.is_empty()) {
             out.push(b' ');
             out.extend_from_slice(name);
@@ -1043,31 +874,36 @@ fn hunks(before: &[u8], after: &[u8], how: &How, func: &Func, out: &mut Vec<u8>)
         let mut at = o0;
         for h in &changes[first..=i] {
             for k in at..h.before.start {
-                print(out, b' ', old[k as usize]);
+                print(out, b' ', old(k));
             }
             for k in h.before.clone() {
-                print(out, b'-', old[k as usize]);
+                print(out, b'-', old(k));
             }
             for k in h.after.clone() {
-                print(out, b'+', new[k as usize]);
+                print(out, b'+', new(k));
             }
             at = h.before.end;
         }
         for k in at..o1 {
-            print(out, b' ', old[k as usize]);
+            print(out, b' ', old(k));
         }
         i += 1;
     }
 }
 
 /// A hunk's range as git writes it: `start,len`, just `start` for one line, and for no lines the
-/// line before.
-fn range(start: u32, len: u32) -> String {
-    let first = if len == 0 { start } else { start + 1 };
-    if len == 1 {
-        first.to_string()
-    } else {
-        format!("{first},{len}")
+/// line before. Its start and length.
+struct Range(u32, u32);
+
+impl std::fmt::Display for Range {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Range(start, len) = *self;
+        let first = if len == 0 { start } else { start + 1 };
+        if len == 1 {
+            write!(f, "{first}")
+        } else {
+            write!(f, "{first},{len}")
+        }
     }
 }
 
@@ -1076,15 +912,17 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+    use crate::assemble::tracked_patch;
     use crate::git::tests::{git, repo};
-    use crate::git::{run, tracked_patch, PATCH};
+    use crate::git::{run, PATCH};
+    use crate::listing::{abbreviated, listed, with_checkout};
 
     /// git's own patch of the tracked files against `base`, and nit's, by each file's first line.
     async fn both(root: &Path, base: &str) -> (Vec<u8>, Vec<u8>) {
         let mut args: Vec<&str> = PATCH.to_vec();
         args.extend(["-M", base]);
         let gits = run(root, &args).await.unwrap().stdout;
-        (gits, tracked_patch(root, &args).await)
+        (gits, tracked_patch(root, base).await)
     }
 
     fn write_all(root: &Path, files: &[(&str, &[u8])]) {
@@ -1231,7 +1069,7 @@ mod tests {
         .stdout;
         let entries = listed(&raw).unwrap();
         let paths: Vec<String> = entries.iter().map(|e| e.to.to_owned()).collect();
-        let drivers: Drivers = crate::categories::check_attr(root, &paths, &["diff"])
+        let drivers: Drivers = crate::git::check_attr(root, &paths, &["diff"])
             .await
             .into_iter()
             .filter_map(|(p, mut a)| Some((p, a.remove("diff")?)))
@@ -1453,7 +1291,7 @@ mod tests {
         args.extend(["-M", "main"]);
         let gits = String::from_utf8(run(root, &args).await.unwrap().stdout).unwrap();
         let parts = crate::review_patch::parts_of(&gits);
-        let files = crate::git::review_patch(root, "main", false).await;
+        let files = crate::assemble::review_patch(root, "main", false).await;
         assert_eq!(files.files().len(), parts.len());
         // Asked for out of order, a few at a time, as a page asks.
         let at: Vec<usize> = (0..parts.len()).rev().collect();
@@ -1472,10 +1310,10 @@ mod tests {
         assert_eq!(files.whole().await.as_str(), gits);
 
         // The same files read again have the same fingerprint, and another once a file changes.
-        let again = crate::git::review_patch(root, "main", false).await;
+        let again = crate::assemble::review_patch(root, "main", false).await;
         assert_eq!(again.rev(), files.rev());
         write_all(root, &[("edited.txt", b"after, again\n")]);
-        let edited = crate::git::review_patch(root, "main", false).await;
+        let edited = crate::assemble::review_patch(root, "main", false).await;
         assert_ne!(edited.rev(), files.rev());
         git(root, &["commit", "-qam", "edited"]);
         write_all(
@@ -1488,13 +1326,13 @@ mod tests {
             )],
         );
         git(root, &["commit", "-qam", "a.c again"]);
-        let committed = crate::git::review_patch(root, "main", false).await;
+        let committed = crate::assemble::review_patch(root, "main", false).await;
         assert_ne!(committed.rev(), edited.rev());
 
         // Read again with the rows of the last list: only a.c's part is written anew.
         let gits = String::from_utf8(run(root, &args).await.unwrap().stdout).unwrap();
         let parts = crate::review_patch::parts_of(&gits);
-        let again = crate::git::review_patch(root, "main", false).await;
+        let again = crate::assemble::review_patch(root, "main", false).await;
         assert_eq!(again.rev(), committed.rev());
         assert_eq!(again.whole().await.as_str(), gits);
         for (git, nit) in parts.iter().zip(again.files()) {
@@ -1515,7 +1353,7 @@ mod tests {
             .filter(|f| !f.is_empty())
             .map(str::to_owned)
             .collect();
-        let mut attributes = crate::categories::check_attr(root, &files, &ADDED_ATTRIBUTES).await;
+        let mut attributes = crate::git::check_attr(root, &files, &ADDED_ATTRIBUTES).await;
         let asked: Vec<(String, HashMap<String, String>)> = files
             .iter()
             .map(|f| (f.clone(), attributes.remove(f).unwrap_or_default()))
@@ -1869,14 +1707,14 @@ mod tests {
         args.extend(["-M", "main"]);
         let gits = String::from_utf8(run(root, &args).await.unwrap().stdout).unwrap();
 
-        let first = crate::git::review_patch(root, "main", false).await;
+        let first = crate::assemble::review_patch(root, "main", false).await;
         assert_eq!(first.whole().await.as_str(), gits);
-        assert_eq!(crate::git::tests::written(root), 40);
+        assert_eq!(crate::assemble::tests::written(root), 40);
         crate::kept::flush();
 
-        crate::git::tests::restart(root);
-        let again = crate::git::review_patch(root, "main", false).await;
-        assert_eq!(crate::git::tests::written(root), 40);
+        crate::assemble::tests::restart(root);
+        let again = crate::assemble::review_patch(root, "main", false).await;
+        assert_eq!(crate::assemble::tests::written(root), 40);
         assert_eq!(again.rev(), first.rev());
         assert_eq!(again.whole().await.as_str(), gits);
         for (part, nit) in crate::review_patch::parts_of(&gits)
@@ -2096,10 +1934,14 @@ mod tests {
         let gits = run(root, &args).await.unwrap().stdout;
         let git_took = t.elapsed();
         let t = std::time::Instant::now();
-        let split = crate::git::by_git(root, &args).await;
+        let compared = crate::assemble::Compared {
+            base,
+            ignore_space: false,
+        };
+        let split = crate::assemble::by_git(root, compared).await;
         let split_took = t.elapsed();
         let t = std::time::Instant::now();
-        let nits = tracked_patch(root, &args).await;
+        let nits = tracked_patch(root, base).await;
         let nit_took = t.elapsed();
         assert_eq!(split.len(), gits.len());
         let split = |p: &[u8]| -> Vec<Vec<u8>> {
@@ -2130,5 +1972,46 @@ mod tests {
             std::fs::write(out.join(format!("{i}-nit.txt")), b).unwrap();
         }
         assert!(differ.is_empty() && g.len() == n.len());
+    }
+
+    #[test]
+    fn a_long_file_with_scattered_changes_has_a_hunk_for_each() {
+        let how = How {
+            context: 3,
+            between: 0,
+            funcs: HashMap::new(),
+            drivers: String::new(),
+            crlf: false,
+            big: u64::MAX,
+        };
+        let before: String = (0..200_000).fold(String::new(), |mut out, i| {
+            let _ = writeln!(out, "line {i}");
+            out
+        });
+        let after: String = (0..200_000).fold(String::new(), |mut out, i| {
+            let _ = writeln!(
+                out,
+                "line {i}{}",
+                if i % 1_000 == 500 { " changed" } else { "" }
+            );
+            out
+        });
+        let mut out = Vec::new();
+        hunks(
+            before.as_bytes(),
+            after.as_bytes(),
+            &how,
+            &DEFAULT,
+            &mut out,
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            text.matches("\n@@ ").count() + usize::from(text.starts_with("@@ ")),
+            200
+        );
+        // Like git, the hunk header names the last line before it that starts with a letter.
+        assert!(text.starts_with("@@ -498,7 +498,7 @@ line 496\n line 497\n"));
+        assert!(text.contains("\n-line 199500\n+line 199500 changed\n line 199501\n"));
+        assert_eq!(text.lines().count(), 200 * (1 + 3 + 2 + 3));
     }
 }

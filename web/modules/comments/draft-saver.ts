@@ -2,20 +2,11 @@ import { AsyncRetryer } from "@tanstack/pacer/async-retryer";
 import { Debouncer } from "@tanstack/pacer/debouncer";
 import type { DraftsInFlight } from "~/modules/review/review-service";
 import { type IDisposable, noop } from "~/shared/lib/lifecycle";
+import type { Kept } from "~/shared/lib/storage";
 import type { api } from "~/shared/server/api";
-import type { Draft } from "~/shared/server/types";
+import type { Draft } from "~/shared/server/wire";
 import type { IStore } from "~/shared/state/service";
 import type { State } from "~/shared/state/state";
-
-/** Where drafts are kept until the server has them (browser storage), so a test can give its own. */
-export type DraftBackups = Pick<Storage, "getItem" | "setItem" | "removeItem"> & { keys(): string[] };
-
-export const browserDraftBackups = (): DraftBackups => ({
-  getItem: (key) => localStorage.getItem(key),
-  setItem: (key, value) => localStorage.setItem(key, value),
-  removeItem: (key) => localStorage.removeItem(key),
-  keys: () => Object.keys(localStorage),
-});
 
 /** The store's fields the saver writes (saving marks) and reads (the drafts as they stand, the repo). */
 export type DraftSaverSlice = Pick<State, "drafts" | "saving" | "data">;
@@ -39,28 +30,23 @@ export class DraftSaver implements IDisposable {
     private readonly _state: IStore<DraftSaverSlice>,
     private readonly _saveDraft: (typeof api)["saveDraft"],
     private readonly _inFlight: { unsaved: Set<string>; deleted: Set<string> } & DraftsInFlight,
-    private readonly _backups: DraftBackups,
+    private readonly _backups: Kept,
   ) {}
 
   /** The backups left for this review, newest edit or not: the drafts service decides what to keep. */
   readBackups(): { key: string; draft: Draft | null }[] {
-    let keys: string[] = [];
-    try {
-      keys = this._backups.keys().filter((key) => key.startsWith(this._backupPrefix()));
-    } catch {}
+    const keys = this._backups.keys().filter((key) => key.startsWith(this._backupPrefix()));
     return keys.map((key) => {
       try {
-        return { key, draft: JSON.parse(this._backups.getItem(key) as string) as Draft };
+        return { key, draft: JSON.parse(this._backups.read(key) as string) as Draft };
       } catch {
-        return { key, draft: null };
+        return { key, draft: null }; // not a draft: written by another nit, or cut short
       }
     });
   }
 
   removeBackupKey(key: string) {
-    try {
-      this._backups.removeItem(key);
-    } catch {}
+    this._backups.keep(key, null);
   }
 
   dispose() {
@@ -74,9 +60,7 @@ export class DraftSaver implements IDisposable {
   }
 
   removeBackup(id: string) {
-    try {
-      this._backups.removeItem(this._backupPrefix() + id);
-    } catch {}
+    this._backups.keep(this._backupPrefix() + id, null);
   }
 
   /** Whether this is still the draft as it stands: an edit made during a save is on its own way. */
@@ -118,9 +102,7 @@ export class DraftSaver implements IDisposable {
    */
   persist(draft: Draft, isNow = false) {
     this._inFlight.unsaved.add(draft.id);
-    try {
-      this._backups.setItem(this._backupPrefix() + draft.id, JSON.stringify(draft));
-    } catch {}
+    this._backups.keep(this._backupPrefix() + draft.id, JSON.stringify(draft));
     let saves = this._savesById.get(draft.id);
     if (!saves) {
       // A new save of the draft replaces the last one's tries (AsyncRetryer aborts them itself).

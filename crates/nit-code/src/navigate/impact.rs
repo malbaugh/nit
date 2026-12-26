@@ -12,13 +12,14 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use nit_core::{is_member, Lang, Reference, Symbol, Words, Written};
 use nit_lsp::code_intel::{Answer, Place};
+use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::change::Reading;
+use super::change::{ChangeKind, Reading};
 use super::old_form::Replacement;
-use super::{blocking, cores, side_by_side, DiffInfo, Navigator};
-use crate::patch::{FileDiff, Kind, Part};
-use nit_app::sync::lock;
+use super::spans::Spans;
+use super::{cores, line_of, side_by_side, DiffInfo, Location, Navigator, Parsed};
+use crate::patch::{FileDiff, Kind};
 use nit_app::types::Side;
 
 /// The most changed files read for the declarations they touch: a change past it is answered
@@ -29,68 +30,6 @@ const MOST_SYMBOLS: usize = 60;
 const MOST_PLACES: usize = 12;
 /// The most of a base's changed files read for what a merge breaks.
 const MOST_FILES: usize = 300;
-
-/// Where a file's changes sit on its new side, as first and last line: an added line, or for
-/// lines only removed, the lines the removal is between.
-fn changed_spans(file: &FileDiff) -> Vec<(u32, u32)> {
-    let mut spans = Vec::new();
-    for hunk in &file.hunks {
-        let mut new = hunk.addition_start;
-        for part in &hunk.parts {
-            match *part {
-                Part::Context(lines) => new += lines,
-                Part::Change(c) if c.additions == 0 => {
-                    spans.push((new.saturating_sub(1), new));
-                }
-                Part::Change(c) => {
-                    spans.extend((new..new + c.additions).map(|line| (line, line)));
-                    new += c.additions;
-                }
-            }
-        }
-    }
-    spans
-}
-
-/// The declarations a file's changes sit in: for each change the smallest that holds it, less
-/// the ones the change added whole.
-fn changed_symbols<'a>(file: &FileDiff, symbols: &'a [Symbol]) -> Vec<&'a Symbol> {
-    let spans = changed_spans(file);
-    let added: HashSet<u32> = spans
-        .iter()
-        .filter(|(a, b)| a == b)
-        .map(|(a, _)| *a)
-        .collect();
-    let mut found: Vec<&Symbol> = Vec::new();
-    for (first, last) in spans {
-        let holds = |s: &&Symbol| s.line <= first && last <= s.end_line;
-        let Some(inner) = symbols
-            .iter()
-            .filter(holds)
-            .min_by_key(|s| s.end_line - s.line)
-        else {
-            continue;
-        };
-        let new = (inner.line..=inner.end_line).all(|line| added.contains(&line));
-        if !new && !found.iter().any(|s| std::ptr::eq(*s, inner)) {
-            found.push(inner);
-        }
-    }
-    found
-}
-
-/// The declarations a file's changes add whole.
-fn added_whole<'a>(file: &FileDiff, symbols: &'a [Symbol]) -> Vec<&'a Symbol> {
-    let added: HashSet<u32> = changed_spans(file)
-        .into_iter()
-        .filter(|(a, b)| a == b)
-        .map(|(a, _)| a)
-        .collect();
-    symbols
-        .iter()
-        .filter(|s| (s.line..=s.end_line).all(|line| added.contains(&line)))
-        .collect()
-}
 
 /// A line that declares, drops, alters or grants on the SQL object `name`, rather than using it.
 fn sql_declares(name: &str) -> Option<regex::Regex> {
@@ -113,6 +52,14 @@ struct Touched {
 }
 
 impl Touched {
+    /// Whether `line` of `path` is in the declaration as it is now: never, for a removed one,
+    /// whose lines are the base's.
+    fn holds(&self, path: &str, line: u32) -> bool {
+        !self.removed
+            && path == self.path
+            && (self.symbol.line..=self.symbol.end_line).contains(&line)
+    }
+
     /// Whether `r`, a match by name for a declaration another one shares its name with
     /// (`contested`), can't be a use of this one. A key (`run: x`, `run: {…}` in a type)
     /// declares another object's property, and a property read off a value that isn't called
@@ -154,18 +101,18 @@ impl Touched {
         }
         let member = is_member(self.symbol.kind);
         match written {
-            Written::Local if r.called && !here.locals_hide_calls() => false,
+            Written::Local if r.called && !here.spec().locals_hide_calls => false,
             // A declaration inside another can itself be the local.
             Written::Local => !(self.nested && r.path == self.path),
             Written::Path => false,
-            Written::Bare if member => !here.bare_methods(),
+            Written::Bare if member => !here.spec().bare_methods,
             // The file's own declaration of the name is the one meant there.
             Written::Bare => r.declared_here && r.path != self.path,
             Written::Key | Written::Field | Written::Member if member => {
-                self.symbol.kind == "method" && !r.called && here.methods_are_called()
+                self.symbol.kind == "method" && !r.called && here.spec().methods_are_called
             }
             Written::Key | Written::Field => true,
-            Written::Member => !here.dots_into_modules(),
+            Written::Member => !here.spec().dots_into_modules,
         }
     }
 }
@@ -198,17 +145,26 @@ impl Use {
     }
 }
 
+/// How a declaration's uses were found.
+#[derive(Clone, Copy)]
+enum Known {
+    /// By its name and syntax; `ambiguous` when another declaration shares the name and an
+    /// import didn't settle every use, or the search was cut.
+    ByName { ambiguous: bool },
+    /// A language server's references.
+    Exact,
+    /// As text: a word in SQL, or a string literal that is exactly the name.
+    ByString,
+}
+
 /// What still uses one declaration the change touches.
 #[derive(Clone)]
 struct Radius {
     touched: Touched,
     uses: Vec<Use>,
-    ambiguous: bool,
-    exact: bool,
-    /// Its uses are text: a word in SQL, or a string literal that is exactly the name.
-    by_string: bool,
+    known: Known,
     /// What kind of change it had (`change.rs`): empty where nit didn't read it (removed, SQL).
-    change: Vec<&'static str>,
+    change: Vec<ChangeKind>,
     /// For a changed thrown value or string, what reads it: each value, and the lines.
     readers: Vec<(String, Vec<Use>)>,
 }
@@ -218,15 +174,10 @@ impl Radius {
     /// return's. A changed thrown value or string breaks what reads it; a body change, nothing
     /// its callers can see by that change alone.
     fn uses_matter(&self) -> bool {
-        self.change.is_empty()
-            || self
-                .change
-                .iter()
-                .any(|k| matches!(*k, "signature" | "returns"))
+        self.change.is_empty() || self.change.iter().any(|k| k.reaches_callers())
     }
 }
 
-/// A patch's blast radius by name and syntax, in the patch's order.
 /// How many places still in the old form, per one the change replaced, a refactor can have
 /// left before it reads as something else than an unfinished one.
 const MOST_LEFT_PER_REPLACED: usize = 2;
@@ -238,24 +189,66 @@ const EXACT_BUDGET: std::time::Duration = std::time::Duration::from_millis(800);
 /// One changed declaration's answer.
 enum Outcome {
     Found(Radius),
-    Quiet(Value),
+    Quiet(QuietSymbol),
     /// The index couldn't be asked.
     Unread,
 }
 
+/// A patch's blast radius by name and syntax, in the patch's order.
 pub(super) struct Impact {
     found: Vec<Radius>,
     /// Calls the change replaced in several places that code it didn't touch still makes.
-    old_forms: Vec<Value>,
+    old_forms: Vec<OldForm>,
     /// The declarations it changes or removes that nothing outside the change uses, as the
     /// answer's `quiet` lists them: changed all the same.
-    quiet: Vec<Value>,
+    quiet: Vec<QuietSymbol>,
     truncated: bool,
 }
 
 /// Whether SQL declares it: its uses are found as text.
 fn is_sql(t: &Touched) -> bool {
     Lang::from_path(&t.path) == Some(Lang::Sql)
+}
+
+/// A changed file's declarations on each side of the change.
+struct Sides {
+    path: String,
+    now: Option<Arc<Parsed>>,
+    old: Option<Arc<Parsed>>,
+}
+
+impl Sides {
+    fn now(&self) -> &[Symbol] {
+        self.now.as_ref().map_or(&[], |p| p.symbols.as_slice())
+    }
+
+    /// Declaration `i` of the new side, touched.
+    fn touched(&self, i: usize) -> Option<Touched> {
+        let now = self.now.as_ref()?;
+        Some(Touched {
+            path: self.path.clone(),
+            symbol: now.symbols.get(i)?.clone(),
+            removed: false,
+            nested: *now.nested().get(i)?,
+        })
+    }
+
+    /// The old side's declarations whose name the new side no longer declares: removed.
+    fn gone(&self) -> Vec<Touched> {
+        let Some(old) = &self.old else {
+            return Vec::new();
+        };
+        let now: HashSet<&str> = self.now().iter().map(|s| s.name.as_str()).collect();
+        (old.symbols.iter().zip(old.nested()))
+            .filter(|(o, _)| !now.contains(o.name.as_str()))
+            .map(|(o, &nested)| Touched {
+                path: self.path.clone(),
+                symbol: o.clone(),
+                removed: true,
+                nested,
+            })
+            .collect()
+    }
 }
 
 impl Navigator {
@@ -268,13 +261,10 @@ impl Navigator {
             .filter(|n| Lang::from_path(n).is_some())
             .collect();
         let cut = readable.len() > MOST_CHANGED_READ;
-        // A file's last diff in the patch, by its name: found once, not by a scan per file.
-        let by_name: HashMap<&str, &FileDiff> =
-            info.files.iter().map(|f| (f.name.as_str(), f)).collect();
         let each: Vec<_> = readable
             .into_iter()
             .take(MOST_CHANGED_READ)
-            .filter_map(|name| Some(self.touched_in(name, by_name.get(name.as_str())?)))
+            .filter_map(|name| Some(self.touched_in(name, info.file(name)?)))
             .collect();
         // Several files are read at once and taken in order, and only until there are enough:
         // a large change has far more declarations than are asked about.
@@ -299,68 +289,71 @@ impl Navigator {
 
     /// The declarations the change touches in the changed file `name`.
     async fn touched_in(&self, name: &String, file: &FileDiff) -> Vec<Touched> {
-        let mut out = Vec::new();
         if file.kind == Kind::RenamePure {
-            return out;
+            return Vec::new();
         }
         let now = match file.kind {
             Kind::Deleted => None,
             _ => self.parsed(name, Side::Additions).await,
         };
-        let now_symbols = now.as_ref().map_or(&[][..], |p| p.symbols.as_slice());
-        let touched = |symbol: &Symbol, all: &[Symbol], removed| Touched {
-            path: name.clone(),
-            symbol: symbol.clone(),
-            removed,
-            nested: symbol.is_nested(all),
-        };
-        out.extend(
-            changed_symbols(file, now_symbols)
-                .into_iter()
-                .map(|s| touched(s, now_symbols, false)),
-        );
+        let sides = self.sides(file, now).await;
+        let spans = Spans::of(file);
+        let mut out: Vec<Touched> = (spans.symbols(sides.now()).into_iter())
+            .filter_map(|i| sides.touched(i))
+            .collect();
         // A migration restates a SQL function or view another file declared: for the
         // database it is that one, changed. `CREATE … FUNCTION name` is a SQL declaration by
         // its text, so no other migration needs parsing to tell.
         if Lang::from_path(name) == Some(Lang::Sql) {
-            let restated = added_whole(file, now_symbols)
-                .into_iter()
-                .filter(|s| matches!(s.kind, "function" | "view"));
-            for symbol in restated {
-                let (finder, wanted) = (self.finder.clone(), symbol.name.clone());
-                let declared = blocking(move || finder.declared_by_text(&wanted)).await;
+            for i in spans.added_whole(sides.now()) {
+                let symbol = &sides.now()[i];
+                if !matches!(symbol.kind, "function" | "view") {
+                    continue;
+                }
+                let wanted = symbol.name.clone();
+                let declared = (self.index)
+                    .ask(move |finder| finder.declared_by_text(&wanted))
+                    .await;
                 if declared.is_ok_and(|d| d.iter().any(|path| path != name)) {
-                    out.push(touched(symbol, now_symbols, false));
+                    out.extend(sides.touched(i));
                 }
             }
         }
-        if file.kind == Kind::New {
-            return out;
-        }
-        let old_path = file.prev_name.as_deref().unwrap_or(name);
-        if let Some(old) = self.parsed(old_path, Side::Deletions).await {
-            let gone = old
-                .symbols
-                .iter()
-                .filter(|o| !now_symbols.iter().any(|s| s.name == o.name));
-            out.extend(gone.map(|s| touched(s, &old.symbols, true)));
-        }
+        out.extend(sides.gone());
         out
     }
 
+    /// `file`'s declarations: `now` on the new side, and the base's, unless the change added
+    /// the file.
+    async fn sides(&self, file: &FileDiff, now: Option<Arc<Parsed>>) -> Sides {
+        let old = if file.kind == Kind::New {
+            None
+        } else {
+            let old_path = file.prev_name.as_deref().unwrap_or(&file.name);
+            self.parsed(old_path, Side::Deletions).await
+        };
+        Sides {
+            path: file.name.clone(),
+            now,
+            old,
+        }
+    }
+
     /// Calls the change replaced with another in several places, that code it left alone still
-    /// makes: `{old, new, replaced, left, places}` each, the places at most [`MOST_PLACES`].
+    /// makes, the places at most [`MOST_PLACES`].
     async fn old_forms(
         &self,
         info: &DiffInfo,
         replaced: Vec<Replacement>,
         words: &Arc<Words>,
-    ) -> Vec<Value> {
+    ) -> Vec<OldForm> {
         let mut out = Vec::new();
         for r in replaced {
-            let (finder, words) = (Arc::clone(&self.finder), Arc::clone(words));
-            let (name, in_diff) = (r.old.clone(), info.names.clone());
-            let found = blocking(move || finder.references_among(&words, &name, &in_diff)).await;
+            let words = Arc::clone(words);
+            let (name, in_diff) = (r.old.clone(), Arc::clone(&info.names));
+            let found = (self.index)
+                .ask(move |finder| finder.references_among(&words, &name, &in_diff))
+                .await;
             let Ok(found) = found else {
                 continue;
             };
@@ -368,7 +361,7 @@ impl Navigator {
                 .items
                 .iter()
                 .filter(|u| u.written.is_some() && !u.definition)
-                .filter(|u| !info.added.get(&u.path).is_some_and(|a| a.contains(&u.line)))
+                .filter(|u| !info.changed(&u.path, u.line))
                 .filter(|u| super::old_form::calls_name(&u.text, &r.old))
                 .collect();
             // An unfinished refactor did most of it and missed a few; one that left many more
@@ -381,26 +374,23 @@ impl Navigator {
                 .take(MOST_PLACES)
                 .map(|u| info.location(&u.path, u.line, u.col, &u.text))
                 .collect();
-            out.push(json!({
-                "old": r.old,
-                "new": r.new,
-                "replaced": r.replaced,
-                "left": left.len(),
-                "places": places,
-            }));
+            out.push(OldForm {
+                left: left.len(),
+                places,
+                old: r.old,
+                new: r.new,
+                replaced: r.replaced,
+            });
         }
         out
     }
 
-    /// The blast radius of `patch`: `{symbols, uses, files, truncated}`, the declarations with
-    /// the most uses first. Only declarations something outside the change still uses are listed.
+    /// The blast radius of `patch`, the declarations with the most uses first. Only declarations
+    /// something outside the change still uses are listed.
     pub async fn impact(&self, patch: &str) -> Value {
-        let info = self.diff_info(patch);
+        let info = self.diff_info(patch).await;
         let by_name = info.impact.get_or_init(|| self.impact_of(&info)).await;
-        let mut value = render(&info, &by_name.found, by_name.truncated);
-        value["quiet"] = json!(by_name.quiet);
-        value["oldForms"] = json!(by_name.old_forms);
-        value
+        json!(render_impact(&info, &by_name.found, by_name))
     }
 
     /// The blast radius with a language server's word on it: `ask` is put the place of each
@@ -412,7 +402,7 @@ impl Navigator {
         F: Fn(String, u32, u32) -> Fut,
         Fut: Future<Output = Answer<Vec<Place>>>,
     {
-        let info = self.diff_info(patch);
+        let info = self.diff_info(patch).await;
         if let Some(settled) = info.impact_exact.get() {
             return settled.clone();
         }
@@ -422,7 +412,7 @@ impl Navigator {
         for radius in &by_name.found {
             let t = &radius.touched;
             let key = (t.path.clone(), t.symbol.name_line, t.symbol.name_col);
-            let known = lock(&info.exact_places).get(&key).cloned();
+            let known = info.exact_places.get(&key).await;
             // One at a time: a server answers in turn, and questions sent together wait on
             // each other past their deadline. Past the budget nothing more is asked: the rest
             // keep nit's reading, the answer says it isn't settled, and the next question goes
@@ -434,11 +424,18 @@ impl Navigator {
             } else if started.elapsed() > EXACT_BUDGET {
                 Answer::NotReady
             } else {
-                let answer = ask(t.path.clone(), t.symbol.name_line, t.symbol.name_col).await;
-                if let Answer::Found(places) = &answer {
-                    lock(&info.exact_places).insert(key, places.clone());
+                // Two questions about one place at once ask the server once; only a found
+                // answer is kept.
+                let asked = async {
+                    match ask(t.path.clone(), t.symbol.name_line, t.symbol.name_col).await {
+                        Answer::Found(places) => Ok(places),
+                        other => Err(other),
+                    }
+                };
+                match info.exact_places.try_get_with(key, asked).await {
+                    Ok(places) => Answer::Found(places),
+                    Err(unanswered) => (*unanswered).clone(),
                 }
-                answer
             };
             // A server that sees only the declaring file (TypeScript without the workspace's
             // packages installed) finds no use in the others: nit's reading, which does, stays.
@@ -455,9 +452,7 @@ impl Navigator {
                         found.push(Radius {
                             touched: radius.touched.clone(),
                             uses,
-                            ambiguous: false,
-                            exact: true,
-                            by_string: false,
+                            known: Known::Exact,
                             change: radius.change.clone(),
                             readers: radius.readers.clone(),
                         });
@@ -471,11 +466,10 @@ impl Navigator {
                 Answer::Found(_) | Answer::Unavailable(_) => found.push(radius.clone()),
             }
         }
-        let mut value = render(&info, &found, by_name.truncated);
-        value["quiet"] = json!(by_name.quiet);
-        value["oldForms"] = json!(by_name.old_forms);
+        let mut answer = render_impact(&info, &found, by_name);
         // Not settled: a server is still reading the project, and asking again is worth it.
-        value["settled"] = json!(settled);
+        answer.settled = Some(settled);
+        let value = json!(answer);
         if settled {
             let _ = info.impact_exact.set(value.clone());
         }
@@ -485,9 +479,8 @@ impl Navigator {
     /// What merging `theirs` in can break without a conflict: the declarations it removed, or
     /// changed the first line of, since the merge base, that lines this change adds still
     /// name. `their_patch` is the merge base's diff to `theirs`. Same shape as [`Self::impact`].
-    pub async fn merge_breaks(&self, patch: &str, their_patch: &str, theirs: &str) -> Value {
-        let info = self.diff_info(patch);
-        self.ready.clone().await;
+    pub async fn merge_breaks(&self, patch: &str, their_patch: &str, theirs: &str) -> Answered {
+        let info = self.diff_info(patch).await;
         let (mut touched, mut arrived) = (Vec::new(), HashSet::new());
         let files = crate::patch::parse(their_patch);
         let cut = files.len() > MOST_FILES;
@@ -502,42 +495,18 @@ impl Navigator {
                     None => None,
                 },
             };
-            let now_symbols = now.as_ref().map_or(&[][..], |p| p.symbols.as_slice());
-            let touch = |symbol: &Symbol, all: &[Symbol], removed| Touched {
-                path: file.name.clone(),
-                symbol: symbol.clone(),
-                removed,
-                nested: symbol.is_nested(all),
-            };
-            let spans = changed_spans(&file);
-            let added: HashSet<u32> = spans
-                .iter()
-                .filter(|(a, b)| a == b)
-                .map(|(a, _)| *a)
-                .collect();
-            for symbol in now_symbols {
-                if (symbol.line..=symbol.end_line).all(|line| added.contains(&line)) {
+            let sides = self.sides(&file, now).await;
+            let spans = Spans::of(&file);
+            for (i, symbol) in sides.now().iter().enumerate() {
+                if spans.adds(symbol) {
                     arrived.insert(symbol.name.clone());
-                    continue;
-                }
-                // The first line only; a parameter list that runs on past the name's
-                // line is not seen as the declaration changing.
-                let head = (symbol.line, symbol.name_line);
-                if spans.iter().any(|(a, b)| *a <= head.1 && head.0 <= *b) {
-                    touched.push(touch(symbol, now_symbols, false));
+                } else if spans.touch(symbol.line, symbol.name_line) {
+                    // The first line only; a parameter list that runs on past the name's
+                    // line is not seen as the declaration changing.
+                    touched.extend(sides.touched(i));
                 }
             }
-            if file.kind == Kind::New {
-                continue;
-            }
-            let old_path = file.prev_name.as_deref().unwrap_or(&file.name);
-            if let Some(old) = self.parsed(old_path, Side::Deletions).await {
-                let gone = old
-                    .symbols
-                    .iter()
-                    .filter(|o| !now_symbols.iter().any(|s| s.name == o.name));
-                touched.extend(gone.map(|s| touch(s, &old.symbols, true)));
-            }
+            touched.extend(sides.gone());
         }
         // A name that left one place and arrived whole in another moved: its uses still find it.
         let mut asked = HashSet::new();
@@ -549,21 +518,20 @@ impl Navigator {
         touched.truncate(MOST_SYMBOLS);
         let mut found = Vec::new();
         for t in touched {
-            let (finder, name, in_diff) = (
-                self.finder.clone(),
-                t.symbol.name.clone(),
-                info.names.clone(),
-            );
-            let Ok(references) = blocking(move || finder.references(&name, &in_diff)).await else {
+            let (name, in_diff) = (t.symbol.name.clone(), Arc::clone(&info.names));
+            let Ok(references) = (self.index)
+                .ask(move |finder| finder.references(&name, &in_diff))
+                .await
+            else {
                 continue;
             };
             let declared = references.items.iter().filter(|r| r.definition).count();
             let contested = declared > 1;
-            let ours = |r: &Reference| info.added.get(&r.path).is_some_and(|a| a.contains(&r.line));
             let mut uses: Vec<Use> = references
                 .items
                 .iter()
-                .filter(|r| !r.definition && ours(r) && !t.is_not_named_by(r))
+                .filter(|r| !r.definition && info.changed(&r.path, r.line))
+                .filter(|r| !t.is_not_named_by(r))
                 .filter(|r| !t.names_another(r, contested))
                 .map(Use::of)
                 .collect();
@@ -573,11 +541,11 @@ impl Navigator {
             }
             self.mark_imports(&mut uses).await;
             found.push(Radius {
-                ambiguous: declared > 1 || references.truncated,
+                known: Known::ByName {
+                    ambiguous: declared > 1 || references.truncated,
+                },
                 touched: t,
                 uses,
-                exact: false,
-                by_string: false,
                 change: Vec::new(),
                 readers: Vec::new(),
             });
@@ -588,12 +556,10 @@ impl Navigator {
     /// A language server's references as uses: the ones in the checkout, outside the
     /// declaration itself and on lines the diff doesn't touch, a line once.
     async fn uses_at(&self, info: &DiffInfo, t: &Touched, places: Vec<Place>) -> Vec<Use> {
-        let own =
-            |p: &Place| p.path == t.path && (t.symbol.line..=t.symbol.end_line).contains(&p.line);
-        let touched = |p: &Place| info.added.get(&p.path).is_some_and(|a| a.contains(&p.line));
         let mut places: Vec<Place> = places
             .into_iter()
-            .filter(|p| p.outside.is_none() && !own(p) && !touched(p))
+            .filter(|p| p.outside.is_none() && !t.holds(&p.path, p.line))
+            .filter(|p| !info.changed(&p.path, p.line))
             .collect();
         places.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
         places.dedup_by(|b, a| a.path == b.path && a.line == b.line);
@@ -607,12 +573,8 @@ impl Navigator {
                     let source = self.source(&place.path, Side::Additions).await;
                     sources.insert(place.path.clone(), source);
                 }
-                let line = sources[&place.path].as_deref().and_then(|source| {
-                    source
-                        .split('\n')
-                        .nth(place.line.saturating_sub(1) as usize)
-                });
-                text = line.unwrap_or_default().trim().to_owned();
+                let source = sources[&place.path].as_deref().unwrap_or_default();
+                text = line_of(source, place.line).trim().to_owned();
             }
             uses.push(Use {
                 path: place.path,
@@ -646,7 +608,6 @@ impl Navigator {
     }
 
     async fn impact_of(&self, info: &DiffInfo) -> Impact {
-        self.ready.clone().await;
         let (touched, truncated) = self.touched(info).await;
         let (mut found, mut quiet) = (Vec::new(), Vec::new());
         // Every name, value and replaced call is known before the first search, so one pass over
@@ -664,9 +625,7 @@ impl Navigator {
             )
             .chain(replaced.iter().map(|r| r.old.clone()))
             .collect();
-        let finder = Arc::clone(&self.finder);
-        let words = blocking(move || finder.words(sought.iter().map(String::as_str)));
-        let words = Arc::new(words.await.unwrap_or_default());
+        let words = self.words_among(sought).await;
         let each: Vec<_> = touched
             .into_iter()
             .zip(changes)
@@ -702,39 +661,34 @@ impl Navigator {
                 Outcome::Quiet(quiet_one(&t))
             } else {
                 Outcome::Found(Radius {
-                    ambiguous: false,
+                    known: Known::ByString,
                     touched: t,
                     uses,
-                    exact: false,
-                    by_string: true,
                     change: Vec::new(),
                     readers: Vec::new(),
                 })
             };
         }
-        let (finder, among, name, in_diff) = (
-            self.finder.clone(),
+        let (among, name, in_diff) = (
             Arc::clone(words),
             t.symbol.name.clone(),
-            info.names.clone(),
+            Arc::clone(&info.names),
         );
-        let Ok(references) =
-            blocking(move || finder.references_among(&among, &name, &in_diff)).await
+        let Ok(references) = (self.index)
+            .ask(move |finder| finder.references_among(&among, &name, &in_diff))
+            .await
         else {
             return Outcome::Unread;
         };
         let declared = references.items.iter().filter(|r| r.definition).count();
         let contested = declared > usize::from(!t.removed);
-        let own = |path: &str, line: u32| {
-            !t.removed && path == t.path && (t.symbol.line..=t.symbol.end_line).contains(&line)
-        };
         let mut uses: Vec<Use> = references
             .items
             .iter()
-            .filter(|r| !r.definition && !own(&r.path, r.line))
+            .filter(|r| !r.definition && !t.holds(&r.path, r.line))
             .filter(|r| !t.is_not_named_by(r))
             .filter(|r| !t.names_another(r, contested))
-            .filter(|r| !info.added.get(&r.path).is_some_and(|a| a.contains(&r.line)))
+            .filter(|r| !info.changed(&r.path, r.line))
             .map(Use::of)
             .collect();
         // A line that uses the name twice is one place.
@@ -747,11 +701,9 @@ impl Navigator {
             return Outcome::Quiet(quiet_one(&t));
         }
         Outcome::Found(Radius {
-            ambiguous,
+            known: Known::ByName { ambiguous },
             touched: t,
             uses,
-            exact: false,
-            by_string: false,
             change: change.kinds,
             readers,
         })
@@ -769,7 +721,7 @@ impl Navigator {
         contested: bool,
         truncated: bool,
     ) -> (Vec<Use>, bool) {
-        let imported = Lang::from_path(&t.path).is_some_and(Lang::imports_every_name);
+        let imported = Lang::from_path(&t.path).is_some_and(|l| l.spec().imports_every_name);
         let mut unsettled = false;
         if !(contested || truncated || imported) {
             return (uses, false);
@@ -815,15 +767,14 @@ impl Navigator {
         (kept, unsettled)
     }
 
-    /// What kind of change `t` had, and for a changed thrown value or string, what reads it:
-    /// the lines outside the change that hold one of the values it carries (a status, a
-    /// message, the class thrown, a content type), in code, tests and specs.
+    /// What kind of change `t` had, and the values a changed thrown or returned value or
+    /// string carries.
     async fn change_of(&self, info: &DiffInfo, t: &Touched) -> Reading {
         let none = Reading::default();
         if t.removed || is_sql(t) {
             return none;
         }
-        let Some(file) = info.files.iter().rev().find(|f| f.name == t.path) else {
+        let Some(file) = info.file(&t.path) else {
             return none;
         };
         let Some(new) = self.parsed(&t.path, Side::Additions).await else {
@@ -840,19 +791,18 @@ impl Navigator {
         });
         let mut reading =
             super::change::read(&t.symbol, &new.source, before, &super::change::lines(file));
-        // Rust and Ruby return a body's last expression without `return`: a changed line in
-        // the body can be the value callers get.
-        if reading.kinds == ["body"] && matches!(new.lang, Lang::Rust | Lang::Ruby) {
-            reading.kinds = vec!["returns"];
+        if reading.kinds == [ChangeKind::Body] && new.lang.spec().returns_last_expression {
+            reading.kinds = vec![ChangeKind::Returns];
         }
-        let is_read = |k: &&str| matches!(*k, "throws" | "returns" | "literal");
-        if !reading.kinds.iter().any(is_read) {
+        if !reading.kinds.iter().any(|k| k.is_read()) {
             reading.observables.clear();
         }
         reading
     }
 
-    /// What reads the values `t`'s change carries, by value.
+    /// What reads the values `t`'s change carries, by value: the lines outside the change that
+    /// hold one (a status, a message, the class thrown, a content type), in code, tests and
+    /// specs.
     async fn readers_of(
         &self,
         info: &DiffInfo,
@@ -862,20 +812,17 @@ impl Navigator {
     ) -> Vec<(String, Vec<Use>)> {
         let mut readers = Vec::new();
         for value in &change.observables {
-            let (finder, words) = (Arc::clone(&self.finder), Arc::clone(words));
-            let needle = value.needle().to_owned();
-            let Ok(found) = blocking(move || finder.mentions_among(&words, &needle)).await else {
+            let (words, needle) = (Arc::clone(words), value.needle().to_owned());
+            let found = (self.index)
+                .ask(move |finder| finder.mentions_among(&words, &needle))
+                .await;
+            let Ok(found) = found else {
                 continue;
-            };
-            let own = |r: &Reference| {
-                r.path == t.path && (t.symbol.line..=t.symbol.end_line).contains(&r.line)
             };
             let mut places: Vec<Use> = found
                 .items
                 .iter()
-                .filter(|r| {
-                    !own(r) && !info.added.get(&r.path).is_some_and(|a| a.contains(&r.line))
-                })
+                .filter(|r| !t.holds(&r.path, r.line) && !info.changed(&r.path, r.line))
                 .filter(|r| value.read_on(&r.text, is_contract(&r.path)))
                 .map(Use::of)
                 .collect();
@@ -895,8 +842,8 @@ impl Navigator {
     /// definition a later migration restates; in JavaScript and TypeScript, a string literal
     /// that is exactly the name.
     async fn sql_uses(&self, t: &Touched, info: &DiffInfo) -> Vec<Use> {
-        let (finder, name) = (self.finder.clone(), t.symbol.name.clone());
-        let Ok(found) = blocking(move || finder.mentions(&name)).await else {
+        let name = t.symbol.name.clone();
+        let Ok(found) = self.index.ask(move |finder| finder.mentions(&name)).await else {
             return Vec::new();
         };
         let declares = sql_declares(&t.symbol.name);
@@ -905,8 +852,7 @@ impl Navigator {
         let mut newest = HashMap::new();
         let mut uses = Vec::new();
         for r in found.items {
-            let own = r.path == t.path && (t.symbol.line..=t.symbol.end_line).contains(&r.line);
-            if own || info.added.get(&r.path).is_some_and(|a| a.contains(&r.line)) {
+            if t.holds(&r.path, r.line) || info.changed(&r.path, r.line) {
                 continue;
             }
             let keep = match Lang::from_path(&r.path) {
@@ -915,7 +861,7 @@ impl Navigator {
                         && !declares.as_ref().is_some_and(|d| d.is_match(&r.text))
                         && !self.superseded(&r.path, r.line, &mut newest).await
                 }
-                Some(Lang::TypeScript | Lang::Tsx | Lang::JavaScript) => {
+                Some(lang) if lang.is_js_like() => {
                     quoted.iter().any(|q| r.text.contains(q.as_str()))
                 }
                 _ => false,
@@ -950,8 +896,9 @@ impl Navigator {
             return false;
         };
         if !newest.contains_key(&around.name) {
-            let (finder, name) = (self.finder.clone(), around.name.clone());
-            let latest = blocking(move || finder.definitions(&name, false))
+            let name = around.name.clone();
+            let latest = (self.index)
+                .ask(move |finder| finder.definitions(&name, false))
                 .await
                 .ok()
                 .and_then(|found| {
@@ -970,10 +917,10 @@ impl Navigator {
     /// declares it itself) and the import can be followed; `None` when nit can't tell.
     async fn whose(&self, name: &str, u: &Use) -> Option<String> {
         let file = self.parsed(&u.path, Side::Additions).await?;
-        if file
-            .symbols
-            .iter()
-            .any(|s| s.name == name && !s.is_nested(&file.symbols))
+        let declared = file.symbols.iter().zip(file.nested());
+        if declared
+            .into_iter()
+            .any(|(s, nested)| s.name == name && !nested)
         {
             return Some(u.path.clone());
         }
@@ -990,7 +937,7 @@ impl Navigator {
             Some((r.spec.clone(), imported.clone()))
         })?;
         let target = self.resolve_spec(&u.path, &passed.0)?;
-        self.exported(target, passed.1, &mut HashSet::new())
+        self.exported_on(target, passed.1, Side::Additions, &mut HashSet::new())
             .await
             .map(|found| found.path)
     }
@@ -1007,23 +954,126 @@ fn is_contract(path: &str) -> bool {
             .any(|w| lower.contains(w))
 }
 
-/// A changed declaration nothing outside the change uses, as `quiet` lists it.
-fn quiet_one(t: &Touched) -> Value {
-    json!({
-        "path": t.path,
-        "name": t.symbol.name,
-        "kind": t.symbol.kind,
-        "line": t.symbol.name_line,
-        "removed": t.removed,
-    })
+/// What the change can break, as the page and the agent read it (`/api/impact`).
+#[derive(Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "Impact")
+)]
+#[serde(rename_all = "camelCase")]
+pub struct Answered {
+    symbols: Vec<ImpactSymbol>,
+    uses: usize,
+    files: usize,
+    truncated: bool,
+    /// False while a language server that will answer is still reading the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    settled: Option<bool>,
+    /// Changed declarations nothing outside the change uses; only in the change's own answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    quiet: Option<Vec<QuietSymbol>>,
+    /// Calls the change replaced in several places that lines it didn't touch still make.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    old_forms: Option<Vec<OldForm>>,
 }
 
-/// The page's and the agent's answer: `{symbols, uses, files, truncated}`.
-fn render(info: &DiffInfo, found: &[Radius], truncated: bool) -> Value {
+/// One declaration the change touches that lines outside the change still use.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the page's answer: each says one thing about the uses"
+)]
+#[derive(Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ImpactSymbol {
+    path: String,
+    name: String,
+    kind: &'static str,
+    line: u32,
+    /// It was there before the change and isn't now.
+    removed: bool,
+    /// Uses on lines the change doesn't touch, and the files they are in.
+    uses: usize,
+    files: usize,
+    /// Another declaration has this name: some of the uses may be its own.
+    ambiguous: bool,
+    /// A language server found the uses, rather than their name.
+    exact: bool,
+    /// A SQL declaration's uses: lines of SQL and string literals that name it.
+    by_string: bool,
+    /// What changed. A body change's uses aren't listed.
+    change: Vec<ChangeKind>,
+    /// For a changed thrown value or string, what reads it: each value and its lines.
+    readers: Vec<Readers>,
+    places: Vec<Location>,
+}
+
+/// What reads one value a declaration's change altered.
+#[derive(Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "ImpactReaders")
+)]
+pub(super) struct Readers {
+    what: String,
+    uses: usize,
+    places: Vec<Location>,
+}
+
+/// A changed declaration nothing outside the change uses.
+#[derive(Clone, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub(super) struct QuietSymbol {
+    path: String,
+    name: String,
+    kind: &'static str,
+    line: u32,
+    removed: bool,
+}
+
+/// A call the change replaced in several places, that lines it didn't touch still make.
+#[derive(Clone, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub(super) struct OldForm {
+    old: String,
+    new: String,
+    replaced: usize,
+    left: usize,
+    places: Vec<Location>,
+}
+
+/// A changed declaration nothing outside the change uses, as `quiet` lists it.
+fn quiet_one(t: &Touched) -> QuietSymbol {
+    QuietSymbol {
+        path: t.path.clone(),
+        name: t.symbol.name.clone(),
+        kind: t.symbol.kind,
+        line: t.symbol.name_line,
+        removed: t.removed,
+    }
+}
+
+/// [`render`] of a patch's own impact, with the declarations nothing uses (`quiet`) and the
+/// calls left in an old form (`oldForms`).
+fn render_impact(info: &DiffInfo, found: &[Radius], by_name: &Impact) -> Answered {
+    Answered {
+        quiet: Some(by_name.quiet.clone()),
+        old_forms: Some(by_name.old_forms.clone()),
+        ..render(info, found, by_name.truncated)
+    }
+}
+
+/// The page's and the agent's answer, without what only the change's own answer has.
+fn render(info: &DiffInfo, found: &[Radius], truncated: bool) -> Answered {
     let mut found: Vec<&Radius> = found.iter().collect();
     found.sort_by_key(|r| std::cmp::Reverse(r.uses.len()));
     let mut files_hit = HashSet::new();
-    let symbols: Vec<Value> = found
+    let symbols: Vec<ImpactSymbol> = found
         .iter()
         .map(|radius| {
             let t = &radius.touched;
@@ -1045,36 +1095,44 @@ fn render(info: &DiffInfo, found: &[Radius], truncated: bool) -> Value {
                 .take(MOST_PLACES)
                 .map(|u| info.location(&u.path, u.line, u.col, &u.text))
                 .collect();
-            let readers: Vec<Value> = radius
+            let readers = radius
                 .readers
                 .iter()
-                .map(|(what, uses)| {
-                    let places: Vec<_> = uses
+                .map(|(what, uses)| Readers {
+                    what: what.clone(),
+                    uses: uses.len(),
+                    places: uses
                         .iter()
                         .take(MOST_PLACES)
                         .map(|u| info.location(&u.path, u.line, u.col, &u.text))
-                        .collect();
-                    json!({"what": what, "uses": uses.len(), "places": places})
+                        .collect(),
                 })
                 .collect();
-            json!({
-                "path": t.path,
-                "name": t.symbol.name,
-                "kind": t.symbol.kind,
-                "line": t.symbol.name_line,
-                "removed": t.removed,
-                "uses": radius.uses.len(),
-                "files": files.len(),
-                "ambiguous": radius.ambiguous,
-                // A language server's references, not nit's reading of the name.
-                "exact": radius.exact,
-                "byString": radius.by_string,
-                "change": radius.change,
-                "readers": readers,
-                "places": places,
-            })
+            ImpactSymbol {
+                path: t.path.clone(),
+                name: t.symbol.name.clone(),
+                kind: t.symbol.kind,
+                line: t.symbol.name_line,
+                removed: t.removed,
+                uses: radius.uses.len(),
+                files: files.len(),
+                ambiguous: matches!(radius.known, Known::ByName { ambiguous: true }),
+                exact: matches!(radius.known, Known::Exact),
+                by_string: matches!(radius.known, Known::ByString),
+                change: radius.change.clone(),
+                readers,
+                places,
+            }
         })
         .collect();
     let uses: usize = found.iter().map(|r| r.uses.len()).sum();
-    json!({"symbols": symbols, "uses": uses, "files": files_hit.len(), "truncated": truncated})
+    Answered {
+        symbols,
+        uses,
+        files: files_hit.len(),
+        truncated,
+        settled: None,
+        quiet: None,
+        old_forms: None,
+    }
 }

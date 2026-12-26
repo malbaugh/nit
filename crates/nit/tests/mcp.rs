@@ -218,9 +218,9 @@ impl Drop for Mcp {
     }
 }
 
-const TOOLS: [&str; 12] = [
+const TOOLS: [&str; 11] = [
     "review", "impact", "diff", "read", "symbol", "search", "checks", "source", "comment",
-    "comments", "reply", "code",
+    "comments", "reply",
 ];
 
 fn names(listed: &Value) -> Vec<String> {

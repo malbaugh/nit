@@ -43,6 +43,21 @@ test("a posted review whose answer is lost or makes no sense may have posted: it
   for (const answer of answers) expect(await postingWith(answer)).toMatchObject({ failure: { _tag: "Unsure" } });
 });
 
+test("AI that didn't start says which way: locked, signed out of GitHub, refused, or no answer to say", async () => {
+  const learning = (status: number, body: unknown) => {
+    globalThis.fetch = (async () => Response.json(body, { status })) as unknown as typeof fetch;
+    return Effect.runPromise(Effect.result(api.learn()));
+  };
+  const locked = { error: "AI features are part of nit Pro.", locked: { locked: "no-key" } };
+  expect(await learning(402, locked)).toMatchObject({ failure: { _tag: "Locked", reason: "no-key" } });
+  const signedOut = { error: "Not signed in to GitHub. Sign in to read past reviews.", signedOut: true };
+  expect(await learning(409, signedOut)).toMatchObject({ failure: { _tag: "NeedsGitHub" } });
+  expect(await learning(409, { error: "AI is busy" })).toMatchObject({ failure: { _tag: "Refused" } });
+  expect(await learning(200, { job: null })).toMatchObject({ failure: { _tag: "Unsure" } });
+  const job = { id: "j1", kind: "learn", state: "running" };
+  expect(await learning(200, { job })).toMatchObject({ success: { job } });
+});
+
 test("the theme is read from the boot script, never from the error in its place", async () => {
   globalThis.fetch = (async () => new Response("theme()")) as unknown as typeof fetch;
   expect(await api.bootScript()).toBe("theme()");

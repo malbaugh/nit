@@ -2,9 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { isImage } from "~/modules/diff/file-facts";
 import { PlainDiff } from "~/modules/diff/ui/pool";
+import { reasonOf } from "~/shared/server/answers";
 import { base } from "~/shared/server/api";
 import { stagedFileQuery } from "~/shared/server/query";
-import type { ConflictVersion } from "~/shared/server/types";
+import type { ConflictVersion } from "~/shared/server/repo";
 import { IClipboardService, INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { Button } from "~/ui/Button";
@@ -69,9 +70,7 @@ export function ResolvedFile({
             <Button
               tone="primary"
               size="sm"
-              onClick={() =>
-                stage(file.path).catch((e) => notifications.error(e instanceof Error ? e.message : String(e)))
-              }
+              onClick={() => stage(file.path).catch((e) => notifications.error(reasonOf(e)))}
             >
               <Check width={14} height={14} weight="bold" /> Stage
             </Button>

@@ -1,24 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import icon from "~/assets/icon.svg";
-import { baseLabel } from "~/modules/review/base-service";
+import { baseLabel } from "~/modules/review/base";
+import { FROM_SOURCE, installsItself } from "~/modules/updates/offer";
 import { disposableTimeout } from "~/shared/lib/async";
+import { shortAgo } from "~/shared/lib/date";
 import { onDom } from "~/shared/lib/event";
+import { keepInSession, readSession } from "~/shared/lib/storage";
+import { basename } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
-import {
-  type AboutNit,
-  api,
-  licenseQuery,
-  type RecentReview,
-  remembered,
-  type WaitingPullRequest,
-  waitingForYou,
-} from "~/shared/server/api";
+import { api, licenseQuery, remembered, waitingForYou } from "~/shared/server/api";
+import type { AboutNit, RecentReview, WaitingPullRequest } from "~/shared/server/nit";
 import { Button } from "~/ui/Button";
 import { ArrowUpCircle, OpenNewWindow, Settings, Sparks } from "~/ui/icons";
 import { Chip, Spinner } from "~/ui/marks";
 import { useConfirm, useWork } from "~/ui/use-work";
-import { ago, Mark, RUNNING } from "./rows";
+import { Mark, RUNNING } from "./rows";
 
 /**
  * The menu bar icon that shows this page as its panel (crates/nit/src/menubar.rs). The page tells
@@ -86,12 +83,16 @@ const More = ({ n }: { n: number }) =>
 function ReviewRow({ r }: { r: RecentReview }) {
   // Its folder is gone: checked out again. Where that fails, its own page says why.
   const reopen = r.reopen;
+  // Checking out again takes a while: a second click meanwhile doesn't ask twice.
+  const { start } = useWork();
   const open = (e: MouseEvent) => {
     if (!reopen) return;
     e.preventDefault();
-    void api.openReview(reopen, String(r.pr)).then(
-      ({ id }) => location.assign(`/r/${id}/`),
-      () => location.assign(`/r/${r.id}/`),
+    start(() =>
+      api.openReview(reopen, String(r.pr)).then(
+        ({ id }) => location.assign(`/r/${id}/`),
+        () => location.assign(`/r/${r.id}/`),
+      ),
     );
   };
   return (
@@ -103,7 +104,7 @@ function ReviewRow({ r }: { r: RecentReview }) {
       <span className="min-w-0 flex-1 truncate text-caption text-ink-3">
         {r.title ? null : (
           <>
-            <span className="text-line-strong">→</span> {baseLabel(r.base)} · {r.repo?.split("/").pop() ?? r.folder}
+            <span className="text-line-strong">→</span> {baseLabel(r.base)} · {r.repo ? basename(r.repo) : r.folder}
           </>
         )}
       </span>
@@ -118,7 +119,7 @@ function ReviewRow({ r }: { r: RecentReview }) {
         </Chip>
       ) : null}
       {r.running || r.drafts ? null : (
-        <span className="shrink-0 text-caption text-ink-3 tabular-nums">{ago(r.openedAt)}</span>
+        <span className="shrink-0 text-caption text-ink-3 tabular-nums">{shortAgo(r.openedAt)}</span>
       )}
     </a>
   );
@@ -164,7 +165,7 @@ const NOTE = "mt-0.5 pl-6.5 text-caption text-ink-3";
 
 /** What there is to know before you press, or while it runs. */
 function noteOf({ isSource, isUpdating, itself }: Record<"isSource" | "isUpdating" | "itself", boolean>) {
-  if (isSource) return "Built from source: git pull, then mise build.";
+  if (isSource) return `Built from source: ${FROM_SOURCE}`;
   if (isUpdating) return "Updating. nit restarts when it is in.";
   return itself ? "Installs itself when no AI job is running." : null;
 }
@@ -178,7 +179,7 @@ function Update({ about }: { about: AboutNit }) {
   const { isWorking, isDone, error, start } = useWork();
   // Taken, nit restarts and this page with it.
   const isUpdating = isWorking || isDone;
-  const itself = about.auto && about.install === "binary";
+  const itself = installsItself(about);
   const isSource = about.install === "source";
   const note = noteOf({ isSource, isUpdating, itself: itself && !error });
   return (
@@ -260,7 +261,7 @@ function usePanel(
   const refetchAbout = about.refetch;
   useEffect(() => {
     const page = window as InPanel;
-    sessionStorage.removeItem(STILL_OPEN);
+    keepInSession(STILL_OPEN, null);
     page.nitPanel = (nowOpen) => {
       setOpen(nowOpen);
       if (!nowOpen) return;
@@ -272,7 +273,7 @@ function usePanel(
       void Promise.all([refetchReviews(), themeAtLoad, theme()]).then(([, was, now]) => {
         late.dispose();
         if (!was || !now || was === now) return show();
-        sessionStorage.setItem(STILL_OPEN, "1");
+        keepInSession(STILL_OPEN, "1");
         location.reload();
       });
     };
@@ -326,7 +327,7 @@ function useSystemTheme(isOpen: boolean) {
   useEffect(() => {
     const scheme = matchMedia("(prefers-color-scheme: light)");
     const again = () => {
-      if (isOpen) sessionStorage.setItem(STILL_OPEN, "1");
+      if (isOpen) keepInSession(STILL_OPEN, "1");
       location.reload();
     };
     scheme.addEventListener("change", again);
@@ -351,7 +352,7 @@ export function MenuBar() {
   // The page is loaded with the icon and kept: it reads the server while its panel is open, and
   // not at all while it is closed. In a browser tab it is always open.
   const inPanel = !!menuBarIcon();
-  const [isOpen, setOpen] = useState(() => !inPanel || sessionStorage.getItem(STILL_OPEN) === "1");
+  const [isOpen, setOpen] = useState(() => !inPanel || readSession(STILL_OPEN) === "1");
   const reads = useReads(inPanel, isOpen);
   const content = useRef<HTMLDivElement>(null);
   const isReady = usePanel(content, reads, setOpen);

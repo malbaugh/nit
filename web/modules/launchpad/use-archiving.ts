@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { counted } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
 import { launchpadQuery } from "~/shared/server/query";
@@ -48,7 +49,7 @@ export function useArchiving(
     },
     archiveReviews: (repo: string) => {
       const ids = all.filter((e) => isArchivable(e, repo)).map((e) => e.review.id);
-      const what = `${ids.length} ${ids.length === 1 ? "review" : "reviews"} of ${repoName(repo, all)}`;
+      const what = `${counted(ids.length, "review")} of ${repoName(repo, all)}`;
       setArchived({ ids, what, archived: true });
     },
     archive: (e: Entry | undefined) => {

@@ -1,5 +1,5 @@
 import { noop } from "../lib/lifecycle";
-import type { AboutNit } from "../server/api";
+import type { AboutNit } from "../server/nit";
 import { createServiceId } from "../state/service";
 import type { INotificationService, ToastLook } from "./notification-service";
 

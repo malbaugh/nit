@@ -3,6 +3,7 @@
 
 mod aliases;
 mod cols;
+mod diff_lang;
 mod entries;
 mod facts;
 mod finder;
@@ -19,6 +20,7 @@ mod tokens;
 mod treediff;
 mod wand;
 
+pub use diff_lang::{diff_language, diff_syntax, DiffLang, DiffSyntax};
 pub use entries::{merge_entries, Entries, Format};
 pub use facts::{keep as keep_facts, Kept as KeptFacts, Written};
 pub use finder::{
@@ -27,15 +29,13 @@ pub use finder::{
 };
 pub use identifiers::FIELDS as IDENTIFIER_FIELDS;
 pub use imports::{DefaultExport, Import, ModuleShape, Reexport};
-pub use lang::Lang;
+pub use lang::{Lang, Spec};
 pub use locals::local_definition;
 pub use merge::{merge3, syntax_error, Chunk};
-pub use moves::{moves, Move};
-pub use structural::{Shaped, StructuralMatch, StructuralMatches};
-pub use symbols::Symbol;
-pub use tokens::{
-    diff_language, diff_syntax, noise, token_diff, Change, DiffLang, DiffSyntax, Noise, TokenDiff,
-};
+pub use moves::{moves, Change, Move};
+pub use structural::{Shaped, StructuralMatch};
+pub use symbols::{nested, Symbol};
+pub use tokens::{noise, token_diff, Noise, TokenDiff};
 pub use wand::{propose, Proposal};
 
 /// Why the engine could not answer.
@@ -102,12 +102,14 @@ pub fn analyze(source: &str, lang: Lang) -> Result<Analysis, EngineError> {
     } else {
         (None, exported.as_ref())
     };
-    let mut definitions = symbols::collect(&grammar.definitions, root, source, for_definitions);
-    if lang == Lang::Sql {
-        symbols::sql_by_text(source, &mut definitions);
-    }
     Ok(Analysis {
-        definitions,
+        definitions: symbols::definitions(
+            &grammar.definitions,
+            lang,
+            root,
+            source,
+            for_definitions,
+        ),
         outline: grammar
             .outline
             .as_ref()

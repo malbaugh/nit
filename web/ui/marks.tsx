@@ -161,3 +161,23 @@ export const NAV_ITEM =
 
 /** The name over a group of them. */
 export const NAV_LABEL = "flex h-7 shrink-0 items-center px-2 text-caption text-ink-3";
+
+/**
+ * `value`, or while it is null the last one that wasn't, for at most `ms`: what is on screen stays
+ * through a short wait, and a long one is said. The caller tells the two apart by identity.
+ */
+export function useHeld<T>(value: T | null, ms: number): T | null {
+  const [last, setLast] = useState(() => value);
+  if (value !== null && value !== last) setLast(() => value);
+  const [waited, setWaited] = useState(false);
+  const isWaiting = value === null;
+  useEffect(() => {
+    if (!isWaiting) return;
+    const wait = disposableTimeout(() => setWaited(true), ms);
+    return () => {
+      wait.dispose();
+      setWaited(false);
+    };
+  }, [isWaiting, ms]);
+  return value ?? (waited ? null : last);
+}

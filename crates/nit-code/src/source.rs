@@ -5,11 +5,13 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::packages::{go_escaped, Ecosystem};
+
 /// Where a package's source is, and how nit came by it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located {
     pub dir: PathBuf,
-    pub eco: &'static str,
+    pub eco: Ecosystem,
     pub name: String,
     pub version: String,
     /// Installed in the checkout (or this machine's caches), or fetched by nit.
@@ -21,15 +23,12 @@ pub struct Located {
 /// `npm:react@18.3.1`, `cargo:serde`, `go:golang.org/x/sync`, `pypi:requests` or a bare name:
 /// (ecosystem, name, version).
 #[must_use]
-pub fn parse(spec: &str) -> (Option<&'static str>, String, Option<String>) {
+pub fn parse(spec: &str) -> (Option<Ecosystem>, String, Option<String>) {
     let spec = spec.trim();
     let (eco, rest) = match spec.split_once(':') {
-        Some((e, rest)) => match e {
-            "npm" => (Some("npm"), rest),
-            "cargo" | "crates" | "rust" => (Some("cargo"), rest),
-            "go" => (Some("go"), rest),
-            "pypi" | "pip" | "python" => (Some("pypi"), rest),
-            _ => (None, spec),
+        Some((e, rest)) => match e.parse() {
+            Ok(eco) => (Some(eco), rest),
+            Err(_) => (None, spec),
         },
         None => (None, spec),
     };
@@ -42,18 +41,18 @@ pub fn parse(spec: &str) -> (Option<&'static str>, String, Option<String>) {
 
 /// The ecosystem a bare name most likely belongs to, by the checkout's manifests.
 #[must_use]
-pub fn guess(root: &Path) -> &'static str {
+pub fn guess(root: &Path) -> Ecosystem {
     let has = |f: &str| root.join(f).exists();
     if has("package.json") {
-        "npm"
+        Ecosystem::Npm
     } else if has("Cargo.toml") || has("crates/Cargo.toml") {
-        "cargo"
+        Ecosystem::Cargo
     } else if has("go.mod") {
-        "go"
+        Ecosystem::Go
     } else if has("pyproject.toml") || has("requirements.txt") || has("setup.py") {
-        "pypi"
+        Ecosystem::Pypi
     } else {
-        "npm"
+        Ecosystem::Npm
     }
 }
 
@@ -94,16 +93,16 @@ fn npm_installed(root: &Path, name: &str) -> Option<(PathBuf, String)> {
 /// The version a lockfile pins: `package-lock.json`, `Cargo.lock` (at the root or in `crates/`),
 /// `go.mod`.
 #[must_use]
-pub fn locked(root: &Path, eco: &str, name: &str) -> Option<String> {
+pub fn locked(root: &Path, eco: Ecosystem, name: &str) -> Option<String> {
     match eco {
-        "npm" => {
+        Ecosystem::Npm => {
             let doc: serde_json::Value =
                 serde_json::from_str(&read(&root.join("package-lock.json"))?).ok()?;
             doc["packages"][format!("node_modules/{name}")]["version"]
                 .as_str()
                 .map(str::to_owned)
         }
-        "cargo" => ["Cargo.lock", "crates/Cargo.lock"].iter().find_map(|f| {
+        Ecosystem::Cargo => ["Cargo.lock", "crates/Cargo.lock"].iter().find_map(|f| {
             let text = read(&root.join(f))?;
             let wanted = format!("name = \"{name}\"");
             let mut lines = text.lines();
@@ -115,26 +114,12 @@ pub fn locked(root: &Path, eco: &str, name: &str) -> Option<String> {
             }
             None
         }),
-        "go" => read(&root.join("go.mod"))?.lines().find_map(|l| {
+        Ecosystem::Go => read(&root.join("go.mod"))?.lines().find_map(|l| {
             let mut words = l.trim().trim_start_matches("require ").split_whitespace();
             (words.next()? == name).then(|| words.next().map(str::to_owned))?
         }),
-        _ => None,
+        Ecosystem::Pypi => None,
     }
-}
-
-/// Go's escaping of a module path in its cache: an upper-case letter is `!` and the lower one.
-fn go_escaped(path: &str) -> String {
-    let mut out = String::new();
-    for c in path.chars() {
-        if c.is_ascii_uppercase() {
-            out.push('!');
-            out.push(c.to_ascii_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// A Python package in a virtualenv of the checkout (`.venv`, `venv`), or `None`.
@@ -148,17 +133,7 @@ fn pypi_installed(root: &Path, name: &str) -> Option<(PathBuf, String)> {
             if !dir.is_dir() {
                 continue;
             }
-            let version = std::fs::read_dir(&site)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .find_map(|n| {
-                    let rest = n.strip_suffix(".dist-info")?;
-                    let (pkg, v) = rest.split_once('-')?;
-                    (pkg.to_lowercase().replace('-', "_") == module).then(|| v.to_owned())
-                })
-                .unwrap_or_default();
+            let version = nit_lsp::outside::dist_version(&site, &module).unwrap_or_default();
             return Some((dir, version));
         }
     }
@@ -190,10 +165,10 @@ impl Caches {
 
 /// The package as this machine has it installed for the checkout.
 #[must_use]
-pub fn installed(root: &Path, eco: &'static str, name: &str, caches: &Caches) -> Option<Located> {
+pub fn installed(root: &Path, eco: Ecosystem, name: &str, caches: &Caches) -> Option<Located> {
     let (dir, version) = match eco {
-        "npm" => npm_installed(root, name)?,
-        "cargo" => {
+        Ecosystem::Npm => npm_installed(root, name)?,
+        Ecosystem::Cargo => {
             let version = locked(root, eco, name)?;
             let dir = std::fs::read_dir(&caches.cargo)
                 .ok()?
@@ -202,7 +177,7 @@ pub fn installed(root: &Path, eco: &'static str, name: &str, caches: &Caches) ->
                 .find(|d| d.is_dir())?;
             (dir, version)
         }
-        "go" => {
+        Ecosystem::Go => {
             let version = locked(root, eco, name)?;
             let dir = caches.go.join(format!("{}@{version}", go_escaped(name)));
             if !dir.is_dir() {
@@ -210,8 +185,7 @@ pub fn installed(root: &Path, eco: &'static str, name: &str, caches: &Caches) ->
             }
             (dir, version)
         }
-        "pypi" => pypi_installed(root, name)?,
-        _ => return None,
+        Ecosystem::Pypi => pypi_installed(root, name)?,
     };
     Some(Located {
         dir,
@@ -261,10 +235,10 @@ fn tags(name: &str, version: &str) -> Vec<String> {
 }
 
 /// The folder a fetched package is kept in, under `cache`.
-fn kept(cache: &Path, eco: &str, name: &str, version: &str) -> PathBuf {
+fn kept(cache: &Path, eco: Ecosystem, name: &str, version: &str) -> PathBuf {
     let safe = |s: &str| s.replace(['/', '\\', ':'], "+");
     cache
-        .join(eco)
+        .join(eco.name())
         .join(format!("{}@{}", safe(name), safe(version)))
 }
 
@@ -274,7 +248,7 @@ fn kept(cache: &Path, eco: &str, name: &str, version: &str) -> PathBuf {
 /// # Errors
 /// With words for the agent: no repository nit can clone, or git failing to.
 pub async fn fetch(
-    eco: &'static str,
+    eco: Ecosystem,
     name: &str,
     version: &str,
     repo: &str,
@@ -424,14 +398,22 @@ mod tests {
         assert_eq!(parse("react"), (None, "react".into(), None));
         assert_eq!(
             parse("npm:@scope/pkg@1.2.3"),
-            (Some("npm"), "@scope/pkg".into(), Some("1.2.3".into()))
+            (
+                Some(Ecosystem::Npm),
+                "@scope/pkg".into(),
+                Some("1.2.3".into())
+            )
         );
         assert_eq!(parse("@scope/pkg"), (None, "@scope/pkg".into(), None));
         assert_eq!(
             parse("cargo:serde@1.0.200"),
-            (Some("cargo"), "serde".into(), Some("1.0.200".into()))
+            (
+                Some(Ecosystem::Cargo),
+                "serde".into(),
+                Some("1.0.200".into())
+            )
         );
-        assert_eq!(parse("go:golang.org/x/sync").0, Some("go"));
+        assert_eq!(parse("go:golang.org/x/sync").0, Some(Ecosystem::Go));
     }
 
     #[test]
@@ -496,17 +478,17 @@ mod tests {
             go: home.join("go/pkg/mod"),
         };
         let at = |eco, name: &str| installed(&root, eco, name, &caches).map(|l| l.version);
-        assert_eq!(at("npm", "react").as_deref(), Some("18.3.1"));
-        assert_eq!(at("npm", "@scope/deep").as_deref(), Some("2.0.0"));
-        assert_eq!(at("cargo", "serde").as_deref(), Some("1.0.200"));
+        assert_eq!(at(Ecosystem::Npm, "react").as_deref(), Some("18.3.1"));
+        assert_eq!(at(Ecosystem::Npm, "@scope/deep").as_deref(), Some("2.0.0"));
+        assert_eq!(at(Ecosystem::Cargo, "serde").as_deref(), Some("1.0.200"));
         assert_eq!(
-            at("go", "github.com/BurntSushi/toml").as_deref(),
+            at(Ecosystem::Go, "github.com/BurntSushi/toml").as_deref(),
             Some("v1.3.2")
         );
-        assert_eq!(at("pypi", "requests").as_deref(), Some("2.32.3"));
-        assert_eq!(at("npm", "absent"), None);
+        assert_eq!(at(Ecosystem::Pypi, "requests").as_deref(), Some("2.32.3"));
+        assert_eq!(at(Ecosystem::Npm, "absent"), None);
 
-        let serde = installed(&root, "cargo", "serde", &caches).unwrap();
+        let serde = installed(&root, Ecosystem::Cargo, "serde", &caches).unwrap();
         assert_eq!(
             search(&serde.dir, "Serialize"),
             ["src/lib.rs:1  pub trait Serialize {}"]
@@ -523,12 +505,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            locked(dir.path(), "npm", "inngest").as_deref(),
+            locked(dir.path(), Ecosystem::Npm, "inngest").as_deref(),
             Some("3.21.0")
         );
         assert_eq!(tags("@inngest/sdk", "3.21.0")[2], "@inngest/sdk@3.21.0");
         assert_eq!(
-            kept(Path::new("/c"), "npm", "@a/b", "1.0.0"),
+            kept(Path::new("/c"), Ecosystem::Npm, "@a/b", "1.0.0"),
             Path::new("/c/npm/@a+b@1.0.0")
         );
     }

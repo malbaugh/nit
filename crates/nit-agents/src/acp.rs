@@ -12,16 +12,11 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::agent::{
-    target_of, Access, AgentDriver, AgentError, AgentEvent, AgentSession, Auth, Decision, Failure,
+    target_of, Access, AgentDriver, AgentError, AgentEvent, AgentSession, Auth, Decision,
     FailureClass, Item, ItemKind, Outcome, Probe, Request, RequestId, SessionConfig, Status, Turn,
 };
-use crate::rpc::{lock, next_frame, refused, Rpc, Waiting};
+use crate::rpc::{lock, next_frame, refused, Frames, Rpc, Waiting, AUTH_REQUIRED, NO_METHOD};
 use crate::transport::{wire, ChildTransport, Launch, Spawner, TransportError};
-
-/// What ACP answers a method it doesn't have.
-const NO_METHOD: i64 = -32601;
-/// What ACP answers when the agent wants a sign-in first.
-const AUTH_REQUIRED: i64 = -32000;
 
 pub struct AcpDriver {
     id: &'static str,
@@ -42,6 +37,7 @@ pub const THOUGHT: &str = "thought_level";
 /// Something an agent lets a session choose between (ACP's session config options): its
 /// model, how hard it thinks. Only lists are read; a switch nit never shows is left as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "testing", derive(ts_rs::TS), ts(rename = "AgentChoice"))]
 pub struct Choice {
     /// The agent's id for it, which setting it names.
     pub id: String,
@@ -55,6 +51,11 @@ pub struct Choice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(
+    feature = "testing",
+    derive(ts_rs::TS),
+    ts(rename = "AgentChoiceValue")
+)]
 pub struct ChoiceValue {
     pub value: String,
     pub name: String,
@@ -209,13 +210,7 @@ impl AgentDriver for AcpDriver {
             Err(AgentError::Transport(e @ TransportError::NotInstalled { .. })) => {
                 Probe::missing(e.to_string())
             }
-            Err(e) => Probe {
-                installed: true,
-                version: None,
-                auth: Auth::Unknown,
-                models: Vec::new(),
-                note: Some(e.to_string()),
-            },
+            Err(e) => Probe::unknown(e.to_string()),
         }
     }
 
@@ -260,8 +255,6 @@ impl AgentDriver for AcpDriver {
             out: agent.rpc.out.downgrade(),
             events: events_tx,
             read_only,
-            cwd: config.cwd.clone(),
-            unreadable: config.unreadable.clone(),
             watch: watch.then(|| session.clone()),
             tried: None,
             structured: config.output.is_some(),
@@ -305,7 +298,7 @@ impl Connection {
         let wire = wire(transport);
         let state: Arc<Mutex<State>> = Arc::default();
         let (frames_tx, frames) = mpsc::unbounded_channel();
-        let rpc = Rpc::new(wire.out, true, "the agent");
+        let rpc = Rpc::new(wire.out, Frames::ACP, "the agent");
         tokio::spawn(route(
             wire.inbound,
             rpc.waiting(),
@@ -463,12 +456,13 @@ impl AgentSession for AcpSession {
         }
         // A cancelled turn's open questions are answered as cancelled, as ACP asks.
         for (id, _) in waiting.into_values() {
-            self.agent
-                .rpc.send(&json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}}))?;
+            let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+            self.agent.rpc.send(&Frames::ACP.answer(&id, cancelled))?;
         }
-        self.agent.rpc.send(
-            &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}}),
-        )?;
+        let cancel = json!({"sessionId": self.session});
+        self.agent
+            .rpc
+            .send(&Frames::ACP.notify("session/cancel", cancel))?;
         Ok(true)
     }
 
@@ -493,7 +487,7 @@ fn answer_permission(id: &Value, options: &Value, decision: Decision) -> Value {
         // Nothing the agent offered means this: the action doesn't happen.
         None => json!({"outcome": "cancelled"}),
     };
-    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}})
+    Frames::ACP.answer(id, json!({"outcome": outcome}))
 }
 
 /// Turns the agent's frames into nit's events.
@@ -503,9 +497,6 @@ struct Reader {
     out: mpsc::WeakUnboundedSender<String>,
     events: mpsc::Sender<AgentEvent>,
     read_only: bool,
-    cwd: std::path::PathBuf,
-    /// What the session keeps unreadable: a request to touch it is refused.
-    unreadable: Vec<String>,
     /// The session, when a read-only turn must be stopped as soon as the agent tries a change.
     watch: Option<String>,
     /// The change a read-only turn tried, which fails it.
@@ -533,7 +524,11 @@ impl Reader {
                 _ => {
                     // nit offers no file system and no terminal: a request for one is refused.
                     if !frame["id"].is_null() {
-                        self.send(&json!({"jsonrpc": "2.0", "id": frame["id"], "error": {"code": NO_METHOD, "message": "nit doesn't offer this"}}));
+                        self.send(&Frames::ACP.refuse(
+                            &frame["id"],
+                            NO_METHOD,
+                            "nit doesn't offer this",
+                        ));
                     }
                     Vec::new()
                 }
@@ -568,7 +563,6 @@ impl Reader {
             id,
             kind,
             status: Status::Done,
-            native: None,
         }))
     }
 
@@ -622,8 +616,7 @@ impl Reader {
         }
         let what = update["title"].as_str().unwrap_or("a change");
         self.tried = Some(what.to_owned());
-        let cancel =
-            json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}});
+        let cancel = Frames::ACP.notify("session/cancel", json!({"sessionId": session}));
         self.send(&cancel);
     }
 
@@ -654,7 +647,6 @@ impl Reader {
                 target: String::new(),
             },
             status: Status::Running,
-            native: None,
         });
         if let Some(kind) = kind {
             item.kind = kind;
@@ -673,15 +665,9 @@ impl Reader {
             .flatten()
             .filter_map(|l| l["path"].as_str().map(str::to_owned))
             .collect();
-        let kept = |path: &String| {
-            let path = std::path::Path::new(path);
-            let inside = path.strip_prefix(&self.cwd).unwrap_or(path);
-            let inside = inside.to_string_lossy();
-            let inside = inside.trim_start_matches("./");
-            self.unreadable.iter().any(|p| matches_glob(p, inside))
-        };
-        // A read-only session never changes the checkout, whatever the agent asks.
-        if self.read_only && changes(call) || resources.iter().any(kept) {
+        // A read-only session never changes the checkout, whatever the agent asks. What it may
+        // read is the job's to decide (`nit-ai`'s `confine`).
+        if self.read_only && changes(call) {
             self.send(&answer_permission(id, &params["options"], Decision::Reject));
             return Vec::new();
         }
@@ -707,15 +693,8 @@ impl Reader {
             state.pending.clear();
         }
         let failed = |class, message: String| Outcome {
-            status: Status::Failed,
-            failure: Some(Failure {
-                class,
-                message,
-                retryable: false,
-            }),
-            structured: None,
-            reusable: true,
             cost_usd: self.cost_usd,
+            ..Outcome::failed(class, message)
         };
         let outcome = if let Some(tried) = self.tried.take() {
             failed(
@@ -772,35 +751,8 @@ impl Reader {
         if lock(&self.state).turn.take().is_none() {
             return Vec::new();
         }
-        vec![AgentEvent::Done(Outcome {
-            status: Status::Failed,
-            failure: Some(Failure {
-                class: FailureClass::Transport,
-                message: why.to_owned(),
-                retryable: true,
-            }),
-            structured: None,
-            reusable: false,
-            cost_usd: None,
-        })]
+        vec![AgentEvent::Done(Outcome::lost(why))]
     }
-}
-
-/// Whether `path`, from the checkout's top, is `pattern` in the gitignore style nit's are written
-/// in: `**/AGENTS.md`, `.claude/rules/**`, `.github/copilot-instructions.md`.
-fn matches_glob(pattern: &str, path: &str) -> bool {
-    if let Some(rest) = pattern.strip_prefix("**/") {
-        let tails = path.match_indices('/').map(|(at, _)| &path[at + 1..]);
-        return std::iter::once(path)
-            .chain(tails)
-            .any(|tail| matches_glob(rest, tail));
-    }
-    if let Some(dir) = pattern.strip_suffix("/**") {
-        return path
-            .strip_prefix(dir)
-            .is_some_and(|rest| rest.starts_with('/'));
-    }
-    pattern == path
 }
 
 /// Whether a tool call changes the checkout or runs a command, by the kind the agent gives it.
@@ -882,23 +834,6 @@ mod tests {
         );
         assert_eq!(json_in("Here it is: [1, 2]. Done"), Some(json!([1, 2])));
         assert_eq!(json_in("no json here"), None);
-    }
-
-    #[test]
-    fn a_path_is_kept_unreadable_by_nits_patterns() {
-        assert!(matches_glob("**/AGENTS.md", "AGENTS.md"));
-        assert!(matches_glob("**/AGENTS.md", "a/b/AGENTS.md"));
-        assert!(!matches_glob("**/AGENTS.md", "a/NOT_AGENTS.md"));
-        assert!(matches_glob(".claude/rules/**", ".claude/rules/x/y.md"));
-        assert!(!matches_glob(".claude/rules/**", ".claude/rulesx/y.md"));
-        assert!(matches_glob(
-            ".github/copilot-instructions.md",
-            ".github/copilot-instructions.md"
-        ));
-        assert!(!matches_glob(
-            ".github/copilot-instructions.md",
-            "x/.github/copilot-instructions.md"
-        ));
     }
 
     #[test]

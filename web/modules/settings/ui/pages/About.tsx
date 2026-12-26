@@ -1,20 +1,19 @@
 import { detectPlatform } from "@tanstack/react-hotkeys";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import icon from "~/assets/icon.svg";
+import { FROM_SOURCE } from "~/modules/updates/offer";
 import { useUpdateProgress } from "~/modules/updates/ui/UpdateBadge";
 import { IUpdateService, stepLabel } from "~/modules/updates/update-service";
-import { type AboutNit, api } from "~/shared/server/api";
+import { api } from "~/shared/server/api";
+import type { AboutNit } from "~/shared/server/nit";
 import { aboutQuery, queryClient } from "~/shared/server/query";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
-import { Switch } from "~/ui/Field";
 import { Spinner } from "~/ui/marks";
-import { Status } from "../controls/CheckAgain";
+import { Status, Unread } from "../controls/CheckAgain";
 import { Card, Page, Pending, Row, Section } from "../controls/layout";
-import { ConfigSwitch } from "../controls/Setting";
-import { useSwitchNotSaved } from "./ai/Learned";
+import { ConfigSwitch, SavedSwitch } from "../controls/Setting";
 
 /** nit's icon in the menu bar, on a Mac: the server shows and removes it as this changes. */
 function MenuBarIcon() {
@@ -74,7 +73,7 @@ function Updates({ about: a }: { about: AboutNit }) {
       label="Updates"
       doc={
         a.latest && a.install === "source"
-          ? "This nit is built from source: git pull, then mise build."
+          ? `This nit is built from source: ${FROM_SOURCE}`
           : "nit looks for a newer release every hour, and when it starts."
       }
       find="upgrade newer release latest"
@@ -124,26 +123,19 @@ function UpdateControl({ about: a }: { about: AboutNit }) {
 
 function StartAtLogin({ about: a }: { about: AboutNit }) {
   const { refetch } = useQuery(aboutQuery);
-  // The switch moves at once; the answer, or a failure, puts it where the server has it.
-  const [flipped, setFlipped] = useState<boolean>();
-  const notSaved = useSwitchNotSaved();
-  const startAtLogin = async (on: boolean) => {
-    setFlipped(on);
-    try {
-      await api.setLoginService(on);
-    } catch (e) {
-      notSaved("Start at login", on, e, () => void startAtLogin(on));
-    }
-    await refetch();
-    setFlipped(undefined);
-  };
+  const save = (on: boolean) => api.setLoginService(on).finally(() => refetch());
+  const isPossible = a.canStartAtLogin || a.service;
   return (
     <Row
       label="Start at login"
-      doc="nit is there when you log in."
-      find="service launch boot background daemon startup"
+      doc={
+        isPossible
+          ? "nit is there when you log in."
+          : "nit starts at login as a systemd user service, and this system doesn't run them."
+      }
+      find="service launch boot background daemon startup systemd"
     >
-      <Switch on={flipped ?? a.service} onChange={(on) => void startAtLogin(on)} label="Start nit at login" />
+      {isPossible ? <SavedSwitch label="Start at login" on={a.service} save={save} /> : null}
     </Row>
   );
 }
@@ -186,11 +178,7 @@ export function About() {
             <MenuBarIcon />
           </Card>
         ) : q.isError ? (
-          <Card>
-            <Row label="Version" find="release build">
-              <Status tone="bg-red" text="Couldn't be read" onCheck={() => void q.refetch()} />
-            </Row>
-          </Card>
+          <Unread label="Version" find="release build" onCheck={() => void q.refetch()} />
         ) : (
           <Pending labels={["Version", "Updates", "Start at login"]} />
         )}

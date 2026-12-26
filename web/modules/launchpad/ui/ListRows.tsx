@@ -1,14 +1,14 @@
 import { Fragment, memo, type ReactNode } from "react";
 import { LEVEL, readLine, riskChip, riskLine } from "~/modules/review/rating";
-import { msOf } from "~/shared/lib/date";
-import type { RecentReview, WaitingPullRequest } from "~/shared/server/api";
-import type { RatingRisk } from "~/shared/server/types";
-import { count } from "~/ui/files";
+import { msOf, shortAgo } from "~/shared/lib/date";
+import { count, counted } from "~/shared/lib/words";
+import type { RatingRisk } from "~/shared/server/code";
+import type { RecentReview, WaitingPullRequest } from "~/shared/server/nit";
 import { Archive, ChatBubble, IconContext, Undo } from "~/ui/icons";
 import { Disclosure, Waiting } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 import { against, branchOf, type Entry, REVIEWED, short } from "../entries";
-import { ago, ReadMark, RUNNING } from "./rows";
+import { ReadMark, RUNNING } from "./rows";
 
 /**
  * The list is a table: what it is, whose, how much there is to read, what to look closely at, and when.
@@ -126,7 +126,7 @@ function Columns({
       <span
         className={`${WHEN} ${hasButtons ? "group-has-focus-visible/row:opacity-0 group-hover/row:opacity-0" : ""}`}
       >
-        {ago(when)}
+        {shortAgo(when)}
       </span>
     </>
   );
@@ -137,7 +137,7 @@ function Drafts({ n }: { n: number }) {
   if (!n) return null;
   return (
     <span
-      title={`${n} unposted ${n === 1 ? "comment" : "comments"}`}
+      title={counted(n, "unposted comment")}
       className="flex shrink-0 items-center gap-1 self-center text-ink-2 tabular-nums"
     >
       <ChatBubble width={14} height={14} />

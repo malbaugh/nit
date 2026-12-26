@@ -44,8 +44,12 @@ function ReachAction({
       (e) => notifications.error(failed, { why: reasonOf(e), again: () => void attempt(work, failed) }),
     );
   const test = async () => {
-    const answer = await api.testNotification().catch(() => null);
-    if (!answer?.shown) notifications.error("The test notification didn't show", { again: () => void test() });
+    const answer = await api.testNotification().then(
+      ({ shown }) => ({ shown, why: undefined }),
+      (e) => ({ shown: false, why: reasonOf(e) }),
+    );
+    if (!answer.shown)
+      notifications.error("The test notification didn't show", { why: answer.why, again: () => void test() });
     void onDone();
   };
   if (reach === "denied" && mac)

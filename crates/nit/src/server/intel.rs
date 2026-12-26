@@ -1,21 +1,21 @@
 //! The language servers a repository can turn on, and which one answers for a file.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::api::{fail, internal, ok, q, ApiResult, Q};
 use super::state::{AppState, Shared};
-use nit_ai::guidelines::changed_paths;
-use nit_app::conf::ConfigFile;
+use nit_app::conf::file::ConfigFile;
 use nit_app::sync::lock;
 use nit_app::term;
+use nit_code::patch::changed_paths;
 use nit_repo::packages::{self, Problem};
 use nit_repo::{categories, git};
 
@@ -26,25 +26,21 @@ const OWN_LANGUAGES_FOR: Duration = Duration::from_secs(30);
 /// fixtures), generated or docs, by your patterns and by name and place. Listing and sorting
 /// every file is slow in a large repository and asked on every file you open, so the answer is
 /// kept for half a minute; a new language or pattern shows up after that.
-async fn own_extensions(root: &Path) -> Arc<BTreeSet<String>> {
-    type Kept = HashMap<PathBuf, (Instant, Arc<BTreeSet<String>>)>;
-    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
-    if let Some((at, kept)) = lock(&KEPT).get_or_insert_with(HashMap::new).get(root) {
+async fn own_extensions(s: &AppState) -> Arc<BTreeSet<String>> {
+    if let Some((at, kept)) = lock(&s.own_extensions).as_ref() {
         if at.elapsed() < OWN_LANGUAGES_FOR {
             return Arc::clone(kept);
         }
     }
     let patterns = categories::Yours::new(&ConfigFile::shared().get().config.files);
-    let extensions: BTreeSet<String> = git::ls_files(root)
+    let extensions: BTreeSet<String> = git::ls_files(&s.root)
         .await
         .iter()
         .filter(|f| categories::is_source(f, &patterns))
         .filter_map(|f| Some(Path::new(f).extension()?.to_str()?.to_owned()))
         .collect();
     let extensions = Arc::new(extensions);
-    lock(&KEPT)
-        .get_or_insert_with(HashMap::new)
-        .insert(root.to_owned(), (Instant::now(), Arc::clone(&extensions)));
+    *lock(&s.own_extensions) = Some((Instant::now(), Arc::clone(&extensions)));
     extensions
 }
 
@@ -59,7 +55,7 @@ pub(super) async fn intel_status(State(s): State<Shared>, Query(query): Q) -> Ap
     let path = q(&query, "path");
     // Settings lists every server nit has (`all=1`); the outline's popover, this repository's.
     let all = q(&query, "all") == "1";
-    let own = own_extensions(&s.root).await;
+    let own = own_extensions(&s).await;
     let changed = s.changed_paths().await;
     let problem = packages::problem(&s.root, &changed);
     for server in &s.intel.now() {
@@ -77,64 +73,175 @@ pub(super) async fn intel_status(State(s): State<Shared>, Query(query): Q) -> Ap
         }
         // Only now: the status looks for the server's program, and asks its version once.
         let lsp = server.status().await;
-        let state = match &lsp.phase {
-            phase if !phase.has_program() => phase.word(),
-            _ if !enabled && !agent => "disabled",
-            phase => phase.word(),
+        let state = match ProviderState::of(&lsp.phase) {
+            state @ (ProviderState::NotInstalled | ProviderState::Installing) => state,
+            _ if !enabled && !agent => ProviderState::Disabled,
+            state => state,
         };
         let there = lsp.phase.has_program() && !matches!(lsp.phase, Phase::Off(_));
         let usable = (enabled || agent) && there;
         if answering.is_none() && usable && !path.is_empty() && server.serves(path) {
             answering = Some(lsp.id.clone());
         }
-        let program = lsp
-            .program
-            .as_deref()
-            .and_then(Path::file_name)
-            .map(|n| n.to_string_lossy().into_owned());
-        providers.push(json!({
-            "id": lsp.id,
-            "name": lsp.name,
-            "program": program,
-            "source": "lsp",
-            "languages": lsp.extensions,
-            "state": state,
-            "enabled": enabled,
-            "forAgent": agent,
-            "inUse": enabled || agent || in_use,
-            "version": lsp.version,
-            "note": lsp.note,
-            "install": lsp.install,
-            "installFailed": lsp.install_failed,
-            "caution": lsp.caution,
-            "warning": problem.as_ref().filter(|_| lsp.id == TYPESCRIPT).map(|p| p.warning),
-        }));
+        providers.push(IntelProvider {
+            program: lsp
+                .program
+                .as_deref()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned()),
+            source: Source::Lsp,
+            languages: lsp.extensions,
+            state,
+            enabled,
+            for_agent: agent,
+            in_use: enabled || agent || in_use,
+            version: lsp.version,
+            note: lsp.note,
+            install: lsp.install.map(str::to_owned),
+            install_failed: lsp.install_failed,
+            caution: lsp.caution.map(str::to_owned),
+            warning: problem
+                .as_ref()
+                .filter(|_| lsp.id == TYPESCRIPT)
+                .map(|p| p.warning.to_owned()),
+            extensions: None,
+            id: lsp.id,
+            name: lsp.name,
+        });
     }
     providers.push(own_reading());
-    let file = (!path.is_empty()).then(|| {
-        let provider =
-            answering.or_else(|| nit_core::Lang::from_path(path).map(|_| "tree-sitter".to_owned()));
-        json!({"path": path, "provider": provider})
+    let file = (!path.is_empty()).then(|| AnsweredFile {
+        path: path.to_owned(),
+        provider: answering
+            .or_else(|| nit_core::Lang::from_path(path).map(|_| OWN_READING.to_owned())),
     });
-    ok(json!({"providers": providers, "file": file}))
+    ok(IntelStatus { providers, file })
 }
+
+/// `/api/intel/status`: what answers go to definition, references and hover.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct IntelStatus {
+    pub(crate) providers: Vec<IntelProvider>,
+    /// Which provider answers for the file asked about.
+    pub(crate) file: Option<AnsweredFile>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct AnsweredFile {
+    path: String,
+    provider: Option<String>,
+}
+
+/// A code-intelligence provider: a language server, or nit's own reading.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct IntelProvider {
+    id: String,
+    name: String,
+    program: Option<String>,
+    source: Source,
+    languages: Vec<String>,
+    state: ProviderState,
+    /// Turned on for this repository.
+    enabled: bool,
+    /// Off for the repository, and started by an agent's question for this review.
+    for_agent: bool,
+    /// For a language this repository has, or the review touches, or turned on.
+    in_use: bool,
+    version: Option<String>,
+    /// Why it is off, or how to install one.
+    note: Option<String>,
+    /// When none is installed, just the command that installs one, to run or copy.
+    install: Option<String>,
+    /// When none is installed, why the last try at installing one failed.
+    install_failed: Option<String>,
+    /// What turning it on lets run (the branch's own build files), when anything beyond reading.
+    caution: Option<String>,
+    /// What about the checkout makes its answers poor (packages not installed), if anything.
+    warning: Option<String>,
+    /// nit's own reading only: the files of each language it reads, by the language's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    extensions: Option<BTreeMap<String, Vec<String>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "IntelSource"))]
+pub(crate) enum Source {
+    Lsp,
+    TreeSitter,
+}
+
+/// A provider's state; `disabled` is a server installed and not turned on for the repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "IntelState"))]
+pub(crate) enum ProviderState {
+    NotInstalled,
+    Installing,
+    Disabled,
+    Idle,
+    Starting,
+    Loading,
+    Ready,
+    Restarting,
+    Off,
+}
+
+impl ProviderState {
+    fn of(phase: &nit_lsp::Phase) -> Self {
+        use nit_lsp::Phase;
+        match phase {
+            Phase::NotInstalled => Self::NotInstalled,
+            Phase::Installing => Self::Installing,
+            Phase::Idle => Self::Idle,
+            Phase::Starting => Self::Starting,
+            Phase::Loading => Self::Loading,
+            Phase::Ready => Self::Ready,
+            Phase::Restarting => Self::Restarting,
+            Phase::Off(_) => Self::Off,
+        }
+    }
+}
+
+/// The id of nit's own reading among the providers.
+const OWN_READING: &str = "tree-sitter";
 
 /// nit's own reading of the code, in every language it has a grammar for: the same for every
 /// repository, so nit's own Settings lists it too, with no review open (`daemon/settings.rs`).
 #[must_use]
-pub fn own_reading() -> Value {
-    json!({
-        "id": "tree-sitter",
-        "name": "Syntax",
-        "program": null,
-        "source": "tree-sitter",
-        "languages": nit_core::Lang::ALL.iter().map(|l| l.name()).collect::<Vec<_>>(),
-        "state": "ready",
-        "enabled": true,
-        "version": null,
-        "note": "Always on: nit's own reading of the code. Turn a language server on for this repository for exact answers.",
-        "install": null,
-    })
+pub(crate) fn own_reading() -> IntelProvider {
+    use nit_core::Lang;
+    IntelProvider {
+        id: OWN_READING.to_owned(),
+        name: "Syntax".to_owned(),
+        program: None,
+        source: Source::TreeSitter,
+        languages: Lang::ALL.iter().map(|l| l.name().to_owned()).collect(),
+        extensions: Some(
+            Lang::ALL
+                .iter()
+                .map(|l| {
+                    let files = l.spec().extensions.iter().map(|e| (*e).to_owned());
+                    (l.name().to_owned(), files.collect())
+                })
+                .collect(),
+        ),
+        state: ProviderState::Ready,
+        enabled: true,
+        for_agent: false,
+        in_use: true,
+        version: None,
+        note: Some("Always on: nit's own reading of the code. Turn a language server on for this repository for exact answers.".to_owned()),
+        install: None,
+        install_failed: None,
+        caution: None,
+        warning: None,
+    }
 }
 
 /// What an agent's question does with the language servers for `paths` (the file it asks about,
@@ -150,7 +257,7 @@ pub(super) async fn for_agent(
     on: &[String],
     mine: &Mutex<BTreeSet<String>>,
     auto: bool,
-) -> Vec<String> {
+) -> Vec<ServerNote> {
     use nit_lsp::Phase;
     let mut notes = Vec::new();
     // Yours and nit's own can serve the same files: what one that is on answers needs no other.
@@ -171,10 +278,7 @@ pub(super) async fn for_agent(
         if !status.phase.has_program() {
             continue;
         }
-        let name = status.name;
-        let off = format!(
-            "{name} server is installed and off for this repository, so this is nit's own reading."
-        );
+        let name = status.name.clone();
         if !lock(mine).contains(id) {
             let root = git::real_of(root);
             let inside = status.program.as_deref().and_then(|p| {
@@ -187,14 +291,8 @@ pub(super) async fn for_agent(
                 .caution
                 .map(str::to_owned)
                 .or_else(|| inside.map(|p| format!("It runs {} from this checkout.", p.display())));
-            if let Some(why) = why {
-                notes.push(format!(
-                    "{off} {why} Turn it on in Settings → Languages for exact answers."
-                ));
-                continue;
-            }
-            if !auto {
-                notes.push(format!("{off} Turn it on in Settings → Languages, or let agents start it in Settings → MCP, for exact answers."));
+            if why.is_some() || !auto {
+                notes.push(ServerNote::Off { name, why });
                 continue;
             }
             lock(mine).insert(id.to_owned());
@@ -203,15 +301,65 @@ pub(super) async fn for_agent(
         }
         match server.status().await.phase {
             Phase::Ready => {}
-            Phase::Off(why) => notes.push(format!(
-                "{name} server is off for this review ({why}), so this is nit's own reading."
-            )),
-            _ => notes.push(format!(
-                "{name} server is loading this project for the agent, so this is nit's own reading: types and exact callers once it has loaded. Ask again."
-            )),
+            Phase::Off(why) => notes.push(ServerNote::OffHere {
+                name,
+                why: why.clone(),
+            }),
+            _ => notes.push(ServerNote::Loading { name }),
         }
     }
     notes
+}
+
+/// Why an agent's answer comes without a language server.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ServerNote {
+    /// Installed and off for the repository, and not started for the agent: because of `why`
+    /// (it would run the branch's files, or you declared it), or because agents may not start it.
+    Off { name: String, why: Option<String> },
+    /// Started for this review, and stopped (`why`).
+    OffHere { name: String, why: String },
+    /// Started for the agent, and still reading the project.
+    Loading { name: String },
+}
+
+impl std::fmt::Display for ServerNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let own = "so this is nit's own reading";
+        match self {
+            Self::Off { name, why } => {
+                write!(f, "{name} server is installed and off for this repository, {own}. ")?;
+                match why {
+                    Some(why) => write!(f, "{why} Turn it on in Settings → Languages for exact answers."),
+                    None => write!(f, "Turn it on in Settings → Languages, or let agents start it in Settings → MCP, for exact answers."),
+                }
+            }
+            Self::OffHere { name, why } => {
+                write!(f, "{name} server is off for this review ({why}), {own}.")
+            }
+            Self::Loading { name } => write!(
+                f,
+                "{name} server is loading this project for the agent, {own}: types and exact callers once it has loaded. Ask again."
+            ),
+        }
+    }
+}
+
+impl AppState {
+    /// [`for_agent`] for this review's servers, as `ai.start-language-servers` allows.
+    pub(super) async fn servers_for_agent(&self, paths: &[String]) -> Vec<ServerNote> {
+        let auto = ConfigFile::shared().get().config.ai.start_language_servers;
+        let on = self.intel_on();
+        for_agent(
+            &self.intel.now(),
+            &self.root,
+            paths,
+            &on,
+            &self.agent_intel,
+            auto,
+        )
+        .await
+    }
 }
 
 /// The language server that reads a checkout's JavaScript packages.
@@ -323,19 +471,19 @@ pub(super) async fn introduced_route(State(s): State<Shared>) -> ApiResult {
 /// aren't installed, or most errors are unresolved imports); `notes` for servers loading or off.
 pub(crate) async fn introduced(s: &AppState) -> Value {
     let patch = s.patch(false).await;
-    let files = s.nav.diff_files(&patch);
+    let files = s.nav.diff_files(&patch).await;
     let changed = changed_paths(&patch);
     // Judged first, before anything starts: without its packages a checkout's errors are the
     // setup's, and an answer from them would blame the author.
     if let Some(problem) = packages::problem(&s.root, &changed) {
         let reason = problem.warning.trim_end_matches('.').to_owned() + ".";
-        return json!({
-            "cantTell": format!(
+        return json!(Introduced::NotInstalled {
+            cant_tell: format!(
                 "can't tell which errors are the change's: {reason} Install them with `{}`, then ask again.",
                 problem.install
             ),
-            "reason": reason,
-            "install": problem.install,
+            reason,
+            install: problem.install,
         });
     }
     let added: HashMap<String, std::collections::HashSet<u32>> = files
@@ -371,9 +519,8 @@ pub(crate) async fn introduced(s: &AppState) -> Value {
     }
     asked.truncate(MOST_DIAGNOSED);
     // The servers for them start as an agent's other questions start them.
-    let auto = ConfigFile::shared().get().config.ai.start_language_servers;
-    let on = s.intel_on();
-    let mut notes = for_agent(&s.intel.now(), &s.root, &asked, &on, &s.agent_intel, auto).await;
+    let mut servers = s.servers_for_agent(&asked).await;
+    let mut notes = Vec::new();
     let mut by_server: Vec<(Arc<nit_lsp::Lsp>, Vec<String>)> = Vec::new();
     for path in &asked {
         let Some(server) = s.server_for(path).await else {
@@ -404,24 +551,86 @@ pub(crate) async fn introduced(s: &AppState) -> Value {
     }
     let broken = all.iter().filter(|p| unresolved(p)).count();
     if broken >= MOST_UNRESOLVED || (broken > 0 && broken * 2 > all.len()) {
-        return json!({
-            "cantTell": format!("can't tell which errors are the change's: {broken} of {} errors are imports that don't resolve, so this checkout's packages aren't all here. Install them (the page's packages card, or the project's install) and ask again.", all.len()),
-            "reason": format!("{broken} of {} errors are imports that don't resolve: the packages aren't all installed.", all.len()),
-            "notes": notes,
+        return json!(Introduced::Unresolved {
+            cant_tell: format!("can't tell which errors are the change's: {broken} of {} errors are imports that don't resolve, so this checkout's packages aren't all here. Install them (the page's packages card, or the project's install) and ask again.", all.len()),
+            reason: format!("{broken} of {} errors are imports that don't resolve: the packages aren't all installed.", all.len()),
+            notes: said(&servers, notes),
         });
     }
     // A server that answered isn't loading for this question, whatever it said when it started.
     if sent > 0 {
-        notes.retain(|n| !n.contains("is loading this project"));
+        servers.retain(|n| !matches!(n, ServerNote::Loading { .. }));
     }
     let (errors, other) = attributed(all, &added, &uses);
-    json!({
-        "errors": errors,
-        "other": other,
-        "unanswered": unanswered,
-        "answered": sent.saturating_sub(unanswered.len()),
-        "notes": notes,
+    json!(Introduced::Judged {
+        errors,
+        other,
+        answered: sent.saturating_sub(unanswered.len()),
+        unanswered,
+        notes: said(&servers, notes),
     })
+}
+
+/// The errors the change introduces, by the language servers (`/api/introduced`).
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub(super) enum Introduced {
+    Judged {
+        errors: Vec<IntroducedError>,
+        /// Errors in these files that are neither: not counted as the change's.
+        other: usize,
+        /// Files the servers said nothing on in time: not clean, unknown.
+        unanswered: Vec<String>,
+        answered: usize,
+        /// Servers loading, off, or that couldn't answer.
+        notes: Vec<String>,
+    },
+    /// The checkout's packages aren't installed: its errors would be the setup's.
+    NotInstalled {
+        cant_tell: String,
+        /// The reason alone in words ("Packages aren't installed here, …").
+        reason: String,
+        /// The command that installs the checkout's own.
+        install: String,
+    },
+    /// Most errors are imports that don't resolve: the packages aren't all here.
+    Unresolved {
+        cant_tell: String,
+        reason: String,
+        notes: Vec<String>,
+    },
+}
+
+/// An error that is the change's, with the rule that says so.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct IntroducedError {
+    path: String,
+    line: u32,
+    message: String,
+    code: Option<String>,
+    #[serde(flatten)]
+    rule: Rule,
+}
+
+/// Why an error is the change's: it is on a line the change touched, or at a use of a name it
+/// changed.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "IntroducedRule"))]
+#[serde(tag = "rule", rename_all = "lowercase")]
+pub(super) enum Rule {
+    Changed,
+    Use { name: String },
+}
+
+/// The servers' notes, then the others.
+fn said(servers: &[ServerNote], others: Vec<String>) -> Vec<String> {
+    servers
+        .iter()
+        .map(ToString::to_string)
+        .chain(others)
+        .collect()
 }
 
 /// The errors that are the change's, each with the rule that says so: on a line it touched
@@ -430,22 +639,24 @@ fn attributed(
     all: Vec<nit_lsp::Problem>,
     added: &HashMap<String, std::collections::HashSet<u32>>,
     uses: &HashMap<(String, u32), String>,
-) -> (Vec<Value>, usize) {
+) -> (Vec<IntroducedError>, usize) {
     let (mut errors, mut other) = (Vec::new(), 0);
     for p in all {
         let rule = if added.get(&p.path).is_some_and(|a| a.contains(&p.line)) {
-            json!({"rule": "changed"})
+            Rule::Changed
         } else if let Some(name) = uses.get(&(p.path.clone(), p.line)) {
-            json!({"rule": "use", "name": name})
+            Rule::Use { name: name.clone() }
         } else {
             other += 1;
             continue;
         };
-        let mut row = json!({"path": p.path, "line": p.line, "message": p.message, "code": p.code});
-        if let (Some(row), Some(rule)) = (row.as_object_mut(), rule.as_object()) {
-            row.extend(rule.clone());
-        }
-        errors.push(row);
+        errors.push(IntroducedError {
+            path: p.path,
+            line: p.line,
+            message: p.message,
+            code: p.code,
+            rule,
+        });
     }
     (errors, other)
 }
@@ -487,12 +698,13 @@ mod tests {
             &added,
             &uses,
         );
-        let rules: Vec<(&str, &str)> = errors
-            .iter()
-            .map(|e| (e["path"].as_str().unwrap(), e["rule"].as_str().unwrap()))
-            .collect();
-        assert_eq!(rules, [("src/total.ts", "changed"), ("src/use.ts", "use")]);
-        assert_eq!(errors[1]["name"], "total");
+        assert_eq!(
+            json!(errors),
+            json!([
+                {"path": "src/total.ts", "line": 1, "message": "Bad.", "code": null, "rule": "changed"},
+                {"path": "src/use.ts", "line": 2, "message": "Expected 2 arguments, but got 1.", "code": "2554", "rule": "use", "name": "total"},
+            ])
+        );
         assert_eq!(other, 1);
     }
 
@@ -525,19 +737,21 @@ mod tests {
         root: &Path,
         program: &'static str,
     ) -> (Arc<Lsp>, Arc<AtomicUsize>) {
-        thread_local! {
-            // Each test runs on its own thread, and `find` is a plain function.
-            static PROGRAM: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
-        }
-        PROGRAM.set(program);
+        // `find` is a plain function and runs on a blocking thread: the program is kept by root,
+        // which each test has its own of.
+        static PROGRAMS: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, &'static str>>> =
+            std::sync::LazyLock::new(Mutex::default);
+        // `Lsp` asks `find` with its root made canonical.
+        let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        PROGRAMS.lock().unwrap().insert(key, program);
         let adapter = Adapter {
-            find: |_| {
-                vec![Command {
-                    program: PROGRAM.get().into(),
+            find: |root| {
+                Some(Command {
+                    program: (*PROGRAMS.lock().unwrap().get(root)?).into(),
                     args: vec![],
                     version_arg: "--version",
                     env: Vec::new(),
-                }]
+                })
             },
             ..*adapter
         };
@@ -576,7 +790,10 @@ mod tests {
         let (ts, starts) = server(&nit_lsp::typescript(), dir.path(), "/bin/cat");
         let (on, mine) = (vec!["go".to_owned()], Mutex::new(BTreeSet::new()));
         let paths = ["src/a.ts".to_owned()];
-        let notes = for_agent(&[Arc::clone(&ts)], dir.path(), &paths, &on, &mine, true).await;
+        let notes = said(
+            &for_agent(&[Arc::clone(&ts)], dir.path(), &paths, &on, &mine, true).await,
+            Vec::new(),
+        );
         assert_eq!(started(&starts).await, 1);
         assert!(lock(&mine).contains("typescript"));
         assert_eq!(
@@ -586,7 +803,10 @@ mod tests {
         // The repository's own switches are the reviewer's: untouched.
         assert_eq!(on, ["go"]);
         // A question about a file it doesn't serve starts nothing more.
-        let other = for_agent(&[ts], dir.path(), &["a.py".to_owned()], &on, &mine, true).await;
+        let other = said(
+            &for_agent(&[ts], dir.path(), &["a.py".to_owned()], &on, &mine, true).await,
+            Vec::new(),
+        );
         assert!(other.is_empty(), "{other:?}");
         assert_eq!(starts.load(Ordering::SeqCst), 1);
     }
@@ -596,15 +816,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (rust, starts) = server(&nit_lsp::rust(), dir.path(), "/bin/cat");
         let mine = Mutex::new(BTreeSet::new());
-        let notes = for_agent(
-            &[rust],
-            dir.path(),
-            &["src/lib.rs".to_owned()],
-            &[],
-            &mine,
-            true,
-        )
-        .await;
+        let notes = said(
+            &for_agent(
+                &[rust],
+                dir.path(),
+                &["src/lib.rs".to_owned()],
+                &[],
+                &mine,
+                true,
+            )
+            .await,
+            Vec::new(),
+        );
         assert_eq!(started(&starts).await, 0);
         assert!(lock(&mine).is_empty());
         let [note] = notes.as_slice() else {
@@ -632,7 +855,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mine = Mutex::new(BTreeSet::new());
         let (paths, server) = (["a.ts".to_owned()], yours(dir.path(), "/bin/cat"));
-        let notes = for_agent(&[Arc::clone(&server)], dir.path(), &paths, &[], &mine, true).await;
+        let notes = said(
+            &for_agent(&[Arc::clone(&server)], dir.path(), &paths, &[], &mine, true).await,
+            Vec::new(),
+        );
         assert!(lock(&mine).is_empty());
         assert!(
             notes[0].contains("You added this server in config.toml"),
@@ -650,7 +876,10 @@ mod tests {
             let mine = Mutex::new(BTreeSet::new());
             let (ts, starts) = server(&nit_lsp::typescript(), dir.path(), "/bin/cat");
             let servers = [yours(dir.path(), program), ts];
-            let notes = for_agent(&servers, dir.path(), &paths, &on, &mine, true).await;
+            let notes = said(
+                &for_agent(&servers, dir.path(), &paths, &on, &mine, true).await,
+                Vec::new(),
+            );
             assert_eq!(notes.len(), others, "{program}: {notes:?}");
             assert_eq!(lock(&mine).len(), others);
             if others > 0 {
@@ -665,7 +894,10 @@ mod tests {
         let mine = Mutex::new(BTreeSet::new());
         let paths = ["src/a.ts".to_owned()];
         let (ts, starts) = server(&nit_lsp::typescript(), dir.path(), "/bin/cat");
-        let notes = for_agent(&[ts], dir.path(), &paths, &[], &mine, false).await;
+        let notes = said(
+            &for_agent(&[ts], dir.path(), &paths, &[], &mine, false).await,
+            Vec::new(),
+        );
         assert_eq!(started(&starts).await, 0);
         assert_eq!(
             notes,
@@ -677,11 +909,90 @@ mod tests {
         let program: &'static str =
             Box::leak(inside.to_string_lossy().into_owned().into_boxed_str());
         let (ts, starts) = server(&nit_lsp::typescript(), dir.path(), program);
-        let notes = for_agent(&[ts], dir.path(), &paths, &[], &mine, true).await;
+        let notes = said(
+            &for_agent(&[ts], dir.path(), &paths, &[], &mine, true).await,
+            Vec::new(),
+        );
         assert_eq!(started(&starts).await, 0);
         assert!(
             notes[0].contains("It runs node_modules/.bin/tsc from this checkout."),
             "{notes:?}"
         );
+    }
+
+    /// When the errors can't be judged, the answer says why and how to fix it, in camelCase.
+    #[test]
+    fn an_answer_that_cant_tell_says_why() {
+        let not_installed = Introduced::NotInstalled {
+            cant_tell: "can't tell".into(),
+            reason: "Packages aren't installed.".into(),
+            install: "pnpm install".into(),
+        };
+        assert_eq!(
+            json!(not_installed),
+            json!({"cantTell": "can't tell", "reason": "Packages aren't installed.", "install": "pnpm install"})
+        );
+        let judged = Introduced::Judged {
+            errors: Vec::new(),
+            other: 1,
+            unanswered: vec!["a.ts".into()],
+            answered: 2,
+            notes: Vec::new(),
+        };
+        assert_eq!(
+            json!(judged),
+            json!({"errors": [], "other": 1, "unanswered": ["a.ts"], "answered": 2, "notes": []})
+        );
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    /// `/api/intel/status`, as the status line and Settings read it.
+    #[test]
+    fn a_server_is_listed_with_its_state_in_camel_case_and_nits_own_reading_with_its_files() {
+        let mut server = own_reading();
+        server.id = "typescript".into();
+        server.name = "TypeScript".into();
+        server.source = Source::Lsp;
+        server.languages = vec!["ts".into()];
+        server.state = ProviderState::of(&nit_lsp::Phase::NotInstalled);
+        server.extensions = None;
+        server.note = None;
+        server.install = Some("npm i -g typescript-language-server".into());
+        let status = IntelStatus {
+            providers: vec![server],
+            file: Some(AnsweredFile {
+                path: "a.ts".into(),
+                provider: Some(OWN_READING.into()),
+            }),
+        };
+        assert_eq!(
+            json!(status),
+            json!({
+                "providers": [{
+                    "id": "typescript", "name": "TypeScript", "program": null, "source": "lsp",
+                    "languages": ["ts"], "state": "not-installed", "enabled": true,
+                    "forAgent": false, "inUse": true, "version": null, "note": null,
+                    "install": "npm i -g typescript-language-server", "installFailed": null,
+                    "caution": null, "warning": null,
+                }],
+                "file": {"path": "a.ts", "provider": "tree-sitter"},
+            })
+        );
+        let own = json!(own_reading());
+        assert_eq!(
+            (&own["id"], &own["source"], &own["state"]),
+            (
+                &json!("tree-sitter"),
+                &json!("tree-sitter"),
+                &json!("ready")
+            )
+        );
+        assert!(own["extensions"]["rust"]
+            .as_array()
+            .is_some_and(|e| e.contains(&json!("rs"))));
     }
 }

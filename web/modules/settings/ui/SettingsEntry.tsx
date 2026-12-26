@@ -1,6 +1,6 @@
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { Suspense, useState } from "react";
-import type { RecentReview } from "~/shared/server/api";
+import type { RecentReview } from "~/shared/server/nit";
 import { setState, useStore } from "~/shared/state/state";
 import { IconButton } from "~/ui/Button";
 import { Settings as SettingsIcon } from "~/ui/icons";
@@ -14,7 +14,7 @@ export const loadSettings = () => Dialog.preload?.();
 /** The gear in the sidebar footer; ⌘, works from anywhere. */
 export function SettingsButton() {
   return (
-    <IconButton label="Settings" keys="Mod+," side="top" onClick={() => setState({ settingsOpen: true })}>
+    <IconButton label="Settings" action="settings" side="top" onClick={() => setState({ settingsOpen: true })}>
       <SettingsIcon />
     </IconButton>
   );

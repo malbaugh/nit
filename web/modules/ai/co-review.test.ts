@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { CoReview, Draft } from "~/shared/server/types";
+import type { CoReview, Draft } from "~/shared/server/wire";
 import { coReviewMarkdown, coReviewNotesFor } from "./co-review";
 
 test("a co-review's notes for a file sit on their lines, and on the file when the diff doesn't show the line", () => {

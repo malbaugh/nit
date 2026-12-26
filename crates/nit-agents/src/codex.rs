@@ -13,7 +13,7 @@ use crate::agent::{
     Decision, Effort, Failure, FailureClass, Item, ItemKind, Model, Outcome, Probe, Request,
     RequestId, SessionConfig, Status, Turn, Usage,
 };
-use crate::rpc::{lock, next_frame, Rpc, Waiting};
+use crate::rpc::{lock, next_frame, Frames, Rpc, Waiting, NO_METHOD};
 use crate::transport::{wire, ChildTransport, Launch, Spawner, TransportError};
 
 /// The `codex` versions the transcripts were recorded against.
@@ -76,15 +76,7 @@ impl AgentDriver for CodexDriver {
             Err(AgentError::Transport(e @ TransportError::NotInstalled { .. })) => {
                 return Probe::missing(e.to_string())
             }
-            Err(e) => {
-                return Probe {
-                    installed: true,
-                    version: None,
-                    auth: Auth::Unknown,
-                    models: Vec::new(),
-                    note: Some(e.to_string()),
-                }
-            }
+            Err(e) => return Probe::unknown(e.to_string()),
         };
         // "nit/0.169.0 (Mac OS 26.3.1; arm64) ...": the server reports its own version there.
         let version = server.hello["userAgent"]
@@ -288,7 +280,7 @@ impl Connection {
             launch.env.push(("OPENAI_API_KEY".into(), key.clone()));
         }
         let wire = wire(spawn(&launch)?);
-        let rpc = Rpc::new(wire.out, false, "codex");
+        let rpc = Rpc::new(wire.out, Frames::CODEX, "codex");
         let routes: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>> = Arc::default();
         tokio::spawn(route(wire.inbound, rpc.waiting(), Arc::clone(&routes)));
         let mut connection = Self {
@@ -606,7 +598,7 @@ impl Reader {
                 ItemKind::Reasoning(summary)
             }
             "commandExecution" => ItemKind::Tool {
-                name: "command".into(),
+                name: "shell".into(),
                 target: text("command"),
             },
             "fileChange" => {
@@ -639,12 +631,7 @@ impl Reader {
             (true, Some("failed" | "declined")) => Status::Failed,
             (true, _) => Status::Done,
         };
-        Some(AgentEvent::Item(Item {
-            id,
-            kind,
-            status,
-            native: None,
-        }))
+        Some(AgentEvent::Item(Item { id, kind, status }))
     }
 
     fn asked(&mut self, method: &str, id: &Value, params: &Value) -> Option<AgentEvent> {
@@ -665,7 +652,8 @@ impl Reader {
             }
             // nit asks the user nothing else mid-turn; Codex is told so and carries on.
             _ => {
-                let refusal = json!({"id": id, "error": {"code": -32601, "message": "nit does not handle this request"}});
+                let why = "nit does not handle this request";
+                let refusal = Frames::CODEX.refuse(id, NO_METHOD, why);
                 if let Some(out) = self.out.upgrade() {
                     let _ = out.send(refusal.to_string());
                 }
@@ -707,11 +695,10 @@ impl Reader {
                 structured = Some(value);
             } else {
                 status = Status::Failed;
-                failure = Some(Failure {
-                    class: FailureClass::Invalid,
-                    message: "codex's answer is not JSON in the output schema".into(),
-                    retryable: true,
-                });
+                failure = Some(Failure::new(
+                    FailureClass::Invalid,
+                    "Codex's answer wasn't the structured result nit asked for. Try again.",
+                ));
             }
         }
         Some(AgentEvent::Done(Outcome {
@@ -727,18 +714,7 @@ impl Reader {
         if !std::mem::take(&mut self.shared.turn().running) {
             return None;
         }
-        let failure = Failure {
-            class: FailureClass::Transport,
-            message: message.to_owned(),
-            retryable: true,
-        };
-        Some(AgentEvent::Done(Outcome {
-            status: Status::Failed,
-            failure: Some(failure),
-            structured: None,
-            reusable: false,
-            cost_usd: None,
-        }))
+        Some(AgentEvent::Done(Outcome::lost(message)))
     }
 }
 
@@ -752,26 +728,22 @@ fn turn_failure(error: &Value) -> Failure {
         .as_object()
         .and_then(|o| o.values().next())
         .and_then(|detail| detail["httpStatusCode"].as_u64());
-    let (class, retryable) = match (code, http) {
-        (_, Some(401 | 403)) => (FailureClass::Auth, false),
-        (_, Some(429)) => (FailureClass::UsageLimit, false),
+    let class = match (code, http) {
+        (_, Some(401 | 403)) => FailureClass::Auth,
+        (_, Some(429)) => FailureClass::UsageLimit,
         (code, _) => classify(code),
     };
-    Failure {
+    Failure::new(
         class,
-        message: error["message"]
-            .as_str()
-            .unwrap_or("the turn failed")
-            .to_owned(),
-        retryable,
-    }
+        error["message"].as_str().unwrap_or("the turn failed"),
+    )
 }
 
-fn classify(code: Option<&str>) -> (FailureClass, bool) {
+fn classify(code: Option<&str>) -> FailureClass {
     match code {
-        Some("unauthorized") => (FailureClass::Auth, false),
+        Some("unauthorized") => FailureClass::Auth,
         Some("usageLimitExceeded" | "rateLimitExceeded" | "sessionBudgetExceeded") => {
-            (FailureClass::UsageLimit, false)
+            FailureClass::UsageLimit
         }
         Some(
             "serverOverloaded"
@@ -779,11 +751,9 @@ fn classify(code: Option<&str>) -> (FailureClass, bool) {
             | "httpConnectionFailed"
             | "responseStreamConnectionFailed"
             | "responseStreamDisconnected",
-        ) => (FailureClass::Provider, true),
-        Some("badRequest" | "modelNotFound" | "contextWindowExceeded") => {
-            (FailureClass::Invalid, false)
-        }
-        Some("sandboxError") => (FailureClass::Permission, false),
-        _ => (FailureClass::Unknown, false),
+        ) => FailureClass::Provider,
+        Some("badRequest" | "modelNotFound" | "contextWindowExceeded") => FailureClass::Invalid,
+        Some("sandboxError") => FailureClass::Permission,
+        _ => FailureClass::Unknown,
     }
 }

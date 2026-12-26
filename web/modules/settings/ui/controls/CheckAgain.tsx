@@ -3,6 +3,7 @@ import { isUnreachable, reasonOf } from "~/shared/server/answers";
 import { IconButton } from "~/ui/Button";
 import { Refresh } from "~/ui/icons";
 import { useWork } from "~/ui/use-work";
+import { Card, Row } from "./layout";
 
 /**
  * The arrow that asks again. A check that returns a promise is shown under way, then says beside
@@ -50,5 +51,16 @@ export function Status({ tone, text, onCheck }: { tone: string; text: string; on
       <span className="truncate">{text}</span>
       {onCheck ? <CheckAgain onCheck={onCheck} /> : null}
     </span>
+  );
+}
+
+/** A page whose answer couldn't be read: one row that says so, with a way to ask again. */
+export function Unread({ label, find, onCheck }: { label: string; find: string; onCheck: () => unknown }) {
+  return (
+    <Card>
+      <Row label={label} find={find}>
+        <Status tone="bg-red" text="Couldn't be read" onCheck={onCheck} />
+      </Row>
+    </Card>
   );
 }

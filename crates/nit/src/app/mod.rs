@@ -5,7 +5,4 @@ pub mod changes;
 pub mod forge_link;
 pub mod help;
 pub mod hosts;
-pub mod selfcmd;
-
-/// nit's version, the same as `package.json`'s.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub mod release;

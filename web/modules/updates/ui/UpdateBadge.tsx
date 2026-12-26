@@ -5,10 +5,11 @@ import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { ArrowUpCircle, WarningCircle } from "~/ui/icons";
-import { POPUP } from "~/ui/Menu";
 import { Spinner } from "~/ui/marks";
+import { PopupActions, PopupDetail, PopupTitle, StatusPopup } from "~/ui/StatusPopover";
 import { Tooltip } from "~/ui/Tooltip";
-import { IUpdateService, installsItself, stepLabel, useOffer } from "../update-service";
+import { FROM_SOURCE, installsItself } from "../offer";
+import { IUpdateService, stepLabel, useOffer } from "../update-service";
 
 /** How long an update has run, in a word or two. */
 function running(sinceMs: number, nowMs: number) {
@@ -51,13 +52,9 @@ export function UpdateBadge() {
           {updating ? "Updating" : "Update"}
         </Popover.Trigger>
       </Tooltip>
-      <Popover.Portal>
-        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50">
-          <Popover.Popup className={`w-[min(300px,calc(100vw-16px))] p-3 ${POPUP}`}>
-            {updating ? <Progress /> : failed ? <Failed reason={failed} /> : <Offer />}
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
+      <StatusPopup className="w-[min(300px,calc(100vw-16px))] p-3">
+        {updating ? <Progress /> : failed ? <Failed reason={failed} /> : <Offer />}
+      </StatusPopup>
     </Popover.Root>
   );
 }
@@ -70,14 +67,14 @@ function Offer() {
   return (
     <>
       <Title>nit {latest} is out</Title>
-      <Detail>
+      <PopupDetail>
         {install === "source"
-          ? "This nit is built from source: git pull, then mise build."
+          ? `This nit is built from source: ${FROM_SOURCE}`
           : installsItself(update)
             ? "It installs itself when no AI job is running."
             : `You have ${current}.`}
-      </Detail>
-      <div className="mt-3 flex justify-end gap-1.5">
+      </PopupDetail>
+      <PopupActions>
         <Button
           tone="ghost"
           onClick={() => {
@@ -92,7 +89,7 @@ function Offer() {
             Update and restart
           </Button>
         )}
-      </div>
+      </PopupActions>
     </>
   );
 }
@@ -121,7 +118,7 @@ function Progress() {
           />
         </span>
       ) : null}
-      <Detail>This page reloads when it's done.</Detail>
+      <PopupDetail>This page reloads when it's done.</PopupDetail>
     </>
   );
 }
@@ -131,21 +128,17 @@ function Failed({ reason }: { reason: string }) {
   return (
     <>
       <Title>nit didn't update</Title>
-      <Detail>{reason}</Detail>
-      <div className="mt-3 flex justify-end">
+      <PopupDetail>{reason}</PopupDetail>
+      <PopupActions>
         <Button onClick={() => updates.startUpdate()}>Try again</Button>
-      </div>
+      </PopupActions>
     </>
   );
 }
 
+/** Version numbers line up in figures of one width. */
 const Title = ({ children }: { children: ReactNode }) => (
-  <Popover.Title className="min-w-0 text-body font-medium text-ink tabular-nums">{children}</Popover.Title>
-);
-const Detail = ({ children }: { children: ReactNode }) => (
-  <Popover.Description className="mt-0.5 text-caption text-pretty wrap-anywhere text-ink-2">
-    {children}
-  </Popover.Description>
+  <PopupTitle className="min-w-0 tabular-nums">{children}</PopupTitle>
 );
 
 const PROGRESS_EVERY_MS = 2000;

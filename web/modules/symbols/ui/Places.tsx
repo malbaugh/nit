@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { CodeBlock, langFor } from "~/modules/diff/ui/Code";
+import { CodeBlock, langFor } from "~/modules/highlight/ui/CodeBlock";
+import { basename, dirname } from "~/shared/lib/words";
 import { api } from "~/shared/server/api";
+import type { Place } from "~/shared/server/nit";
 import { FIXED, fileQuery } from "~/shared/server/query";
-import type { Location } from "~/shared/server/types";
 import { useStore } from "~/shared/state/state";
 import { IconButton } from "~/ui/Button";
-import { basename, dirname, FileRow, MatchedLine } from "~/ui/files";
+import { FileRow, MatchedLine } from "~/ui/files";
 import { ArrowUpRight } from "~/ui/icons";
 import { Chip } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
@@ -15,11 +16,11 @@ import { Tooltip } from "~/ui/Tooltip";
 const ABOVE = 5;
 const BELOW = 40;
 
-export type PlaceGroup = { title: string; hint?: string; places: readonly Location[] };
+export type PlaceGroup = { title: string; hint?: string; places: readonly Place[] };
 
-export const placeKey = (l: Location) => `${l.path}:${l.line}:${l.col}`;
+export const placeKey = (l: Place) => `${l.path}:${l.line}:${l.col}`;
 
-const filesOf = (places: readonly Location[]) => [...Map.groupBy(places, (l) => l.path)];
+const filesOf = (places: readonly Place[]) => [...Map.groupBy(places, (l) => l.path)];
 
 /** The places in the order the list draws them, which is the order the arrow keys walk. */
 export const inOrder = (groups: readonly PlaceGroup[]) =>
@@ -36,7 +37,7 @@ export function usesOf(text: string, name: string | null): [number, number][] {
 }
 
 /** Where a file outside the repository comes from: its package and version. */
-function Outside({ of }: { of: NonNullable<Location["outside"]> }) {
+function Outside({ of }: { of: NonNullable<Place["outside"]> }) {
   return (
     <span className="font-mono text-micro">
       {of.package ? `${of.package}${of.version ? `@${of.version}` : ""}` : "Outside this repository"}
@@ -69,9 +70,9 @@ export function PlaceList({
   label: string;
   groups: readonly PlaceGroup[];
   name: string | null;
-  active: Location | undefined;
-  onSelect: (l: Location) => void;
-  onOpen: (l: Location) => void;
+  active: Place | undefined;
+  onSelect: (l: Place) => void;
+  onOpen: (l: Place) => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const key = active && placeKey(active);
@@ -125,7 +126,7 @@ export function PlaceList({
 }
 
 /** The code around a place: its own lines when the answer brought them, then its file's. */
-function useCodeAround(loc: Location) {
+function useCodeAround(loc: Place) {
   const rev = useStore((s) => s.rev);
   const file = useQuery({ ...fileQuery(rev, loc.path), enabled: !loc.outside });
   const outside = useQuery({
@@ -150,7 +151,7 @@ function useCodeAround(loc: Location) {
 }
 
 /** One place's code, read in the card without leaving the line you asked from. */
-export function PlacePreview({ loc, onOpen }: { loc: Location; onOpen: () => void }) {
+export function PlacePreview({ loc, onOpen }: { loc: Place; onOpen: () => void }) {
   const { code, isWaiting } = useCodeAround(loc);
   const folder = dirname(loc.path);
   return (

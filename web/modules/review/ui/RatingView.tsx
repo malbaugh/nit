@@ -2,10 +2,10 @@ import { Menu } from "@base-ui/react/menu";
 import { IJobService } from "~/modules/ai/job-service";
 import { useIsAiLocked } from "~/modules/ai/license-service";
 import { useProGate } from "~/modules/ai/ui/CoReviewButton";
-import { useRatingAnswer } from "~/shared/server/query";
-import type { Rating, RatingRisk } from "~/shared/server/types";
+import { count, counted } from "~/shared/lib/words";
+import type { Rating, RatingRisk } from "~/shared/server/code";
 import { useService } from "~/shared/state/service";
-import { useStore } from "~/shared/state/state";
+import { isAiBusy, useStore } from "~/shared/state/state";
 import { EXPLAINED_OFF } from "~/ui/Button";
 import { LineCounts } from "~/ui/files";
 import { Sparks } from "~/ui/icons";
@@ -15,6 +15,7 @@ import { Tooltip } from "~/ui/Tooltip";
 import { usePending } from "~/ui/use-work";
 import { stats } from "../lines";
 import { INavigationService } from "../navigation-service";
+import { useRatingAnswer } from "../rated";
 import {
   areasLine,
   BARS,
@@ -69,19 +70,6 @@ export function Ring({ rating, size = 14 }: { rating: Rating; size?: number }) {
   );
 }
 
-/**
- * The ring and its word, as a row or a header shows them. `wordFrom` hides the word until its
- * container is wide enough: the review's header keeps its counts whole first.
- */
-export function Level({ rating, wordFrom = "" }: { rating: Rating; wordFrom?: string }) {
-  return (
-    <span className="flex shrink-0 items-center gap-1.5 text-caption text-ink-2">
-      <Ring rating={rating} />
-      <span className={wordFrom}>{LEVEL[rating.level]}</span>
-    </span>
-  );
-}
-
 const SHADE: Record<string, string> = {
   read: "bg-ink-2",
   tests: "bg-ink-3",
@@ -94,7 +82,7 @@ const SHADE: Record<string, string> = {
 export function ShareBar({ rating }: { rating: Rating }) {
   const shown = parts(rating);
   if (!shown.length) return null;
-  const said = shown.map((p) => `${p.label} ${p.lines.toLocaleString("en")}`).join(" · ");
+  const said = shown.map((p) => `${p.label} ${count(p.lines)}`).join(" · ");
   return (
     <div>
       <Tooltip label={said}>
@@ -122,7 +110,7 @@ function useLookForRisks() {
   const jobs = useService(IJobService);
   const gate = useProGate();
   const locked = useIsAiLocked();
-  const running = useStore((s) => s.job?.state === "running" || s.agent?.state === "running");
+  const running = useStore(isAiBusy);
   const looked = useStore((s) => s.data?.coreview?.lens === "risks");
   const label = running
     ? "AI is working on this review"
@@ -158,7 +146,7 @@ function SizeLines({ rating }: { rating: Rating }) {
         <span>
           {readLine(rating)}
           {setAside > 0 && rating.read > 0 ? (
-            <span className="text-ink-3"> of {rating.total.toLocaleString("en")} changed</span>
+            <span className="text-ink-3"> of {count(rating.total)} changed</span>
           ) : null}
         </span>
       </li>
@@ -191,7 +179,7 @@ function Head({ rating }: { rating: Rating }) {
   );
 }
 
-const usesElsewhere = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? "use" : "uses"} elsewhere`;
+const usesElsewhere = (n: number) => `${counted(n, "use")} elsewhere`;
 
 /** The level as four bars that rise, as many filled as it takes. */
 const HEIGHTS = ["h-1", "h-1.5", "h-2", "h-2.5"];

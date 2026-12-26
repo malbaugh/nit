@@ -1,5 +1,6 @@
 //! Updating nit from the page: the offer when a newer version is out, and the update itself.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,26 +9,27 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-use super::{notify, Daemon};
-use crate::app::{selfcmd, VERSION};
+use super::Daemon;
+use crate::app::release::{self, Kind};
 use crate::server::fail;
-use nit_app::term::{self, NitError};
+use crate::this_nit::VERSION;
+use nit_app::error::NitError;
+use nit_app::sync::lock;
+use nit_app::term;
 use nit_app::upgrade;
-
-static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn offer(latest: &str) -> nit_app::types::LiveEvent {
     nit_app::types::LiveEvent::Update {
         current: VERSION.to_owned(),
         latest: latest.to_owned(),
-        install: selfcmd::install_kind().to_owned(),
+        install: release::install_kind().name().to_owned(),
         auto: auto_install(),
     }
 }
 
 /// The setting: install a newer nit without being asked (`updates.auto-install`).
 fn auto_install() -> bool {
-    nit_app::conf::ConfigFile::shared()
+    nit_app::conf::file::ConfigFile::shared()
         .get()
         .config
         .updates
@@ -36,8 +38,8 @@ fn auto_install() -> bool {
 
 /// Whether this nit installs a newer one itself: the setting is on, and it is a release that
 /// updates itself. Homebrew owns its copy, and a build from source has no release to fetch.
-fn installs_itself(setting: bool, install: &str) -> bool {
-    setting && install == "binary"
+fn installs_itself(setting: bool, install: Kind) -> bool {
+    setting && install == Kind::Binary
 }
 
 /// Whether a staged nit may take over now: no review has an AI job or an apply run going, and no
@@ -45,13 +47,6 @@ fn installs_itself(setting: bool, install: &str) -> bool {
 fn may_switch(busy: impl IntoIterator<Item = bool>) -> bool {
     !busy.into_iter().any(|busy| busy)
 }
-
-/// The version every page has been offered and whether nit said it installs it itself, so each
-/// page hears of it once (and once more when the setting changes).
-static OFFERED: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
-
-/// A release is being fetched to install itself, or waits for nothing to be running.
-static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How often a staged nit looks whether it may take over, and how long a fetch that failed
 /// waits before the next try.
@@ -64,16 +59,15 @@ const ON_PAGE_OPEN: i64 = 10 * 60 * 1000;
 /// Looks for a newer nit (asking GitHub when the last answer is `within` old) and offers it to
 /// every page that hasn't heard of it. A failure is silent: the next look is the retry.
 async fn check(d: Arc<Daemon>, within: i64) {
-    use std::sync::atomic::Ordering;
-    let Some(latest) = selfcmd::newer_release(within).await else {
+    let Some(latest) = release::newer_release(within).await else {
         return;
     };
-    if UPDATING.load(Ordering::SeqCst) {
+    if d.updater.updating.load(Ordering::SeqCst) {
         return;
     }
     let auto = auto_install();
     {
-        let mut offered = nit_app::sync::lock(&OFFERED);
+        let mut offered = lock(&d.updater.offered);
         let now = (latest.clone(), auto);
         if offered.as_ref() != Some(&now) {
             upgrade::publish(&offer(&latest), true);
@@ -81,9 +75,9 @@ async fn check(d: Arc<Daemon>, within: i64) {
         }
     }
     // A nit built from source is someone working on nit, who is told in the page alone.
-    if selfcmd::install_kind() != "source" {
-        d.notify(&notify::Note {
-            kind: notify::Kind::Update,
+    if release::install_kind() != Kind::Source {
+        d.notify(&crate::notes::Note {
+            kind: crate::notes::Kind::Update,
             key: format!("update:{latest}"),
             title: format!("nit {latest} is out"),
             body: if auto {
@@ -94,7 +88,9 @@ async fn check(d: Arc<Daemon>, within: i64) {
             to: "/".into(),
         });
     }
-    if installs_itself(auto, selfcmd::install_kind()) && !INSTALLING.swap(true, Ordering::SeqCst) {
+    if installs_itself(auto, release::install_kind())
+        && !d.updater.installing.swap(true, Ordering::SeqCst)
+    {
         tokio::spawn(install_when_idle(Arc::clone(&d), latest.clone()));
     }
 }
@@ -104,14 +100,14 @@ async fn check(d: Arc<Daemon>, within: i64) {
 /// onto it. Turning the setting off, or updating by hand meanwhile, drops it. A fetch that fails
 /// is said once in the log and tried again later.
 async fn install_when_idle(d: Arc<Daemon>, version: String) {
-    use std::sync::atomic::Ordering;
     let version = &version;
-    let staged = match selfcmd::stage(version, &|_, _, _| {}).await {
+    let u = &d.updater;
+    let staged = match release::stage(version, &|_, _, _| {}).await {
         Ok(staged) => staged,
         Err(e) => {
             term::error(&e);
             tokio::time::sleep(TRY_AGAIN).await;
-            INSTALLING.store(false, Ordering::SeqCst);
+            u.installing.store(false, Ordering::SeqCst);
             return;
         }
     };
@@ -125,16 +121,17 @@ async fn install_when_idle(d: Arc<Daemon>, version: String) {
             () = tokio::time::sleep(LOOK_AGAIN) => {}
             _ = stopping.wait_for(|stop| *stop) => break,
         }
-        if !auto_install() || UPDATING.load(Ordering::SeqCst) {
+        if !auto_install() || u.updating.load(Ordering::SeqCst) {
             break;
         }
         let busy = d.open_reviews().into_iter().map(|o| o.state.agent.busy());
-        if !may_switch(busy.chain([nit_lsp::installing()])) || UPDATING.swap(true, Ordering::SeqCst)
+        if !may_switch(busy.chain([nit_lsp::installing()]))
+            || u.updating.swap(true, Ordering::SeqCst)
         {
             continue;
         }
-        progress("restart", 0, 0);
-        match selfcmd::switch_to(&staged).and_then(|exe| start_new(&d, &exe)) {
+        u.progress("restart", 0, 0);
+        match release::switch_to(&staged).and_then(|exe| start_new(&d, &exe)) {
             Ok(()) => {
                 term::log(
                     &format!("↑ Updated to nit {version}: the new one takes over"),
@@ -144,78 +141,127 @@ async fn install_when_idle(d: Arc<Daemon>, version: String) {
             }
             Err(e) => {
                 term::error(&e);
-                UPDATING.store(false, Ordering::SeqCst);
-                ended();
+                u.updating.store(false, Ordering::SeqCst);
+                u.ended();
                 upgrade::remember(&offer(version));
             }
         }
-        INSTALLING.store(false, Ordering::SeqCst);
+        u.installing.store(false, Ordering::SeqCst);
         return;
     }
-    selfcmd::discard(&staged);
-    INSTALLING.store(false, Ordering::SeqCst);
+    release::discard(&staged);
+    u.installing.store(false, Ordering::SeqCst);
 }
 
-/// The one account of nit's own update, for every page of every review and the Launchpad:
-/// nothing (`null`), an update under way (`running`, with its step and when it began), why the
-/// last one didn't happen (`failed`), or that this nit took over from an older one (`updated`).
-/// A page reads it as it loads (`/api/about`) and hears each step after; none keeps a state of
-/// its own.
-static STATUS: std::sync::Mutex<serde_json::Value> = std::sync::Mutex::new(serde_json::Value::Null);
+/// The one account of nit's own update, for every page of every review and the Launchpad: an
+/// update under way (with its step and when it began), why the last one didn't happen, or that
+/// this nit took over from an older one; none is `null`. A page reads it as it loads
+/// (`/api/about`) and hears each step after; none keeps a state of its own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) enum UpdateStatus {
+    Running {
+        /// The step `LiveEvent::UpdateProgress` says.
+        #[cfg_attr(
+            test,
+            ts(
+                type = "\"start\" | \"download\" | \"install\" | \"brew\" | \"brew-download\" | \"restart\""
+            )
+        )]
+        stage: String,
+        done: u64,
+        total: u64,
+        since: i64,
+    },
+    Failed {
+        reason: String,
+        at: i64,
+    },
+    Updated {
+        to: String,
+        at: i64,
+    },
+}
+
+/// nit's own update, for the whole server.
+#[derive(Default)]
+pub struct Updater {
+    status: std::sync::Mutex<Option<UpdateStatus>>,
+    /// An update is under way: by hand, or a staged nit taking over.
+    updating: AtomicBool,
+    /// A release is being fetched to install itself, or waits for nothing to be running.
+    installing: AtomicBool,
+    /// The version every page has been offered and whether nit said it installs it itself, so
+    /// each page hears of it once (and once more when the setting changes).
+    offered: std::sync::Mutex<Option<(String, bool)>>,
+}
 
 /// How long an update's end is said, done or failed: long enough for every open page to hear
 /// it (one with no live connection asks every two seconds), not so long that a tab opened
 /// later is told of an update it never saw.
 const SAID_FOR: i64 = 2 * 60 * 1000;
 
-fn status() -> serde_json::Value {
-    let mut status = nit_app::sync::lock(&STATUS);
-    if status["state"] != "running"
-        && !status.is_null()
-        && nit_app::types::now_ms() - status["at"].as_i64().unwrap_or(0) > SAID_FOR
-    {
-        *status = serde_json::Value::Null;
+impl Updater {
+    fn status(&self) -> Option<UpdateStatus> {
+        let mut status = lock(&self.status);
+        let at = match &*status {
+            Some(UpdateStatus::Failed { at, .. } | UpdateStatus::Updated { at, .. }) => *at,
+            _ => return status.clone(),
+        };
+        if nit_app::types::now_ms() - at > SAID_FOR {
+            *status = None;
+        }
+        status.clone()
     }
-    status.clone()
-}
 
-/// This nit was started to take over from an older one: each open page says so once.
-pub(super) fn took_over() {
-    *nit_app::sync::lock(&STATUS) =
-        json!({"state": "updated", "to": VERSION, "at": nit_app::types::now_ms()});
-}
+    /// This nit was started to take over from an older one: each open page says so once.
+    pub(super) fn took_over(&self) {
+        *lock(&self.status) = Some(UpdateStatus::Updated {
+            to: VERSION.to_owned(),
+            at: nit_app::types::now_ms(),
+        });
+    }
 
-/// Tells every page how an update is going, and keeps it for a page that asks later.
-fn progress(stage: &str, done: u64, total: u64) {
-    let since = {
-        let mut status = nit_app::sync::lock(&STATUS);
-        let since = status["since"]
-            .as_i64()
-            .filter(|_| status["state"] == "running")
-            .unwrap_or_else(nit_app::types::now_ms);
-        *status = json!({"state": "running", "stage": stage, "done": done, "total": total, "since": since});
-        since
-    };
-    upgrade::publish(
-        &nit_app::types::LiveEvent::UpdateProgress {
-            stage: stage.to_owned(),
-            done,
-            total,
-            since,
-        },
-        true,
-    );
-}
+    /// Tells every page how an update is going, and keeps it for a page that asks later.
+    fn progress(&self, stage: &str, done: u64, total: u64) {
+        let since = {
+            let mut status = lock(&self.status);
+            let since = match &*status {
+                Some(UpdateStatus::Running { since, .. }) => *since,
+                _ => nit_app::types::now_ms(),
+            };
+            *status = Some(UpdateStatus::Running {
+                stage: stage.to_owned(),
+                done,
+                total,
+                since,
+            });
+            since
+        };
+        upgrade::publish(
+            &nit_app::types::LiveEvent::UpdateProgress {
+                stage: stage.to_owned(),
+                done,
+                total,
+                since,
+            },
+            true,
+        );
+    }
 
-/// The update ended without a new nit: nothing is under way any more.
-fn ended() {
-    *nit_app::sync::lock(&STATUS) = serde_json::Value::Null;
-}
+    /// The update ended without a new nit: nothing is under way any more.
+    fn ended(&self) {
+        *lock(&self.status) = None;
+    }
 
-/// The update a page asked for didn't happen, and why: for a page that hears nothing live.
-fn failed(reason: &str) {
-    *nit_app::sync::lock(&STATUS) =
-        json!({"state": "failed", "reason": reason, "at": nit_app::types::now_ms()});
+    /// The update a page asked for didn't happen, and why: for a page that hears nothing live.
+    fn failed(&self, reason: &str) {
+        *lock(&self.status) = Some(UpdateStatus::Failed {
+            reason: reason.to_owned(),
+            at: nit_app::types::now_ms(),
+        });
+    }
 }
 
 /// Starts the newly installed nit, which waits for this one to stop and takes its place: on the
@@ -225,7 +271,7 @@ fn start_new(d: &Daemon, exe: &std::path::Path) -> anyhow::Result<()> {
     if d.service() {
         args.push("--service");
     }
-    crate::client::start(exe, &args).map_err(|e| {
+    crate::link::start(exe, &args).map_err(|e| {
         NitError::new(
             "The new nit didn't start",
             Some(e.to_string()),
@@ -239,7 +285,7 @@ fn start_new(d: &Daemon, exe: &std::path::Path) -> anyhow::Result<()> {
 /// page. Each minute between, it looks at what it last found again: a setting that changed
 /// (install it yourself) is acted on then, without asking GitHub. Nothing when checks are off.
 pub(super) async fn offer_updates(d: Arc<Daemon>) {
-    if selfcmd::checks_off() {
+    if release::checks_off() {
         return;
     }
     check(Arc::clone(&d), 0).await;
@@ -247,71 +293,78 @@ pub(super) async fn offer_updates(d: Arc<Daemon>) {
     tick.tick().await;
     loop {
         tick.tick().await;
-        check(Arc::clone(&d), selfcmd::HOUR).await;
+        check(Arc::clone(&d), release::HOUR).await;
     }
 }
 
 /// A page was opened: the moment someone is there to tell, so look now rather than within the
 /// hour (unless GitHub was asked in the last ten minutes).
 pub(super) fn page_opened(d: &Arc<Daemon>) {
-    if !selfcmd::checks_off() {
+    if !release::checks_off() {
         tokio::spawn(check(Arc::clone(d), ON_PAGE_OPEN));
     }
 }
 
 /// What Settings' About page shows: this nit, how it was installed, a newer release when the
 /// last check found one (`?check` asks GitHub now), and whether it starts at login.
-pub(super) async fn about(
-    State(d): State<Arc<Daemon>>,
-    uri: axum::http::Uri,
-) -> Json<serde_json::Value> {
+pub(super) async fn about(State(d): State<Arc<Daemon>>, uri: axum::http::Uri) -> Json<AboutNit> {
     let within = if uri.query() == Some("check") {
         0
     } else {
-        selfcmd::HOUR
+        release::HOUR
     };
-    let newer = selfcmd::newer_release(within).await;
-    Json(json!({
-        "version": VERSION,
-        "install": selfcmd::install_kind(),
-        "latest": newer,
-        "build": crate::daemon::build(),
-        "update": status(),
-        "auto": auto_install(),
-        "checks": !selfcmd::checks_off(),
-        "service": crate::client::service_installed(),
-        "offerLogin": offers_login(&d),
-        // What changed since the notes last shown, when they haven't been yet.
-        "notesFrom": crate::app::changes::unseen(&d.settings),
-    }))
+    Json(AboutNit {
+        version: VERSION.to_owned(),
+        install: release::install_kind(),
+        latest: release::newer_release(within).await,
+        build: crate::this_nit::build(),
+        update: d.updater.status(),
+        auto: auto_install(),
+        checks: !release::checks_off(),
+        service: crate::login_service::installed(),
+        can_start_at_login: crate::login_service::Manager::here().available(),
+        offer_login: offers_login(&d),
+        notes_from: crate::app::changes::unseen(&d.settings),
+    })
 }
 
-/// How much of the log's end a report may carry: its lines, and the most read to find them.
+/// `/api/about`: this nit, a newer release if one is out, and whether it starts at login.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct AboutNit {
+    version: String,
+    install: Kind,
+    latest: Option<String>,
+    /// nit is set to install updates itself (`updates.auto-install`).
+    auto: bool,
+    /// False when `NIT_NO_UPDATE_CHECK=1` turned the hourly check off.
+    checks: bool,
+    /// nit starts at login.
+    service: bool,
+    /// This system can start nit at login: launchd, or a systemd that runs your services.
+    can_start_at_login: bool,
+    /// Starting at login is to be offered: you have reviewed something, and weren't asked.
+    offer_login: bool,
+    /// The nit answering: another one after an update means the page loads again.
+    build: String,
+    update: Option<UpdateStatus>,
+    /// The version whose notes were last shown, when this nit's haven't been.
+    notes_from: Option<String>,
+}
+
+/// How many of the log's last lines a report may carry.
 const LOG_LINES: usize = 40;
-const LOG_BYTES: u64 = 32 * 1024;
 
 /// The end of nit's log, for a bug report you chose to add it to.
 pub(super) async fn log_tail() -> Json<serde_json::Value> {
-    let lines = tokio::task::spawn_blocking(|| last_lines(&super::files().log))
-        .await
-        .unwrap_or_default();
+    let lines = tokio::task::spawn_blocking(|| {
+        crate::this_nit::last_lines(&crate::this_nit::files().log, LOG_LINES)
+    })
+    .await
+    .unwrap_or_default();
     Json(json!({ "lines": lines }))
-}
-
-fn last_lines(path: &std::path::Path) -> String {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut end = Vec::new();
-    let read = std::fs::File::open(path).and_then(|mut file| {
-        let from = file.metadata()?.len().saturating_sub(LOG_BYTES);
-        file.seek(SeekFrom::Start(from))?;
-        file.read_to_end(&mut end)
-    });
-    if read.is_err() {
-        return String::new();
-    }
-    let text = String::from_utf8_lossy(&end);
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    lines[lines.len().saturating_sub(LOG_LINES)..].join("\n")
 }
 
 /// Whether starting at login was offered (or turned on or off) before: it is offered once.
@@ -319,9 +372,9 @@ const LOGIN_OFFERED: &str = "login-offered";
 
 /// Whether to offer starting at login now: once you have reviewed something, where nit can do it.
 fn offers_login(d: &Daemon) -> bool {
-    !crate::client::service_installed()
-        && !super::second_copy()
-        && (cfg!(target_os = "macos") || std::path::Path::new("/run/systemd/system").exists())
+    !crate::login_service::installed()
+        && !nit_app::env::second_copy()
+        && crate::login_service::Manager::here().available()
         && d.settings.setting(LOGIN_OFFERED).is_null()
         && !super::specs().is_empty()
 }
@@ -348,7 +401,7 @@ pub(super) async fn login_service(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     let on = body["on"] == true;
-    match crate::client::set_login_service(on).await {
+    match crate::login_service::set(on).await {
         Ok(()) => {
             d.set_service(on);
             login_answered(&d);
@@ -357,46 +410,29 @@ pub(super) async fn login_service(
             return fail(500, format!("Couldn't change start at login: {e}")).into_response();
         }
     }
-    Json(json!({"service": crate::client::service_installed()})).into_response()
-}
-
-/// An explained failure in one line, for the page. A long detail (a checksum, say) stays in the
-/// log.
-pub(super) fn reason(e: &anyhow::Error) -> String {
-    match e.downcast_ref::<NitError>() {
-        Some(n) => [
-            Some(n.title.clone()),
-            n.detail.clone().filter(|d| d.len() <= 100),
-            n.hint.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(". ")
-        .replace("..", "."),
-        None => e.to_string(),
-    }
+    Json(json!({"service": crate::login_service::installed()})).into_response()
 }
 
 /// Updates nit as `nit update` does, telling every page how it goes, then starts the new nit to
 /// take over on the same port and stops this one. A failure leaves this nit running, as it was.
 pub(super) async fn update_now(State(d): State<Arc<Daemon>>) -> Response {
-    use std::sync::atomic::Ordering;
-    if selfcmd::checks_off() {
+    if release::checks_off() {
         return fail(403, "Update checks are off (NIT_NO_UPDATE_CHECK=1).").into_response();
     }
-    let Some(latest) = selfcmd::newer_release(selfcmd::HOUR).await else {
+    let Some(latest) = release::newer_release(release::HOUR).await else {
         return fail(409, format!("nit {VERSION} is the latest.")).into_response();
     };
-    if UPDATING.swap(true, Ordering::SeqCst) {
+    if d.updater.updating.swap(true, Ordering::SeqCst) {
         return Json(json!({"started": false})).into_response();
     }
     term::log(&format!("↑ Updating to nit {latest}"), &[]);
-    progress("start", 0, 0);
+    d.updater.progress("start", 0, 0);
     tokio::spawn(async move {
-        let started = match selfcmd::update_to(&latest, &progress).await {
+        let u = &d.updater;
+        let progress = |stage: &str, done, total| u.progress(stage, done, total);
+        let started = match release::update_to(&latest, &progress).await {
             Ok(exe) => {
-                progress("restart", 0, 0);
+                u.progress("restart", 0, 0);
                 start_new(&d, &exe)
             }
             Err(e) => Err(e),
@@ -411,12 +447,10 @@ pub(super) async fn update_now(State(d): State<Arc<Daemon>>) -> Response {
             }
             Err(e) => {
                 term::error(&e);
-                UPDATING.store(false, Ordering::SeqCst);
-                failed(&reason(&e));
-                upgrade::publish(
-                    &nit_app::types::LiveEvent::UpdateFailed { reason: reason(&e) },
-                    false,
-                );
+                u.updating.store(false, Ordering::SeqCst);
+                let reason = NitError::of(&e).one_line();
+                u.failed(&reason);
+                upgrade::publish(&nit_app::types::LiveEvent::UpdateFailed { reason }, false);
                 // A page that loads later is offered it again.
                 upgrade::remember(&offer(&latest));
             }
@@ -430,49 +464,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_report_carries_the_end_of_the_log_and_a_log_that_is_not_there_is_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("nit.log");
-        assert_eq!(last_lines(&log), "");
-        let lines: Vec<String> = (0..5_000).map(|n| format!("line {n}")).collect();
-        std::fs::write(&log, lines.join("\n\n")).unwrap();
-        let end = last_lines(&log);
-        assert_eq!(end.lines().count(), LOG_LINES);
-        assert!(end.starts_with("line 4960\n") && end.ends_with("line 4999"));
-    }
-
-    #[test]
     fn nit_installs_an_update_itself_only_when_asked_and_only_a_release_of_its_own() {
-        assert!(installs_itself(true, "binary"));
+        assert!(installs_itself(true, Kind::Binary));
         // Off by default.
-        assert!(!installs_itself(false, "binary"));
+        assert!(!installs_itself(false, Kind::Binary));
         // Homebrew owns its copy, and a build from source has no release to fetch.
-        assert!(!installs_itself(true, "brew"));
-        assert!(!installs_itself(true, "source"));
+        assert!(!installs_itself(true, Kind::Brew));
+        assert!(!installs_itself(true, Kind::Source));
     }
 
     #[test]
     fn an_update_under_way_is_one_status_with_one_start() {
-        progress("start", 0, 0);
+        let u = Updater::default();
+        let status = || json!(u.status());
+        u.progress("start", 0, 0);
         let began = status()["since"].as_i64().unwrap();
-        progress("download", 5, 10);
+        u.progress("download", 5, 10);
         assert_eq!(
             status(),
             json!({"state": "running", "stage": "download", "done": 5, "total": 10, "since": began})
         );
         // It failed: nothing is under way, the reason is kept, and the next one starts its own clock.
-        failed("No network");
+        u.failed("No network");
         assert_eq!(status()["state"], "failed");
         assert_eq!(status()["reason"], "No network");
-        progress("start", 0, 0);
+        u.progress("start", 0, 0);
         assert!(status()["since"].as_i64().unwrap() >= began);
-        ended();
+        u.ended();
         assert_eq!(status(), serde_json::Value::Null);
-        took_over();
+        u.took_over();
         assert_eq!(status()["state"], "updated");
         assert_eq!(status()["to"], VERSION);
         // Long after, it is no longer news.
-        nit_app::sync::lock(&STATUS)["at"] = json!(0);
+        *lock(&u.status) = Some(UpdateStatus::Updated {
+            to: VERSION.into(),
+            at: 0,
+        });
         assert_eq!(status(), serde_json::Value::Null);
     }
 
@@ -483,26 +510,42 @@ mod tests {
         // No review open: nothing to interrupt.
         assert!(may_switch([]));
     }
+}
 
+#[cfg(test)]
+mod about_tests {
+    use super::*;
+
+    /// `/api/about`, as Settings' About page reads it.
     #[test]
-    fn a_failed_update_reads_as_one_line_without_a_long_detail() {
-        let short = anyhow::Error::from(NitError::new(
-            "Homebrew couldn't upgrade nit",
-            Some("no such tap".into()),
-            Some("Try it yourself: brew upgrade sidwebworks/tap/nit".into()),
-        ));
+    fn about_is_this_nit_in_camel_case() {
+        let about = AboutNit {
+            version: "1.2.0".into(),
+            install: Kind::Brew,
+            latest: Some("1.3.0".into()),
+            auto: false,
+            checks: true,
+            service: false,
+            can_start_at_login: true,
+            offer_login: true,
+            build: "b".into(),
+            update: Some(UpdateStatus::Failed {
+                reason: "No network".into(),
+                at: 9,
+            }),
+            notes_from: None,
+        };
         assert_eq!(
-            reason(&short),
-            "Homebrew couldn't upgrade nit. no such tap. Try it yourself: brew upgrade sidwebworks/tap/nit"
+            json!(about),
+            json!({
+                "version": "1.2.0", "install": "brew", "latest": "1.3.0", "auto": false,
+                "checks": true, "service": false, "canStartAtLogin": true, "offerLogin": true,
+                "build": "b", "update": {"state": "failed", "reason": "No network", "at": 9},
+                "notesFrom": null,
+            })
         );
-        let long = anyhow::Error::from(NitError::new(
-            "The download didn't match its checksum",
-            Some("x".repeat(140)),
-            Some("Try again.".into()),
-        ));
-        assert_eq!(
-            reason(&long),
-            "The download didn't match its checksum. Try again."
-        );
+        for kind in [Kind::Brew, Kind::Binary, Kind::Source] {
+            assert_eq!(json!(kind), json!(kind.name()));
+        }
     }
 }

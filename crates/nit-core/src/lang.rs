@@ -2,11 +2,28 @@
 
 use std::cell::RefCell;
 use std::str::FromStr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tree_sitter::{Language, Parser, Query, Tree};
 
 use crate::EngineError;
+
+// The tree-sitter queries, in crates/nit-core/queries.
+macro_rules! scm {
+    ($($file:literal),+) => {
+        concat!($(include_str!(concat!("../queries/", $file, ".scm"))),+)
+    };
+}
+
+const JS: &str = scm!("javascript", "javascript-extra");
+const TS: &str = scm!(
+    "javascript",
+    "javascript-extra",
+    "typescript",
+    "typescript-extra"
+);
+const OUTLINE_TS: &str = scm!("outline-js", "outline-ts");
+const OUTLINE_JS: &str = scm!("outline-js", "outline-js-only");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -46,50 +63,259 @@ impl Lang {
         Self::Zig,
     ];
 
-    /// nit's name for the grammar (`Grammar` in web/shared/server/types.ts).
+    /// nit's name for the grammar, as the page and the facts cache know it.
     #[must_use]
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::TypeScript => "typescript",
-            Self::Tsx => "tsx",
-            Self::JavaScript => "javascript",
-            Self::Python => "python",
-            Self::Go => "go",
-            Self::Rust => "rust",
-            Self::Java => "java",
-            Self::CSharp => "csharp",
-            Self::Ruby => "ruby",
-            Self::Php => "php",
-            Self::Cpp => "cpp",
-            Self::Sql => "sql",
-            Self::Shell => "shell",
-            Self::Css => "css",
-            Self::Zig => "zig",
-        }
+        self.spec().name
     }
 
     /// The language of a file, by its extension.
     #[must_use]
     pub fn from_path(path: &str) -> Option<Self> {
         let (_, ext) = path.rsplit_once('.')?;
-        Some(match ext.to_ascii_lowercase().as_str() {
-            "ts" | "mts" | "cts" => Self::TypeScript,
-            "tsx" => Self::Tsx,
-            "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
-            "py" => Self::Python,
-            "go" => Self::Go,
-            "rs" => Self::Rust,
-            "java" => Self::Java,
-            "cs" => Self::CSharp,
-            "rb" => Self::Ruby,
-            "php" => Self::Php,
-            "cc" | "cpp" | "cxx" | "hh" | "hpp" | "h" => Self::Cpp,
-            "sql" | "psql" | "pgsql" => Self::Sql,
-            "sh" | "bash" | "zsh" => Self::Shell,
-            "css" => Self::Css,
-            "zig" => Self::Zig,
-            _ => return None,
-        })
+        let ext = ext.to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|lang| lang.spec().extensions.contains(&ext.as_str()))
+    }
+
+    /// Everything nit knows of the language but its grammar: one arm per language, each fact
+    /// named, so a new one is added here and the compiler asks for each.
+    #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per language, each a table row"
+    )]
+    pub const fn spec(self) -> &'static Spec {
+        match self {
+            Self::TypeScript => &Spec {
+                name: "typescript",
+                extensions: &["ts", "mts", "cts"],
+                definitions: TS,
+                outline: Some(OUTLINE_TS),
+                exports: Some(scm!("exported-js")),
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: true,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: false,
+            },
+            Self::Tsx => &Spec {
+                name: "tsx",
+                extensions: &["tsx"],
+                definitions: TS,
+                outline: Some(OUTLINE_TS),
+                exports: Some(scm!("exported-js")),
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: true,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: false,
+            },
+            Self::JavaScript => &Spec {
+                name: "javascript",
+                extensions: &["js", "mjs", "cjs", "jsx"],
+                definitions: JS,
+                outline: Some(OUTLINE_JS),
+                exports: Some(scm!("exported-js")),
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: true,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: false,
+            },
+            Self::Python => &Spec {
+                name: "python",
+                extensions: &["py"],
+                definitions: scm!("python"),
+                outline: None,
+                exports: Some(scm!("exported-python")),
+                dots_into_modules: true,
+                bare_methods: false,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: true,
+                returns_last_expression: false,
+                alias_node: Some("aliased_import"),
+                quoted_names: false,
+            },
+            Self::Go => &Spec {
+                name: "go",
+                extensions: &["go"],
+                definitions: scm!("go"),
+                outline: None,
+                exports: Some(scm!("exported-go")),
+                dots_into_modules: true,
+                bare_methods: false,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: false,
+            },
+            Self::Rust => &Spec {
+                name: "rust",
+                extensions: &["rs"],
+                definitions: scm!("rust"),
+                outline: None,
+                exports: Some(scm!("exported-rust")),
+                dots_into_modules: false,
+                bare_methods: false,
+                methods_are_called: true,
+                locals_hide_calls: true,
+                imports_every_name: true,
+                returns_last_expression: true,
+                alias_node: Some("use_as_clause"),
+                quoted_names: false,
+            },
+            Self::Java => &Spec {
+                name: "java",
+                extensions: &["java"],
+                definitions: scm!("java"),
+                outline: None,
+                exports: Some(scm!("exported-java")),
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: true,
+                locals_hide_calls: false,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: false,
+            },
+            Self::CSharp => &Spec {
+                name: "csharp",
+                extensions: &["cs"],
+                definitions: scm!("c-sharp"),
+                outline: None,
+                exports: Some(scm!("exported-c-sharp")),
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: Some("using_directive"),
+                quoted_names: false,
+            },
+            Self::Ruby => &Spec {
+                name: "ruby",
+                extensions: &["rb"],
+                definitions: scm!("ruby"),
+                outline: None,
+                exports: Some(scm!("exported-ruby")),
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: false,
+                imports_every_name: false,
+                returns_last_expression: true,
+                alias_node: None,
+                quoted_names: false,
+            },
+            Self::Php => &Spec {
+                name: "php",
+                extensions: &["php"],
+                definitions: scm!("php"),
+                outline: None,
+                exports: Some(scm!("exported-php")),
+                dots_into_modules: false,
+                bare_methods: false,
+                methods_are_called: true,
+                locals_hide_calls: true,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: Some("namespace_use_clause"),
+                quoted_names: false,
+            },
+            Self::Cpp => &Spec {
+                name: "cpp",
+                extensions: &["cc", "cpp", "cxx", "hh", "hpp", "h"],
+                definitions: scm!("cpp"),
+                outline: None,
+                exports: Some(scm!("exported-cpp")),
+                dots_into_modules: false,
+                bare_methods: true,
+                methods_are_called: true,
+                locals_hide_calls: true,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: false,
+            },
+            // Nothing in SQL, shell or CSS is kept from other files: a table, a function, a
+            // rule is there for all, so none has exports.
+            Self::Sql => &Spec {
+                name: "sql",
+                extensions: &["sql", "psql", "pgsql"],
+                definitions: scm!("sql"),
+                outline: None,
+                exports: None,
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: true,
+            },
+            Self::Shell => &Spec {
+                name: "shell",
+                extensions: &["sh", "bash", "zsh"],
+                definitions: scm!("shell"),
+                outline: None,
+                exports: None,
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: false,
+            },
+            Self::Css => &Spec {
+                name: "css",
+                extensions: &["css"],
+                definitions: scm!("css"),
+                outline: None,
+                exports: None,
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: None,
+                quoted_names: false,
+            },
+            Self::Zig => &Spec {
+                name: "zig",
+                extensions: &["zig"],
+                definitions: scm!("zig"),
+                outline: None,
+                exports: Some(scm!("exported-zig")),
+                dots_into_modules: true,
+                bare_methods: true,
+                methods_are_called: false,
+                locals_hide_calls: true,
+                imports_every_name: false,
+                returns_last_expression: false,
+                alias_node: Some("variable_declaration"),
+                quoted_names: false,
+            },
+        }
     }
 
     pub(crate) fn language(self) -> Language {
@@ -118,43 +344,6 @@ impl Lang {
         matches!(self, Self::TypeScript | Self::Tsx | Self::JavaScript)
     }
 
-    /// Whether a name declared outside any type can be written after a `.`, with a module,
-    /// package or namespace before it. Not where those are reached with `::` or a backslash.
-    #[must_use]
-    pub const fn dots_into_modules(self) -> bool {
-        !matches!(self, Self::Rust | Self::Cpp | Self::Php)
-    }
-
-    /// Whether a method's name can stand on its own: the receiver left out, or in JavaScript
-    /// and TypeScript the method taken out of its object (`const { start } = api`).
-    #[must_use]
-    pub const fn bare_methods(self) -> bool {
-        !matches!(self, Self::Rust | Self::Python | Self::Go | Self::Php)
-    }
-
-    /// Whether a method named after a `.` or `->` is always called there: without the call the
-    /// name is a field's.
-    #[must_use]
-    pub const fn methods_are_called(self) -> bool {
-        matches!(self, Self::Rust | Self::Java | Self::Php | Self::Cpp)
-    }
-
-    /// Whether a local hides a method of its name where the name is called. Not where a
-    /// called name is always the method.
-    #[must_use]
-    pub const fn locals_hide_calls(self) -> bool {
-        !matches!(self, Self::Java | Self::Ruby)
-    }
-
-    /// Whether a name another file declares can be written on its own only once it is
-    /// imported (`import`, `from … import`, `use`): a bare use in a file that neither declares
-    /// nor imports it is something else. Not where a package or namespace shares names across
-    /// files without one (Go, Java, C#), nor where everything loaded is global (Ruby, PHP, C).
-    #[must_use]
-    pub const fn imports_every_name(self) -> bool {
-        self.is_js_like() || matches!(self, Self::Python | Self::Rust)
-    }
-
     /// Whether code in this language can name what a file in `other` declares.
     #[must_use]
     pub const fn shares_names_with(self, other: Self) -> bool {
@@ -173,22 +362,48 @@ impl FromStr for Lang {
     }
 }
 
-// The tree-sitter queries, in crates/nit-core/queries.
-macro_rules! scm {
-    ($($file:literal),+) => {
-        concat!($(include_str!(concat!("../queries/", $file, ".scm"))),+)
-    };
+/// What nit knows of one language ([`Lang::spec`]).
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent, documented trait of a language, set by name in Lang::spec"
+)]
+pub struct Spec {
+    pub name: &'static str,
+    /// The extensions of its files, lowercase.
+    pub extensions: &'static [&'static str],
+    /// The query that finds its definitions.
+    definitions: &'static str,
+    /// The query for what a reader scans a file by, where that isn't the definitions.
+    outline: Option<&'static str>,
+    /// The query that marks what a file exports.
+    exports: Option<&'static str>,
+    /// Whether a name declared outside any type can be written after a `.`, with a module,
+    /// package or namespace before it. Not where those are reached with `::` or a backslash.
+    pub dots_into_modules: bool,
+    /// Whether a method's name can stand on its own: the receiver left out, or in JavaScript
+    /// and TypeScript the method taken out of its object (`const { start } = api`).
+    pub bare_methods: bool,
+    /// Whether a method named after a `.` or `->` is always called there: without the call the
+    /// name is a field's.
+    pub methods_are_called: bool,
+    /// Whether a local hides a method of its name where the name is called. Not where a
+    /// called name is always the method.
+    pub locals_hide_calls: bool,
+    /// Whether a name another file declares can be written on its own only once it is
+    /// imported (`import`, `from … import`, `use`): a bare use in a file that neither declares
+    /// nor imports it is something else. Not where a package or namespace shares names across
+    /// files without one (Go, Java, C#), nor where everything loaded is global (Ruby, PHP, C).
+    pub imports_every_name: bool,
+    /// Whether a body's last expression is its value without `return` (Rust, Ruby): a changed
+    /// line in the body can be the value callers get.
+    pub returns_last_expression: bool,
+    /// The node that imports a name under another (`use a::b as c`), outside JavaScript's module
+    /// shape: none where the language can't.
+    pub(crate) alias_node: Option<&'static str>,
+    /// Whether names may be written in quotes that are not part of them (SQL's `"invoice"`).
+    quoted_names: bool,
 }
-
-const JS: &str = scm!("javascript", "javascript-extra");
-const TS: &str = scm!(
-    "javascript",
-    "javascript-extra",
-    "typescript",
-    "typescript-extra"
-);
-const OUTLINE_TS: &str = scm!("outline-js", "outline-ts");
-const OUTLINE_JS: &str = scm!("outline-js", "outline-js-only");
 
 /// What a capture means to the symbol collector, resolved once so matching compares no strings.
 #[derive(Clone, Copy)]
@@ -228,6 +443,19 @@ pub(crate) struct Grammar {
     pub(crate) outline: Option<Tags>,
 }
 
+/// A kind of symbol as the symbols carry it: one copy of each, for as long as nit runs. There are
+/// a few dozen kinds.
+pub(crate) fn symbol_kind(name: &str) -> &'static str {
+    static KINDS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut kinds = KINDS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = kinds.iter().find(|k| **k == name) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    kinds.push(leaked);
+    leaked
+}
+
 fn tags(
     lang: Lang,
     language: &Language,
@@ -243,62 +471,35 @@ fn tags(
         .map(|name| match *name {
             "name" => Role::Name,
             "fn" => Role::Fn,
-            // Kinds live as long as the process: a few dozen short strings, leaked once.
-            _ => name.strip_prefix(prefix).map_or(Role::Other, |kind| {
-                Role::Symbol(String::leak(kind.to_owned()))
-            }),
+            _ => name
+                .strip_prefix(prefix)
+                .map_or(Role::Other, |kind| Role::Symbol(symbol_kind(kind))),
         })
         .collect();
     Ok(Tags {
         query,
         roles,
         weak,
-        quoted_names: lang == Lang::Sql,
+        quoted_names: lang.spec().quoted_names,
     })
 }
 
 fn build(lang: Lang) -> Result<Grammar, EngineError> {
     let language = lang.language();
-    let (definitions, outline): (&str, Option<&str>) = match lang {
-        Lang::TypeScript | Lang::Tsx => (TS, Some(OUTLINE_TS)),
-        Lang::JavaScript => (JS, Some(OUTLINE_JS)),
-        Lang::Python => (scm!("python"), None),
-        Lang::Go => (scm!("go"), None),
-        Lang::Rust => (scm!("rust"), None),
-        Lang::Java => (scm!("java"), None),
-        Lang::CSharp => (scm!("c-sharp"), None),
-        Lang::Ruby => (scm!("ruby"), None),
-        Lang::Php => (scm!("php"), None),
-        Lang::Cpp => (scm!("cpp"), None),
-        Lang::Sql => (scm!("sql"), None),
-        Lang::Shell => (scm!("shell"), None),
-        Lang::Css => (scm!("css"), None),
-        Lang::Zig => (scm!("zig"), None),
-    };
-    let exports = match lang {
-        Lang::TypeScript | Lang::Tsx | Lang::JavaScript => Some(scm!("exported-js")),
-        Lang::Go => Some(scm!("exported-go")),
-        Lang::Rust => Some(scm!("exported-rust")),
-        Lang::Java => Some(scm!("exported-java")),
-        Lang::CSharp => Some(scm!("exported-c-sharp")),
-        Lang::Python => Some(scm!("exported-python")),
-        Lang::Ruby => Some(scm!("exported-ruby")),
-        Lang::Php => Some(scm!("exported-php")),
-        Lang::Cpp => Some(scm!("exported-cpp")),
-        Lang::Zig => Some(scm!("exported-zig")),
-        // Nothing in these is kept from other files: a table, a function, a rule is there for all.
-        Lang::Sql | Lang::Shell | Lang::Css => None,
-    }
-    .map(|source| {
-        let query =
-            Query::new(&language, source).map_err(|source| EngineError::Query { lang, source })?;
-        Ok::<_, EngineError>(Exports {
-            node: query.capture_index_for_name("exported"),
-            name: query.capture_index_for_name("exported.name"),
-            query,
+    let spec = lang.spec();
+    let (definitions, outline) = (spec.definitions, spec.outline);
+    let exports = spec
+        .exports
+        .map(|source| {
+            let query = Query::new(&language, source)
+                .map_err(|source| EngineError::Query { lang, source })?;
+            Ok::<_, EngineError>(Exports {
+                node: query.capture_index_for_name("exported"),
+                name: query.capture_index_for_name("exported.name"),
+                query,
+            })
         })
-    })
-    .transpose()?;
+        .transpose()?;
     Ok(Grammar {
         definitions: tags(lang, &language, definitions, "definition.", "constant")?,
         outline: outline

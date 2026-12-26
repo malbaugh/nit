@@ -1,22 +1,10 @@
 import { expect, test } from "bun:test";
-import type { Rating } from "~/shared/server/types";
+import type { Rating } from "~/shared/server/code";
 import type { ChangedFile } from "./change-parts";
-import { nextToRead, reasonsOf, stagesOf } from "./reading-order";
+import { changedFile } from "./fake-files";
+import { nextToRead, reasonsOf, riskIn, stagesOf } from "./reading-order";
 
-const file = (path: string, more: Partial<ChangedFile> = {}): ChangedFile => ({
-  path,
-  add: 5,
-  del: 0,
-  kind: "read",
-  viewed: false,
-  uses: 0,
-  untested: 0,
-  isBackdated: false,
-  isAtRisk: false,
-  flagged: 0,
-  comments: 0,
-  ...more,
-});
+const file = changedFile;
 const risky = (path: string, more: Partial<ChangedFile>) => file(path, { isAtRisk: true, ...more });
 const pathsOf = (files: ChangedFile[]) => stagesOf(files).map((s) => s.files.map((f) => f.path));
 
@@ -51,8 +39,8 @@ test("a large change groups its tests, docs and generated files, and a small one
 
 test("reading goes on at the first file on the list you haven't viewed, of those the file list shows", () => {
   const files = [risky("seen.ts", { uses: 9, viewed: true }), risky("hidden.ts", { uses: 3 }), file("next.ts")];
-  expect(nextToRead(files, (p) => p !== "hidden.ts")).toBe("next.ts");
-  expect(nextToRead([file("seen.ts", { viewed: true })], () => true)).toBeNull();
+  expect(nextToRead(stagesOf(files), (p) => p !== "hidden.ts")).toBe("next.ts");
+  expect(nextToRead(stagesOf([file("seen.ts", { viewed: true })]), () => true)).toBeNull();
 });
 
 test("a reason names what is used only where the count is that name's own", () => {
@@ -63,4 +51,20 @@ test("a reason names what is used only where the count is that name's own", () =
   expect(said(risky("types.rs", { uses: 67, untested: 2 }))).toEqual(["67 places use LiveEvent", "2 untested"]);
   expect(said(risky("types.rs", { uses: 70 }))).toEqual(["70 places use it"]);
   expect(said(risky("live.rs", { uses: 1 }))).toEqual(["1 place uses it"]);
+});
+
+test("13,000 files, each with a risk, are each told their reason and place by path", () => {
+  const n = 13_000;
+  const files = Array.from({ length: n }, (_, i) => risky(`src/${i}.ts`, { uses: i % 7 }));
+  const risks = files.flatMap((f, i) => [
+    { kind: "found", path: f.path, line: 1 },
+    { kind: "callers", name: `f${i}`, path: f.path, line: i + 2, removed: false, uses: f.uses, others: 0 },
+  ]);
+  const rating = { risks } as unknown as Rating;
+  const named = files.filter((f) => f.uses).map((f) => reasonsOf(f, rating)[0].words);
+  expect(named.length).toBe(files.filter((f) => f.uses).length);
+  expect(named.every((words) => /uses? f\d+$/.test(words))).toBe(true);
+  expect(files.every((f, i) => (riskIn(f.path, rating) as { line?: number } | undefined)?.line === i + 2)).toBe(true);
+  const shown = new Set(files.slice(n - 1).map((f) => f.path));
+  expect(nextToRead(stagesOf(files), (path) => shown.has(path))).toBe(files[n - 1].path);
 });

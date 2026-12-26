@@ -4,10 +4,10 @@ vulnerabilities:
   # Astro's SVGO and the share picture's HTML reader, and it reads this repository's own files.
   # Neither has a version on domutils 4 yet.
   - id: CVE-2026-145164
-    paths: [docs/site/bun.lock]
+    paths: [docs/bun.lock]
     expired_at: 2027-03-31
     statement: Build-time only, on our own files
   - id: CVE-2026-145165
-    paths: [docs/site/bun.lock]
+    paths: [docs/bun.lock]
     expired_at: 2027-03-31
     statement: Build-time only, on our own files

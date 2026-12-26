@@ -1,23 +1,16 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
 import type { ReactNode } from "react";
-import type { LockfileChanges as Changes } from "~/shared/server/types";
+import { basename, count } from "~/shared/lib/words";
+import { LOCKFILES } from "~/shared/server/lockfiles";
+import type { LockfileChanges as Changes } from "~/shared/server/repo";
 import { Button } from "~/ui/Button";
 import { EmptyState } from "~/ui/EmptyState";
-import { count } from "~/ui/files";
 import { ArrowRight, Stack } from "~/ui/icons";
 
-/** The lockfiles whose packages nit reads (`repo/lockfile.rs` reads the same names). */
-const LOCKFILES = new Set([
-  "package-lock.json",
-  "npm-shrinkwrap.json",
-  "pnpm-lock.yaml",
-  "yarn.lock",
-  "bun.lock",
-  "Cargo.lock",
-  "go.sum",
-]);
+const READ = new Set(LOCKFILES);
 
-export const isLockfile = (path: string) => LOCKFILES.has(path.slice(path.lastIndexOf("/") + 1));
+/** Whether nit reads the packages of the file at `path`, by its name. */
+export const isLockfile = (path: string) => READ.has(basename(path));
 
 /** How many packages a change added, updated and removed, in words: "3 added · 1 updated". */
 export function packageCounts(changes: Changes) {

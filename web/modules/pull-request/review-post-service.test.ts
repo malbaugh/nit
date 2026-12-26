@@ -3,11 +3,14 @@ import { Effect } from "effect";
 import { noop } from "~/shared/lib/lifecycle";
 import type { PostResult } from "~/shared/server/answers";
 import { Refused, Unsure } from "~/shared/server/answers";
-import type { Draft, GitHubState } from "~/shared/server/types";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import type { GitHubState } from "~/shared/server/github";
+import type { Draft } from "~/shared/server/wire";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import { Store } from "~/shared/state/service";
 import type { State } from "~/shared/state/state";
 import { NOTHING_POSTED, type Post } from "~/shared/state/state";
+import { keyLabel } from "~/ui/keys";
 import {
   canPostNow,
   onPullRequest,
@@ -40,8 +43,7 @@ async function until(ready: () => boolean) {
 }
 
 function setUp(answer: Answer, github: GitHubState = ready, saved = "") {
-  const toasts: string[] = [];
-  const manager = { add: (t: { title: string }) => void toasts.push(t.title) } as unknown as ToastManager;
+  const { manager, titles: toasts } = fakeToasts();
   const store = new Store<ReviewPostSlice>({
     reviewSummary: "",
     reviewVerdict: "COMMENT",
@@ -125,7 +127,7 @@ test("a comment GitHub holds in a pending review isn't called posted: the review
   expect(store.get().post.held).toBe(true);
   expect(store.get().post.refused).toEqual({});
   expect(toasts).toEqual([
-    "GitHub has your comment in a pending review, but didn't publish it: Something went wrong Submit your review (⇧⌘↵) to publish it.",
+    `GitHub has your comment in a pending review, but didn't publish it: Something went wrong Submit your review (${keyLabel("Mod+Shift+Enter")}) to publish it.`,
   ]);
 });
 
@@ -141,6 +143,8 @@ test("without a sign-in nothing is sent: the comment is pending, with the reason
   const { service, store, sent } = setUp(async () => result({}), {
     status: "unavailable",
     reason: "Not signed in to GitHub. The diff, your notes… work by git alone.",
+    signedOut: true,
+    unanswered: false,
   });
   await service.commentNow("a");
   expect(sent).toEqual([]);
@@ -157,6 +161,14 @@ test("submit posts every pending comment with the summary and verdict, then star
   expect(store.get()).toMatchObject({ reviewSummary: "", reviewVerdict: "COMMENT", post: NOTHING_POSTED });
   expect(stored()).toBe("");
   expect(toasts).toEqual(["Review posted on #7"]);
+});
+
+test("a verdict picked on your own pull request posts as a comment", async () => {
+  const own = { ...ready, author: { login: "me" } } as unknown as GitHubState;
+  const { service, sent } = setUp(async () => result({ posted: ["a", "b"] }), own);
+  service.setVerdict("APPROVE");
+  await service.submit();
+  expect(sent).toEqual([["COMMENT", "", ["a", "b"], false]]);
 });
 
 test("a verdict GitHub refuses leaves the comments waiting there, and the summary as written", async () => {

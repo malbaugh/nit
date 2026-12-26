@@ -1,10 +1,10 @@
 import type { CodeViewHandle } from "@pierre/diffs/react";
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useEffect, useMemo } from "react";
 import { IReviewService } from "~/modules/review/review-service";
 import { RunOnceScheduler, scheduleAtNextFrame } from "~/shared/lib/async";
 import { onDom } from "~/shared/lib/event";
 import { DisposableStore, type IDisposable } from "~/shared/lib/lifecycle";
-import type { Side } from "~/shared/server/types";
+import type { Side } from "~/shared/server/wire";
 import { useService } from "~/shared/state/service";
 import { getState, type Point, setState, useStore } from "~/shared/state/state";
 
@@ -45,7 +45,7 @@ export function openLineMenu() {
   const s = getState();
   const at = s.browse ? { side: "additions" as const, line: s.browse.line } : s.cursor;
   if (!at) return;
-  revealCode?.(at);
+  code.reveal?.(at);
   let tries = MENU_TRIES;
   const open = () => {
     const row = findRow(at.side, at.line);
@@ -74,7 +74,8 @@ const lineHeightOf = (size: number) => Math.ceil(size * 1.6);
 
 export function useCodeMetrics() {
   const size = useStore((s) => s.prefs.fontSize);
-  return { lineHeight: lineHeightOf(size) };
+  // The same object while the size is: CodeView measures its rows again for new metrics.
+  return useMemo(() => ({ lineHeight: lineHeightOf(size) }), [size]);
 }
 
 export const CODE_SCROLL = "h-full overflow-auto overscroll-none [contain:strict] [overflow-anchor:none]";
@@ -104,7 +105,7 @@ export function revealIn(view: AnyCodeView | null, id: string, line: number, sid
   }
 }
 
-export function revealLine(side: "additions" | "deletions", line: number, tries = 10) {
+function revealLine(side: "additions" | "deletions", line: number, tries = 10) {
   const el = findRow(side, line);
   const scroller = document.querySelector<HTMLElement>("[data-diff-scroll]");
   if (!el || !scroller) {
@@ -119,10 +120,13 @@ export function revealLine(side: "additions" | "deletions", line: number, tries 
   else if (row.bottom > box.bottom - EDGE) scroller.scrollTop += row.bottom - (box.bottom - EDGE);
 }
 
-/** Pages the code on screen by `pages` of its height (Space, Ctrl+F, Ctrl+D), while a pane shows code. */
-export let pageCode: ((pages: number) => void) | null = null;
-/** Scrolls a line of the code on screen into view, drawn or not, while a pane shows code. */
-export let revealCode: ((at: Point) => void) | null = null;
+/** The code on screen, while a pane shows code: the page's keys reach it without loading it. */
+export const code: {
+  /** Pages it by `pages` of its height (Space, Ctrl+F, Ctrl+D). */
+  page: ((pages: number) => void) | null;
+  /** Scrolls a line into view, drawn or not. */
+  reveal: ((at: Point) => void) | null;
+} = { page: null, reveal: null };
 
 /** Makes this pane's code, CodeView item `id`, the one the page keys scroll while it is mounted. */
 export function usePagedCode(view: RefObject<AnyCodeView | null>, id: string | undefined) {
@@ -132,11 +136,11 @@ export function usePagedCode(view: RefObject<AnyCodeView | null>, id: string | u
     const mine = (pages: number) => scrollCode(review, view.current, id, pages);
     // A file outside the review has one side: CodeView takes no side for it.
     const reveal = (at: Point) => revealIn(view.current, id, at.line, getState().browse ? undefined : at.side);
-    pageCode = mine;
-    revealCode = reveal;
+    code.page = mine;
+    code.reveal = reveal;
     return () => {
-      if (pageCode === mine) pageCode = null;
-      if (revealCode === reveal) revealCode = null;
+      if (code.page === mine) code.page = null;
+      if (code.reveal === reveal) code.reveal = null;
     };
   }, [review, view, id]);
 }
@@ -277,7 +281,7 @@ function scrollCode(review: IReviewService, view: AnyCodeView | null, id: string
 }
 
 // Inside Pierre's shadow root: the cursor row, quiet separators, the comment gutter button, and
-// search marks (ui/marks.ts).
+// search marks (ui/marks.tsx).
 export const DIFF_CSS = `
 * { font-style: normal !important; } /* themes italicise comments and keywords; nit doesn't */
 /* A theme's comments can be too faint to read (Material's are 1.1:1 on a changed word): text has a

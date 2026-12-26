@@ -271,6 +271,11 @@ pub fn merge_entries(
     if !base.iter().all(|(e, _)| kept(e)) {
         return None;
     }
+    let theirs_at: HashMap<&str, usize> = theirs
+        .iter()
+        .enumerate()
+        .map(|(i, (e, _))| (e.key.as_str(), i))
+        .collect();
     let mut out: Vec<(&Entry, &str)> = Vec::new();
     for (entry, text) in &ours {
         let mine = &in_ours[&entry.key];
@@ -279,7 +284,7 @@ pub fn merge_entries(
             (Some(was), None) if was == mine => {}
             (Some(_), None) => return None,
             (was, Some(theirs_text)) if theirs_text != mine => {
-                let other = theirs.iter().find(|(e, _)| e.key == entry.key)?;
+                let other = theirs.get(*theirs_at.get(entry.key.as_str())?)?;
                 if was == Some(mine) {
                     out.push((other.0, &other.1));
                 } else if was == Some(theirs_text) {
@@ -351,6 +356,28 @@ mod tests {
             [lines[0].start, lines[1].start, lines[2].start],
             [&texts[0], &texts[1], &texts[2]],
         )
+    }
+
+    #[test]
+    fn a_conflict_of_many_entries_changed_on_one_side_merges_in_one_pass() {
+        // Theirs changed every pair: each is found by key, not by a scan of theirs per pair.
+        const PAIRS: usize = 40_000;
+        let json = |value: u32| {
+            let pairs: Vec<String> = (0..PAIRS).map(|i| format!("  \"k{i}\": {value}")).collect();
+            format!("{{\n{}\n}}\n", pairs.join(",\n"))
+        };
+        let (base, theirs) = (json(1), json(2));
+        let rows = 2..PAIRS + 2;
+        let merged = merged(
+            Format::Json,
+            [&base, &base, &theirs],
+            &[rows.clone(), rows.clone(), rows],
+        )
+        .unwrap();
+        assert_eq!(merged.lines().count(), PAIRS);
+        assert!(merged
+            .lines()
+            .all(|l| l.ends_with(": 2,") || l.ends_with(": 2")));
     }
 
     #[test]

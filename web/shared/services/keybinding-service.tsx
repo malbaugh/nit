@@ -2,13 +2,15 @@ import type { ReactNode } from "react";
 import { BindingProvider } from "~/ui/Tooltip";
 import { Emitter, type Event } from "../lib/event";
 import { Disposable } from "../lib/lifecycle";
-import type { api, ConfigSetting } from "../server/api";
+import { reasonOf } from "../server/answers";
+import type { api } from "../server/api";
+import type { ConfigSetting } from "../server/nit";
 import { createServiceId, useEvent, useService } from "../state/service";
 
 /** Your own keys for actions, by action id, in nit's notation ("Mod+j", "C", "g d"). */
 export type CustomKeys = Readonly<Record<string, readonly string[]>>;
-/** An action as the keyboard knows it: its id, its own keys, and whether hints may name it. */
-export type KeyedAction = { id: string; keys: string[]; hidden?: boolean };
+/** An action as the keyboard knows it: its id and its own keys. */
+export type KeyedAction = { id: string; keys: string[] };
 
 /** An action's keys: yours if you set them, else its own. */
 export const keysWith = (action: { id: string; keys: string[] }, custom: CustomKeys): readonly string[] =>
@@ -33,12 +35,8 @@ export interface IKeybindingService {
    * answer then stands, and a refusal puts the keys before it back with the reason beside them.
    */
   setKeys(id: string, keys: readonly string[] | null): Promise<void>;
-  /**
-   * The key a hint shows when it is written with an action's default key: the key you bound to
-   * that action instead, or none if you unbound it. A key no single action owns (r both replies
-   * and reloads) and keys of list navigation stay as written.
-   */
-  resolveBinding(k: string): string | undefined;
+  /** The keys of the action with this id: yours if you set them, else its own; none for an id no action has. */
+  keysOf(id: string): readonly string[];
   openShortcutsSheet(isOpen?: boolean): void;
 }
 
@@ -46,16 +44,7 @@ export const IKeybindingService = createServiceId<IKeybindingService>("keybindin
 
 /** What the service asks of nit's server. */
 export type KeybindingApi = Pick<typeof api, "configListing" | "setConfig">;
-/** Where keys were kept before the config held them (browser storage), so a test can give its own. */
-export type OldBindingStorage = { read(): string | null; clear(): void };
-
-export const browserOldBindingStorage = (): OldBindingStorage => ({
-  read: () => localStorage.getItem(OLD_STORAGE_KEY),
-  clear: () => localStorage.removeItem(OLD_STORAGE_KEY),
-});
-
 const CONFIG_PREFIX = "keys.";
-const OLD_STORAGE_KEY = "nit.shortcuts";
 
 /** What a binding needs from its config entry. */
 type BindingEntry = Pick<ConfigSetting, "value" | "from" | "error">;
@@ -74,7 +63,6 @@ export class KeybindingService extends Disposable implements IKeybindingService 
   constructor(
     private readonly _api: KeybindingApi,
     private readonly _actions: { readonly actions: readonly KeyedAction[] },
-    private readonly _oldStorage: OldBindingStorage,
   ) {
     super();
   }
@@ -103,19 +91,6 @@ export class KeybindingService extends Disposable implements IKeybindingService 
           p.line ? `config.toml line ${p.line}: ${p.message}` : p.message,
         );
     this._onDidChange.fire();
-    // Keys set before the config held them: each one the config doesn't have yet goes there, once.
-    let old: CustomKeys = {};
-    try {
-      old = JSON.parse(this._oldStorage.read() ?? "{}") ?? {};
-    } catch {}
-    const moving = Object.entries(old).filter(([id]) => !this._customKeys[id] && !this._bindingErrors[id]);
-    const moved = await Promise.all(moving.map(([id, keys]) => this._saveKeys(id, keys)));
-    // Kept until nit has answered for every one: a move that never reached it (nit restarting)
-    // is tried again on the next load. One it refused has its reason in the sheet and is done.
-    if (moved.includes("unreachable")) return;
-    try {
-      this._oldStorage.clear();
-    } catch {}
   }
 
   getKeys(action: { id: string; keys: string[] }) {
@@ -127,8 +102,7 @@ export class KeybindingService extends Disposable implements IKeybindingService 
   }
 
   /** Sets the keys and says how nit answered: saved, refused (with its reason), or not reached. */
-  private async _saveKeys(id: string, keys: readonly string[] | null): Promise<"saved" | "refused" | "unreachable"> {
-    let outcome: "saved" | "refused" | "unreachable" = "saved";
+  private async _saveKeys(id: string, keys: readonly string[] | null) {
     const before = this._customKeys[id];
     const { [id]: _, ...rest } = this._customKeys;
     this._customKeys = keys ? { ...rest, [id]: keys } : rest;
@@ -137,19 +111,15 @@ export class KeybindingService extends Disposable implements IKeybindingService 
       this._take(id, await this._api.setConfig(CONFIG_PREFIX + id, keys));
     } catch (error) {
       // The server names the key first ("keys.x: there's no action…"); the sheet already shows which.
-      const reason = (error instanceof Error ? error.message : String(error)).replace(`${CONFIG_PREFIX}${id}: `, "");
+      const reason = reasonOf(error).replace(`${CONFIG_PREFIX}${id}: `, "");
       this._take(id, before ? { value: before, from: "user" } : null, reason);
-      // The browser's own error when a request never got an answer; nit's refusals are Errors with its words.
-      outcome = error instanceof TypeError ? "unreachable" : "refused";
     }
     this._onDidChange.fire();
-    return outcome;
   }
 
-  resolveBinding(k: string) {
-    const owners = this._actions.actions.filter((a) => !a.hidden && a.keys.includes(k));
-    if (owners.length !== 1) return k;
-    return this.getKeys(owners[0])[0];
+  keysOf(id: string) {
+    const action = this._actions.actions.find((a) => a.id === id);
+    return action ? this.getKeys(action) : [];
   }
 
   openShortcutsSheet(isOpen = !this._isSheetOpen) {
@@ -190,7 +160,7 @@ export function KeybindingsProvider({ children }: { children: ReactNode }) {
   const keybindings = useService(IKeybindingService);
   const customKeys = useCustomKeys();
   return (
-    <BindingProvider resolve={(k) => keybindings.resolveBinding(k)} keys={customKeys}>
+    <BindingProvider keysOf={(id) => keybindings.keysOf(id)} keys={customKeys}>
       {children}
     </BindingProvider>
   );

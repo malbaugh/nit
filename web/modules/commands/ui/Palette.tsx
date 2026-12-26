@@ -1,10 +1,11 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { baseLabel, IBaseService } from "~/modules/review/base-service";
+import { baseLabel } from "~/modules/review/base";
+import { IBaseService } from "~/modules/review/base-service";
+import { basename, roundFrom } from "~/shared/lib/words";
 import { useEvent, useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { EmptyList } from "~/ui/EmptyState";
-import { basename } from "~/ui/files";
 import { paintMatches } from "~/ui/fuzzy-match";
 import { Code, CodeBracketsSquare, GitCompare, KeyCommand, NumberedListLeft, Page, Search } from "~/ui/icons";
 import { Spinner } from "~/ui/marks";
@@ -166,7 +167,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
     if (it.confirm && asking !== it.id) return setAsking(it.id);
     if (!it.keepsOpen) close();
     const id = it.remember ?? it.id;
-    if (!isPassing(id)) remember(id);
+    if (!isPassing(id)) remember(sources.kept, id);
     it.run();
   };
   // Enter goes by the text in the box, not a list drawn for earlier text or from an older answer:
@@ -181,7 +182,7 @@ function PaletteWindow({ mode: opened }: { mode: Opened }) {
   };
   const move = (d: number) => {
     if (!items.length) return;
-    const next = (active + d + items.length) % items.length;
+    const next = roundFrom(items.length, active, d);
     point(next);
     document.getElementById(`palette-${next}`)?.scrollIntoView({ block: "nearest" });
   };

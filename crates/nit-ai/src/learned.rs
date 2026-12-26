@@ -9,7 +9,9 @@ use std::path::Path;
 use nit_app::store::Dismissal;
 use nit_app::types::{Draft, Severity};
 
-use crate::coreview::xml;
+use crate::prompt::xml;
+use crate::schema::{CommentLabel, STRUCTURE};
+use nit_app::types::FindingKind;
 
 /// What the co-review prompt says about [`prompt_block`], appended to its instructions.
 pub const INSTRUCTION: &str = "The reviewer dismissed findings like those in <dismissed-before> before: raise one of those kinds only when it is clearly a bug.";
@@ -19,33 +21,17 @@ const LINES: usize = 8;
 const GISTS: usize = 3;
 const GIST_CHARS: usize = 140;
 
-const LABELS: [&str; 6] = [
-    "blocking",
-    "issue",
-    "suggestion",
-    "question",
-    "nitpick",
-    "nit",
-];
-
 /// A deleted draft as a dismissal, when it was still a proposal: one the reviewer accepted is
 /// theirs, and deleting it later says nothing about co-review.
 #[must_use]
 pub fn dismissal(d: &Draft, at: i64) -> Option<Dismissal> {
     let proposal = d.proposal.as_ref()?;
-    let (label, rest) = d
-        .body
-        .split_once(':')
-        .map(|(l, rest)| (l.trim().to_ascii_lowercase(), rest))
-        .filter(|(l, _)| LABELS.contains(&l.as_str()))
-        .map_or_else(|| (String::new(), d.body.as_str()), |(l, r)| (l, r));
+    let (label, rest) = CommentLabel::split(&d.body);
     // A comment on how the change is built is learned apart from the bugs.
-    let label = if proposal.kind.as_deref() == Some("structure") {
-        "structure".into()
-    } else if label == "nitpick" {
-        "nit".into()
+    let label = if proposal.kind == Some(FindingKind::Structure) {
+        STRUCTURE.to_owned()
     } else {
-        label
+        label.map_or_else(String::new, |l| l.word().to_owned())
     };
     let path = Path::new(&d.path);
     let file_kind = path.extension().map_or_else(
@@ -112,13 +98,8 @@ pub fn summary(dismissals: &[Dismissal]) -> Vec<String> {
 fn line(label: &str, severity: &str, group: &[&Dismissal]) -> String {
     let n = group.len();
     let kind = match label {
-        "blocking" => "blocking issue",
-        "issue" => "issue",
-        "suggestion" => "suggestion",
-        "question" => "question",
-        "nit" => "nitpick",
-        "structure" => "structure comment",
-        _ => "finding",
+        STRUCTURE => "structure comment",
+        other => CommentLabel::named(other).map_or("finding", CommentLabel::noun),
     };
     let plural = if n == 1 { "" } else { "s" };
     let severity = if severity == "important" {
@@ -183,32 +164,17 @@ pub fn prompt_block(summary_lines: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nit_app::types::{Proposal, Side, Verdict};
+    use nit_app::types::{Place, Proposal, Side, Verdict};
 
     fn proposed(path: &str, body: &str, severity: Severity) -> Draft {
-        Draft {
-            replies: Vec::new(),
-            id: "d1".into(),
+        let at = Place {
             path: path.into(),
             side: Side::Additions,
             start: 1,
             end: 1,
-            body: body.into(),
-            suggestion: None,
-            anchor: Vec::new(),
-            reply_to: None,
-            proposal: Some(Proposal {
-                verdict: Verdict::Confirmed,
-                severity,
-                trigger: None,
-                evidence: Vec::new(),
-                guideline: None,
-                kind: None,
-                dismissed: false,
-            }),
-            created_at: 1,
-            updated_at: 1,
-        }
+        };
+        let proposal = Proposal::new(Verdict::Confirmed, severity);
+        Draft::proposed(at, Vec::new(), body.into(), proposal)
     }
 
     fn dismissed(label: &str, severity: &str, gist: &str, file_kind: &str) -> Dismissal {
@@ -263,7 +229,7 @@ mod tests {
             Severity::Nit,
         );
         if let Some(p) = d.proposal.as_mut() {
-            p.kind = Some("structure".into());
+            p.kind = Some(FindingKind::Structure);
         }
         let learned = dismissal(&d, 5).unwrap();
         assert_eq!(learned.label, "structure");

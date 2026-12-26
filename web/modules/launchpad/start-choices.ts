@@ -1,6 +1,7 @@
 import { msOf } from "~/shared/lib/date";
-import type { WaitingPullRequest } from "~/shared/server/api";
-import type { Bases, Commit, CommitSize } from "~/shared/server/types";
+import { shortSha } from "~/shared/lib/words";
+import type { Bases, WaitingPullRequest } from "~/shared/server/nit";
+import type { Commit, CommitSize } from "~/shared/server/repo";
 import { fuzzyMatch } from "~/ui/fuzzy-match";
 
 /** Something to review from here. `target` is what nit opens it by: a branch, a commit or a number. */
@@ -40,7 +41,7 @@ export function startChoices(
       (c): Choice => ({
         target: c.sha,
         group: "Latest commits",
-        name: c.sha.slice(0, 7),
+        name: shortSha(c.sha),
         title: c.subject,
         at: c.at,
         change: sizes[c.sha],

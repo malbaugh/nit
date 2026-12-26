@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { RecentReview, Waiting } from "~/shared/server/api";
+import type { RecentReview, Waiting } from "~/shared/server/nit";
 import { changes } from "./entries";
 
 const review = (id: string, files: number) =>

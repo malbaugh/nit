@@ -1,15 +1,17 @@
+import { openDocs } from "@docs/toc";
 import { useHotkeys } from "@tanstack/react-hotkeys";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { openDocs } from "~/modules/docs/toc";
 import { ErrorScreen } from "~/modules/report/ui/ErrorScreen";
 import { useUpdateProgress } from "~/modules/updates/ui/UpdateBadge";
 import { IUpdateService } from "~/modules/updates/update-service";
 import { disposableTimeout } from "~/shared/lib/async";
+import { ago } from "~/shared/lib/date";
 import { noop } from "~/shared/lib/lifecycle";
 import { reasonOf } from "~/shared/server/answers";
-import { api, type RecentReview } from "~/shared/server/api";
+import { api } from "~/shared/server/api";
+import type { RecentReview } from "~/shared/server/nit";
 import { aboutQuery, launchpadQuery, reviewMapQuery, waitingQuery } from "~/shared/server/query";
 import { ILoginOfferService } from "~/shared/services/login-offer-service";
 import { IClipboardService, INotificationService } from "~/shared/services/notification-service";
@@ -18,7 +20,6 @@ import { Button, ButtonKey, IconButton } from "~/ui/Button";
 import { EmptyState } from "~/ui/EmptyState";
 import { Field } from "~/ui/Field";
 import { Archive, GitPullRequest, Inbox, Refresh, Search, Undo } from "~/ui/icons";
-import { keyLabel } from "~/ui/keys";
 import { Loader } from "~/ui/Loader";
 import { FRAME, PANEL, WINDOW } from "~/ui/marks";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
@@ -29,7 +30,6 @@ import { EntryRow, Group } from "./ListRows";
 import { useOpening } from "./open-review";
 import { Peek } from "./Peek";
 import { nameOf, Places } from "./Places";
-import { ago } from "./rows";
 
 const route = getRouteApi("/");
 
@@ -410,7 +410,7 @@ export function Launchpad() {
         <Loader steps={opening.steps} since={opening.since}>
           <span className="loader-way">
             <Button tone="ghost" onClick={leave}>
-              Back to the list <ButtonKey>{keyLabel("Escape")}</ButtonKey>
+              Back to the list <ButtonKey k="Escape" />
             </Button>
           </span>
         </Loader>
@@ -452,8 +452,7 @@ function ListHeader({
 }) {
   const waiting = useQuery(waitingQuery);
   const failed = waiting.data?.failed ?? [];
-  const read = waiting.dataUpdatedAt && !failed.length ? ago(waiting.dataUpdatedAt) : null;
-  const when = read === "now" ? "just now" : `${read} ago`;
+  const when = waiting.dataUpdatedAt && !failed.length ? ago(waiting.dataUpdatedAt) : null;
   return (
     <header className="flex h-11 shrink-0 items-center gap-3 pr-3 pl-4.5 @max-[720px]/frame:px-2">
       <h2 className="min-w-0 truncate text-body font-medium text-ink @max-[720px]/frame:sr-only">{title}</h2>
@@ -484,7 +483,7 @@ function ListHeader({
           className="w-60 min-w-0 @max-[720px]/frame:flex-1"
         />
         <IconButton
-          label={read ? `Refresh · read ${when}` : "Refresh"}
+          label={when ? `Refresh · read ${when}` : "Refresh"}
           keys="r"
           loading={isRefreshing}
           onClick={() => void refresh()}

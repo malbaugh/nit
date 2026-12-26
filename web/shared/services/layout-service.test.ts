@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
+import { onTestClock, wait } from "../lib/test-clock";
 import { Store } from "../state/service";
 import {
   DEFAULT_WIDTHS,
@@ -10,7 +11,7 @@ import {
   type SavedLayout,
 } from "./layout-service";
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+onTestClock();
 
 function setUp(windowWidth = 1600) {
   const store = new Store<LayoutSlice>({

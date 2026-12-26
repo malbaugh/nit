@@ -1,9 +1,6 @@
-//! The code-intelligence seam: exact definitions, references and outlines when a language server
-//! can give them, nit's own tree-sitter engine when it cannot. Every answer says where it came
-//! from, and "not ready" is an answer of its own, so a server still loading a project is never
-//! taken to mean "nothing found".
+//! What a language server answers: places, and "not ready" as an answer of its own, so a server
+//! still loading a project is never taken to mean "nothing found".
 
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 /// A place in the review's checkout: a path relative to its root, a 1-based line and a 0-based
@@ -31,25 +28,6 @@ impl Place {
     }
 }
 
-/// One entry of a file's outline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutlineSymbol {
-    pub name: String,
-    pub kind: String,
-    pub line: u32,
-    pub end_line: u32,
-    pub name_line: u32,
-    pub name_col: u32,
-}
-
-/// Which provider answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Source {
-    Lsp,
-    TreeSitter,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer<T> {
     Found(T),
@@ -61,39 +39,69 @@ pub enum Answer<T> {
     Unavailable(String),
 }
 
-/// Whether a provider can run here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IntelProbe {
-    pub installed: bool,
-    pub version: Option<String>,
-    pub note: Option<String>,
+impl<T> From<Result<T, Unanswered>> for Answer<T> {
+    fn from(asked: Result<T, Unanswered>) -> Self {
+        match asked {
+            Ok(found) => Self::Found(found),
+            Err(Unanswered::NotReady) => Self::NotReady,
+            Err(Unanswered::Unavailable(why)) => Self::Unavailable(why),
+        }
+    }
 }
 
-#[async_trait]
-pub trait CodeIntel: Send + Sync {
-    fn source(&self) -> Source;
-    /// Never fails: a failure is a probe state.
-    async fn probe(&self) -> IntelProbe;
-    /// Where the identifier at `line`:`col` of `path` (new side) is defined.
-    async fn definition(&self, path: &str, line: u32, col: u32) -> Answer<Vec<Place>>;
-    /// Where it is used, its declaration included.
-    async fn references(&self, path: &str, line: u32, col: u32) -> Answer<Vec<Place>>;
-    async fn document_symbols(&self, path: &str) -> Answer<Vec<OutlineSymbol>>;
-    /// What is known about the identifier there (its type, its docs) as Markdown, or `None` when
-    /// there is nothing to say. Only a language server knows; a provider without one says so.
-    async fn hover(&self, _path: &str, _line: u32, _col: u32) -> Answer<Option<String>> {
-        Answer::Unavailable("no hover from this provider".into())
+/// Why a server gave no answer: [`Answer`] without its `Found`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    /// Starting, loading, busy with a change in the project, or past the deadline: ask again
+    /// soon.
+    NotReady,
+    Unavailable(String),
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotReady => f.write_str("no answer in time"),
+            Self::Unavailable(why) => f.write_str(why),
+        }
     }
-    /// Where the type of the identifier there is defined.
-    async fn type_definition(&self, _path: &str, _line: u32, _col: u32) -> Answer<Vec<Place>> {
-        Answer::Unavailable("no type definitions from this provider".into())
+}
+
+/// A server busy with a change in the project (`ContentModified`, which rust-analyzer sends
+/// while it indexes, or `ServerCancelled`) is not ready, not unable.
+impl From<async_lsp::Error> for Unanswered {
+    fn from(error: async_lsp::Error) -> Self {
+        use async_lsp::ErrorCode;
+        match error {
+            async_lsp::Error::Response(r)
+                if r.code == ErrorCode::CONTENT_MODIFIED
+                    || r.code == ErrorCode::SERVER_CANCELLED =>
+            {
+                Self::NotReady
+            }
+            other => Self::Unavailable(other.to_string()),
+        }
     }
-    /// What implements the interface, trait or method there.
-    async fn implementations(&self, _path: &str, _line: u32, _col: u32) -> Answer<Vec<Place>> {
-        Answer::Unavailable("no implementations from this provider".into())
-    }
-    /// Where the function there is called from: each call.
-    async fn incoming_calls(&self, _path: &str, _line: u32, _col: u32) -> Answer<Vec<Place>> {
-        Answer::Unavailable("no callers from this provider".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_lsp::{ErrorCode, ResponseError};
+
+    #[test]
+    fn a_busy_server_is_not_ready_and_any_other_error_is_unavailable() {
+        let refused =
+            |code| Unanswered::from(async_lsp::Error::Response(ResponseError::new(code, "no")));
+        assert_eq!(refused(ErrorCode::CONTENT_MODIFIED), Unanswered::NotReady);
+        assert_eq!(refused(ErrorCode::SERVER_CANCELLED), Unanswered::NotReady);
+        assert!(matches!(
+            refused(ErrorCode::METHOD_NOT_FOUND),
+            Unanswered::Unavailable(_)
+        ));
+        assert!(matches!(
+            Unanswered::from(async_lsp::Error::Eof),
+            Unanswered::Unavailable(_)
+        ));
     }
 }

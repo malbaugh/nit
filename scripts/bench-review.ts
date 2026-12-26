@@ -1,17 +1,17 @@
 // Times opening a big review: makes a repository whose branch changes N files (two one-line
-// edits each), starts a scratch nit on its own port and data folder, and times /api/review.
+// edits each), starts a scratch nit (the browser tests' startNit), and times /api/review.
 //
 //   mise bench:review [--files 1000,10000] [--calls 3] [--dir <folder for the repositories>]
-//                     [--port 5599] [--nit <a nit built with debug assertions>]
+//                     [--nit <a nit built with debug assertions>]
 //
 // The repositories are kept between runs (made once per size). The user's nit is never touched:
-// the scratch one has its own NIT_DATA_DIR, XDG_CONFIG_HOME, NIT_KEYCHAIN_DIR and port. It is an
-// optimised build with debug assertions on (built here unless --nit names one): without them nit
-// ignores NIT_KEYCHAIN_DIR and reads your real keychain.
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+// the scratch one has its own home, data, settings, keychain and a free port. It is an optimised
+// build with debug assertions on (built here unless --nit names one).
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { startNit } from "../e2e/nit.ts";
 
 const arg = (name: string, fallback: string) => {
   const at = process.argv.indexOf(`--${name}`);
@@ -37,7 +37,6 @@ function build() {
   if (built.status !== 0) process.exit(built.status ?? 1);
   return join(target, "local", "nit");
 }
-const port = arg("port", "5599");
 
 const FOLDER = 200;
 // Some of the files are what a review sets aside or follows: tests, generated files, files whose
@@ -88,44 +87,26 @@ function repository(count: number) {
 }
 
 async function timeReview(repo: string) {
-  const data = mkdtempSync(join(tmpdir(), "nit-bench-data-"));
-  const env = {
-    ...process.env,
-    NIT_DATA_DIR: data,
-    XDG_CONFIG_HOME: join(data, "config"),
-    NIT_KEYCHAIN_DIR: join(data, "keychain"),
-    NIT_PORT: port,
-    NIT_NO_OPEN: "1",
-    NIT_NO_UPDATE_CHECK: "1",
-  };
-  const child = spawn(nit, ["main"], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
-  let printed = "";
-  const link = await new Promise<string>((ok, fail) => {
-    const look = (chunk: Buffer) => {
-      printed += chunk.toString();
-      const found = printed.match(/http:\/\/\S+\/auth\/\S+/);
-      if (found) ok(found[0]);
-    };
-    child.stdout.on("data", look);
-    child.stderr.on("data", look);
-    setTimeout(() => fail(new Error(`no link from nit:\n${printed}`)), 60_000);
-  });
-  const jar = join(data, "cookies");
-  // The link signs this "browser" in, then sends it to the review.
-  spawnSync("curl", ["-q", "-s", "-o", "/dev/null", "-c", jar, "-b", jar, "-L", link]);
-  const url = new URL(link);
-  const review = `${url.origin}${url.searchParams.get("to")}api/review`;
-  const times: string[] = [];
-  for (let i = 0; i < calls; i++) {
-    const run = spawnSync("curl", ["-q", "-s", "-b", jar, "-o", "/dev/null", "-w", "%{time_total} %{size_download}", review]);
-    const [seconds, bytes] = run.stdout.toString().split(" ");
-    times.push(`${Number(seconds).toFixed(2)}s`);
-    if (i === calls - 1) times.push(`${(Number(bytes) / 1e6).toFixed(1)} MB`);
+  // The repositories have no remote, so nothing asks this GitHub anything.
+  const scratch = await startNit("http://127.0.0.1:9", { binary: nit });
+  try {
+    const link = scratch.review({ dir: repo });
+    const jar = join(scratch.home, "cookies");
+    // The link signs this "browser" in, then sends it to the review.
+    spawnSync("curl", ["-q", "-s", "-o", "/dev/null", "-c", jar, "-b", jar, "-L", link]);
+    const url = new URL(link);
+    const review = `${url.origin}${url.searchParams.get("to")}api/review`;
+    const times: string[] = [];
+    for (let i = 0; i < calls; i++) {
+      const run = spawnSync("curl", ["-q", "-s", "-b", jar, "-o", "/dev/null", "-w", "%{time_total} %{size_download}", review]);
+      const [seconds, bytes] = run.stdout.toString().split(" ");
+      times.push(`${Number(seconds).toFixed(2)}s`);
+      if (i === calls - 1) times.push(`${(Number(bytes) / 1e6).toFixed(1)} MB`);
+    }
+    return times;
+  } finally {
+    scratch.stop();
   }
-  spawnSync(nit, ["stop"], { env, stdio: "ignore" });
-  child.kill();
-  rmSync(data, { recursive: true, force: true });
-  return times;
 }
 
 for (const count of sizes) {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import type { GitHubState, Thread } from "~/shared/server/types";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import type { GitHubState, Thread } from "~/shared/server/github";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import { Store } from "~/shared/state/service";
 import { type GitHubApi, GitHubService, type GitHubSlice } from "./github-service";
 
@@ -9,8 +10,7 @@ const thread = (id: string, resolved = false) =>
 const ready = (threads: Thread[]) => ({ status: "ready", viewer: "me", threads }) as unknown as GitHubState;
 
 function setUp(resolve: () => Promise<unknown>, github = async () => ready([])) {
-  const toasts: string[] = [];
-  const manager = { add: (t: { title: string }) => void toasts.push(t.title) } as unknown as ToastManager;
+  const { manager, toasts } = fakeToasts();
   const store = new Store<GitHubSlice>({ github: ready([thread("t1")]), freshComments: new Set() });
   const api = {
     github,
@@ -32,7 +32,7 @@ test("resolving shows at once and goes back, with the reason, when GitHub refuse
   expect(resolvedOf(store)).toBe(true);
   await resolving;
   expect(resolvedOf(store)).toBe(false);
-  expect(toasts).toEqual(["not allowed"]);
+  expect(toasts.map((t) => [t.title, t.description])).toEqual([["GitHub didn't accept that", "not allowed"]]);
 });
 
 test("a load answered after a resolve or a newer load is dropped", async () => {

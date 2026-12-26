@@ -133,11 +133,11 @@ impl Connected {
         }
         self.visible = visible;
         if visible {
-            self.review.visible.fetch_add(1, Ordering::SeqCst);
+            self.review.watched.visible.fetch_add(1, Ordering::SeqCst);
         } else {
-            self.review.visible.fetch_sub(1, Ordering::SeqCst);
+            self.review.watched.visible.fetch_sub(1, Ordering::SeqCst);
         }
-        crate::watch::on_visibility(&self.review);
+        super::watch::on_visibility(&self.review);
     }
 }
 
@@ -171,11 +171,13 @@ pub(super) async fn follow(s: Shared, mut socket: WebSocket) {
     }
     let (offer, mut updates) = nit_app::upgrade::listen();
     let hello = LiveEvent::Hello {
-        version: crate::app::VERSION.to_owned(),
-        build: crate::daemon::build(),
+        version: crate::this_nit::VERSION.to_owned(),
+        build: crate::this_nit::build(),
     };
     let first = std::iter::once(hello)
         .chain(s.agent.replay())
+        // Said while this page was on its way: it won't be said again.
+        .chain(lock(&s.watched.page).told.clone())
         .filter_map(|e| serde_json::to_string(&e).ok())
         .chain(offer);
     for line in first {

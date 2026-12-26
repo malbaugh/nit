@@ -11,7 +11,7 @@ import {
   usePendingCount,
   useTroubles,
 } from "~/modules/pull-request/ui/ReviewSubmit";
-import { baseName, otherThanPullRequest, UNCOMMITTED } from "~/modules/review/base-service";
+import { baseName, otherThanPullRequest, UNCOMMITTED } from "~/modules/review/base";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { StaleBar } from "~/modules/review/ui/StaleBar";
 import { SettingsButton } from "~/modules/settings/ui/SettingsEntry";
@@ -19,17 +19,16 @@ import { pageReview } from "~/shared/server/api";
 import { commitsQuery, waitingQuery } from "~/shared/server/query";
 import { ownerAvatar } from "~/shared/services/host-links";
 import { ILayoutService, isFilesPanelShown } from "~/shared/services/layout-service";
-import { type Page, pageOf, showPage, showPane, toggleRightPane } from "~/shared/sheets";
-import { lastSeen } from "~/shared/state/last-seen";
+import { isRightPaneShown, openToSubmit, placeToSubmit, showPage, toggleRightPane } from "~/shared/sheets";
+import { useLastSeen } from "~/shared/state/last-seen";
 import { useService } from "~/shared/state/service";
-import { setState, useStore } from "~/shared/state/state";
+import { type Page, readyGitHub, setState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { Code, GitCommit, Page as PageIcon, Search, Send, SidebarCollapse } from "~/ui/icons";
 import { POPUP } from "~/ui/Menu";
 import { Skeleton } from "~/ui/marks";
 import { Tabs } from "~/ui/Tabs";
 import { Kbd, Tooltip } from "~/ui/Tooltip";
-import { useRightPaneShown } from "./SidePanes";
 
 /**
  * The window's top: whose code this is, the pages of the review, and the one thing a review ends
@@ -39,6 +38,7 @@ import { useRightPaneShown } from "./SidePanes";
  * something to submit) isn't drawn before it: it would be drawn in one place and then in another.
  */
 export function TitleBar() {
+  const lastSeen = useLastSeen();
   const isUnknown = useStore((s) => s.data === null) && !lastSeen;
   const unknown = isUnknown ? "invisible" : "";
   const beside = useStore((s) => (isFilesPanelShown(s) && !s.narrow ? s.widths.files : null));
@@ -78,6 +78,7 @@ export function TitleBar() {
 
 /** The branch, and what it is compared with. */
 function Compared() {
+  const lastSeen = useLastSeen();
   const branch = useStore((s) => s.data?.branch ?? lastSeen?.branch);
   const base = useStore((s) => s.data?.base ?? lastSeen?.base);
   // On the base itself there is one name to say, and it is the one to press for another base.
@@ -100,10 +101,11 @@ function Compared() {
 
 /** The review's pages, each with how much is on it. */
 function Pages() {
+  const lastSeen = useLastSeen();
   const navigation = useService(INavigationService);
   const loading = useStore((s) => s.data === null);
   const count = useStore((s) => (s.data ? s.files.length : lastSeen?.files));
-  const page = useStore(pageOf);
+  const page = useStore((s) => s.page);
   const rev = useStore((s) => s.rev);
   const read = useQuery({ ...commitsQuery(rev), enabled: !loading, placeholderData: keepPreviousData }).data;
   // Until they are read, as many as you last saw, so the count doesn't pop in.
@@ -130,7 +132,7 @@ function Pages() {
 function PaneButtons() {
   const layout = useService(ILayoutService);
   const left = useStore(isFilesPanelShown);
-  const right = useRightPaneShown();
+  const right = useStore(isRightPaneShown);
   return (
     <>
       {/* The search field's place in a window too narrow for it. */}
@@ -141,7 +143,7 @@ function PaneButtons() {
       </span>
       <IconButton
         label={left ? "Hide the left pane" : "Show the left pane"}
-        keys={"Mod+\\"}
+        action="sidebar"
         aria-pressed={left}
         onClick={() => layout.showPanel("files")}
       >
@@ -149,7 +151,7 @@ function PaneButtons() {
       </IconButton>
       <IconButton
         label={right ? "Hide the right pane" : "Show the right pane"}
-        keys="O"
+        action="outline"
         aria-pressed={right}
         onClick={toggleRightPane}
       >
@@ -179,19 +181,17 @@ function Face({
 
 /** Ends a review: the summary, the verdict and Submit, in a box that hangs from its button and covers no page. */
 export function SubmitReview() {
-  const gh = useStore((s) => (s.github?.status === "ready" ? s.github : null));
+  const lastSeen = useLastSeen();
+  const gh = useStore(readyGitHub);
   const pending = usePendingCount();
   const isAwaited = useStore((s) => (s.data ? !s.github && !!s.data.web?.pr : !lastSeen));
-  // Asked for before GitHub answered. A pull request nit couldn't read: its page says why. A branch
-  // without one has your comments, which the same keys open once that is known.
-  const isRefused = useStore((s) => s.submitOpen && !!s.github && s.github.status !== "ready");
-  const isUnread = useStore((s) => !!s.data?.web?.pr || (s.github?.status === "unavailable" && !!s.github.unanswered));
+  // Asked for before GitHub answered, which then said there is no review to submit there.
+  const isRefused = useStore((s) => s.submitOpen && placeToSubmit(s) !== "box");
   useEffect(() => {
     if (!isRefused) return;
     setState({ submitOpen: false });
-    if (isUnread) showPage("overview");
-    else showPane("comments");
-  }, [isRefused, isUnread]);
+    openToSubmit();
+  }, [isRefused]);
   // Its pull request is on the way: the place is kept, so the tools beside it don't move for it.
   // Nor is it drawn before the review it ends, the first time that is opened.
   if (!gh || isAwaited) return isAwaited ? <Face pending={pending} className="invisible" disabled /> : null;
@@ -204,10 +204,7 @@ function SubmitBox({ gh, pending }: { gh: Parameters<typeof useTroubles>[0]; pen
   const found = useTroubles(gh);
   return (
     <Popover.Root open={open} onOpenChange={(submitOpen) => setState({ submitOpen })}>
-      <Tooltip
-        label={found.length ? found.join(" · ") : "Your summary, verdict and pending comments"}
-        keys="Mod+Shift+Enter"
-      >
+      <Tooltip label={found.length ? found.join(" · ") : "Your summary, verdict and pending comments"} action="review">
         <Popover.Trigger render={(props) => <Face {...props} pending={pending} />} />
       </Tooltip>
       <Popover.Portal>
@@ -235,6 +232,7 @@ function SubmitBox({ gh, pending }: { gh: Parameters<typeof useTroubles>[0]; pen
  * that isn't its pull request's, it says so. `alone`: the branch is its own base, named once.
  */
 export function BaseButton({ alone = false }: { alone?: boolean }) {
+  const lastSeen = useLastSeen();
   const base = useStore((s) => s.data?.base ?? lastSeen?.base);
   const own = useStore(otherThanPullRequest);
   if (!base) return null;
@@ -248,7 +246,7 @@ export function BaseButton({ alone = false }: { alone?: boolean }) {
   return (
     <>
       {uncommitted || alone ? null : <span className="shrink-0 text-caption text-ink-3">into</span>}
-      <Tooltip label={label} keys="g b">
+      <Tooltip label={label} action="change-base">
         <button
           type="button"
           aria-label={label}
@@ -279,7 +277,7 @@ export function BaseButton({ alone = false }: { alone?: boolean }) {
  */
 export function HomeLink() {
   // Compared with another base, this page is another review of the same pull request.
-  const url = useStore((s) => (s.github?.status === "ready" ? s.github.pr.url : null));
+  const url = useStore((s) => readyGitHub(s)?.pr.url ?? null);
   const waiting = useQuery(waitingQuery).data;
   const elsewhere = [...(waiting?.pullRequests ?? []), ...(waiting?.changed ?? [])].filter(
     (pr) => pr.review !== pageReview && pr.url !== url,

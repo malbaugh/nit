@@ -1,4 +1,5 @@
-import type { ConflictFile, ConflictSide, Conflicts } from "~/shared/server/types";
+import type { ConflictFile, Conflicts } from "~/shared/server/nit";
+import type { ConflictSide } from "~/shared/server/repo";
 import type { ConflictPick } from "~/shared/state/state";
 import { isRegion, type regionsOf } from "./session";
 

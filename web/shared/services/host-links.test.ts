@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { HostWeb } from "../server/types";
+import type { HostWeb } from "../server/wire";
 import { bookmarklet, changeLink, diffLink, fileLink, hostName, nitLink, ownerAvatar } from "./host-links";
 
 const on = (kind: HostWeb["kind"], host: string, more: Partial<HostWeb> = {}): HostWeb => ({

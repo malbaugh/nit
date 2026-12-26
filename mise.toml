@@ -6,7 +6,8 @@ min_version = "2026.9.2"
 
 [tools]
 bun = "1.4.4"
-# The same version rust-toolchain.toml pins, which cargo and CI read: keep the two in step.
+# The same version rust-toolchain.toml pins, which cargo and CI read: scripts/rust-version.test.ts
+# checks this, mise.ci.toml and crates/Cargo.toml against it.
 # mr_boxington runs cargo through mbx, a shared cache of compiled crates
 # (https://mr-boxington.jdx.dev): a new worktree or a clean build restores its dependencies
 # instead of compiling them. Pull request checks turn it off with mise.ci.toml.
@@ -20,11 +21,17 @@ run = ["bun install --frozen-lockfile", "touch node_modules/.mise-installed"]
 sources = ["package.json", "bun.lock"]
 outputs = ["node_modules/.mise-installed"]
 
+[tasks."install:e2e"]
+description = "The browser tests' dependencies, whose types scripts/shots reads too"
+run = ["bun install --frozen-lockfile --cwd e2e", "touch e2e/node_modules/.mise-installed"]
+sources = ["e2e/package.json", "e2e/bun.lock"]
+outputs = ["e2e/node_modules/.mise-installed"]
+
 [tasks."build:ui"]
 description = "Build the page into dist/ui, where the binary embeds it from"
 depends = ["install"]
 run = "bunx --bun vite build"
-sources = ["web/**/*", "vite.config.ts", "bun.lock"]
+sources = ["web/**/*", "docs/toc.ts", "vite.config.ts", "bun.lock"]
 outputs = ["dist/ui/index.html"]
 
 [tasks.dev]
@@ -38,7 +45,7 @@ depends = ["install"]
 run = "bunx --bun vite"
 
 [tasks.docs]
-description = "Write the docs pages into docs/site/src/content/pages, where nit.sidwebworks.com/docs is built from (docs/site/ builds run it themselves): mise docs -- [folder]"
+description = "Write the docs pages into docs/src/content/pages, where nit.sidwebworks.com/docs is built from (docs/ builds run it themselves): mise docs -- [folder]"
 depends = ["install"]
 run = "bun scripts/docs.ts"
 
@@ -67,15 +74,15 @@ depends = ["install"]
 run = ["cargo test --manifest-path crates/Cargo.toml", "bun test"]
 
 [tasks.e2e]
-description = "The browser tests: a debug nit and a stand-in GitHub for each worker, Chromium through e2e (e2e/README.md): mise e2e -- [folder or file]"
+description = "The browser tests: a debug nit and a stand-in GitHub for each worker, Chromium through Playwright (e2e/README.md): mise e2e -- [folder or file]"
 depends = ["build:ui"]
 dir = "e2e"
-# The runner sends usage data unless told not to.
 run = """
 bun install --frozen-lockfile
 bun ../node_modules/typescript/bin/tsc --noEmit -p .
 cargo build --manifest-path ../crates/Cargo.toml -p nit
-E2E_TELEMETRY_DISABLED=1 bunx e2e run "$@"
+bunx --bun playwright install chromium
+bunx --bun playwright test "$@"
 """
 
 [tasks.check]
@@ -85,11 +92,13 @@ run = [{ task = "lint" }]
 
 [tasks.lint]
 description = "Format, lints and types"
+depends = ["install", "install:e2e"]
 run = [
   "cargo fmt --manifest-path crates/Cargo.toml --check",
   "cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings",
   "bunx tsc --noEmit",
-  "bunx biome check web e2e scripts vite.config.ts",
+  "bunx tsc --noEmit -p e2e",
+  "bunx biome check web e2e scripts docs vite.config.ts",
   "bun scripts/languages.ts --check",
   "bun scripts/layers.ts --check",
   "bun scripts/compiler.ts",
@@ -153,16 +162,16 @@ description = "Time opening a review of 40 to 100,000 changed files on generated
 run = "bun scripts/bench-review.ts"
 
 [tasks."site:dev"]
-description = "nit.sidwebworks.com (docs/site/): its page and docs, with hot reload"
-dir = "docs/site"
+description = "nit.sidwebworks.com (docs/): its page and docs, with hot reload"
+dir = "docs"
 run = ["bun install --frozen-lockfile", "bun run dev"]
 
 [tasks."site:build"]
-description = "Build nit.sidwebworks.com (docs/site/) into docs/site/dist"
-dir = "docs/site"
+description = "Build nit.sidwebworks.com (docs/) into docs/dist"
+dir = "docs"
 run = ["bun install --frozen-lockfile", "bun run build"]
 
 [tasks."site:deploy"]
 description = "Build nit.sidwebworks.com and put it live on Cloudflare"
-dir = "docs/site"
+dir = "docs"
 run = ["bun install --frozen-lockfile", "bun run deploy"]

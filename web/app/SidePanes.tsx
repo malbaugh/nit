@@ -7,10 +7,10 @@ import { PeoplePane } from "~/modules/people/ui/People";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { SearchList } from "~/modules/search/ui/Search";
 import { OutlinePanel } from "~/modules/symbols/ui/Outline";
-import { DEFAULT_WIDTHS, ILayoutService } from "~/shared/services/layout-service";
-import { isRightPaneShown, type Pane, pageOf, paneOf, showPane } from "~/shared/sheets";
+import { DEFAULT_WIDTHS, ILayoutService, MIN_PANEL_WIDTH_PX } from "~/shared/services/layout-service";
+import { type Pane, paneOf, showPane } from "~/shared/sheets";
 import { useService } from "~/shared/state/service";
-import { setState, useStore } from "~/shared/state/state";
+import { readyGitHub, setState, useStore } from "~/shared/state/state";
 import { EmptyLine } from "~/ui/EmptyState";
 import { ChatLines, CodeBracketsSquare, FolderOpen, GitCompare, Search, Sparks, Users } from "~/ui/icons";
 import { Resizer } from "~/ui/Resizer";
@@ -19,10 +19,10 @@ import { PaneHeader } from "~/ui/Tabs";
 /** What the left pane lists. */
 export type FilesView = "changed" | "all" | "search";
 
-export const FILE_VIEWS: { value: FilesView; label: string; icon: React.ReactNode; keys?: string }[] = [
+export const FILE_VIEWS: { value: FilesView; label: string; icon: React.ReactNode; action?: string }[] = [
   { value: "changed", label: "Changed files", icon: <GitCompare /> },
   { value: "all", label: "All files", icon: <FolderOpen /> },
-  { value: "search", label: "Search", icon: <Search />, keys: "Mod+Shift+f" },
+  { value: "search", label: "Search", icon: <Search />, action: "search" },
 ];
 
 export const SIDE_VIEWS: { value: Pane; label: string; icon: React.ReactNode }[] = [
@@ -52,7 +52,7 @@ export function PaneShell({ side, children }: { side: "left" | "right"; children
         edge={edge}
         label={`Resize the ${side} pane`}
         value={width}
-        min={240}
+        min={MIN_PANEL_WIDTH_PX}
         max={layout.getMaxPanelWidth(panel)}
         onChange={(px) => layout.setPanelWidth(panel, px)}
         onReset={() => layout.setPanelWidth(panel, DEFAULT_WIDTHS[panel])}
@@ -95,14 +95,12 @@ export function LeftPane() {
   );
 }
 
-export const useRightPaneShown = () => useStore(isRightPaneShown);
-
 /** What goes with the code: this file's symbols, the review's comments, AI, and who knows the code. */
 export function RightPane() {
   const pane = useStore(paneOf);
-  const hasFile = useStore((s) => pageOf(s) === "files" && (s.files.length > 0 || s.browse !== null));
+  const hasFile = useStore((s) => s.page === "files" && (s.files.length > 0 || s.browse !== null));
   const comments = useStore((s) => {
-    const threads = s.github?.status === "ready" ? s.github.threads.filter((t) => !t.resolved).length : 0;
+    const threads = readyGitHub(s)?.threads.filter((t) => !t.resolved).length ?? 0;
     return threads + s.drafts.filter((d) => !d.proposal).length;
   });
   const views = SIDE_VIEWS.map((v) => (v.value === "comments" ? { ...v, count: comments } : v));
@@ -141,7 +139,7 @@ export function Overlay({ side, children }: { side: "left" | "right"; children: 
         onClick={() =>
           setState({
             overlay: null,
-            ...(side === "right" ? { reviewOpen: false, agentOpen: false, peopleOpen: false } : {}),
+            ...(side === "right" ? { beside: null } : {}),
           })
         }
         className="absolute inset-0 bg-(--veil)"

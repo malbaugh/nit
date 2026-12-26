@@ -1,14 +1,15 @@
 import { Popover } from "@base-ui/react/popover";
 import { INavigationService } from "~/modules/review/navigation-service";
+import { counted } from "~/shared/lib/words";
 import type { TrivyFinding, TrivyScan } from "~/shared/server/answers";
-import type { TrivyVerdict } from "~/shared/server/types";
+import type { TrivyVerdict } from "~/shared/server/wire";
 import { IPreferencesService } from "~/shared/services/preferences-service";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
 import { Button, buttonLook } from "~/ui/Button";
 import { Download, OpenNewWindow, ShieldCheck, ShieldWarning, WarningCircle } from "~/ui/icons";
-import { POPUP } from "~/ui/Menu";
 import { Spinner, statusItem, useAfter } from "~/ui/marks";
+import { PopupCard, PopupTitle, StatusPopup } from "~/ui/StatusPopover";
 import { byVerdict, countOf, ITrivyService, LEVEL_INK, LEVEL_WORDS, verdictOf, verdictsSaid } from "../trivy-service";
 import { VerdictLine } from "./TrivyNote";
 
@@ -34,13 +35,9 @@ export function TrivyStatus() {
         {scan.state === "running" ? <Spinner className="size-3" /> : <Mark scan={scan} />}
         <span className="truncate">{said(scan)}</span>
       </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50">
-          <Popover.Popup className={`flex max-h-[min(480px,70vh)] w-[min(400px,calc(100vw-16px))] flex-col ${POPUP}`}>
-            <Body scan={scan} />
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
+      <StatusPopup className="flex max-h-[min(480px,70vh)] w-[min(400px,calc(100vw-16px))] flex-col">
+        <Body scan={scan} />
+      </StatusPopup>
     </Popover.Root>
   );
 }
@@ -50,9 +47,7 @@ function said(scan: TrivyScan) {
     case "running":
       return "Scanning";
     case "done":
-      return scan.findings.length
-        ? `${scan.findings.length} ${scan.findings.length === 1 ? "finding" : "findings"}`
-        : "No findings";
+      return scan.findings.length ? `${counted(scan.findings.length, "finding")}` : "No findings";
     case "failed":
       return "Trivy failed";
     case "missing":
@@ -144,17 +139,9 @@ function Body({ scan }: { scan: TrivyScan }) {
   }
 }
 
-function Card({ title, detail, children }: { title: string; detail: string; children: React.ReactNode }) {
-  return (
-    <div className="p-3">
-      <Popover.Title className="text-body font-medium text-ink">{title}</Popover.Title>
-      <Popover.Description className="mt-0.5 text-caption text-pretty wrap-anywhere text-ink-2">
-        {detail}
-      </Popover.Description>
-      <div className="mt-3 flex items-center justify-end gap-1.5">{children}</div>
-    </div>
-  );
-}
+const Card = (card: { title: string; detail: string; children: React.ReactNode }) => (
+  <PopupCard className="p-3" {...card} />
+);
 
 function Findings({ scan, again }: { scan: TrivyScan; again: React.ReactNode }) {
   const verdicts = useStore((s) => s.data?.coreview?.trivy);
@@ -163,9 +150,7 @@ function Findings({ scan, again }: { scan: TrivyScan; again: React.ReactNode }) 
   return (
     <>
       <div className="shrink-0 px-3 pt-3 pb-2">
-        <Popover.Title className="text-body font-medium text-ink">
-          {scan.findings.length ? countOf(scan.findings) : "Nothing found in the changed files"}
-        </Popover.Title>
+        <PopupTitle>{scan.findings.length ? countOf(scan.findings) : "Nothing found in the changed files"}</PopupTitle>
         {judged || elsewhere ? (
           <Popover.Description className="mt-0.5 text-caption text-ink-3">
             {[judged, elsewhere].filter(Boolean).join(" · ")}

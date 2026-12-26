@@ -3,43 +3,41 @@
 //! The work behind them is `nit-ai`; here is what it reads from this review ([`Engine`]) and how
 //! the page hears a refusal.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
 use axum::body::Body;
-use axum::extract::{Path as UrlPath, Query, Request, State};
-use axum::http::header;
+use axum::extract::{Path as UrlPath, Request, State};
+use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use crate::server::{coreview_key, fail, guide_key, internal, ok, ApiResult, AppState};
-use nit_ai::coreview::{
-    ask_prompt, file_diff, findings_schema, guide_prompt, guide_schema, lens, part_prompts, parts,
-    review_block, test_gaps, AskAt, Asked, Tested, ASK_INSTRUCTIONS, GUIDE_INSTRUCTIONS,
-    REVIEW_INSTRUCTIONS,
-};
-use nit_ai::guidelines::{changed_paths, guidelines_block, is_guideline_file, load_guidelines};
+use nit_ai::coreview::account::{test_gaps, Tested};
+use nit_ai::coreview::prompt::{review_block, Asked};
+use nit_ai::coreview::{part_prompts, parts};
+use nit_ai::guidelines::{guidelines_block, is_guideline_file, load_guidelines};
 use nit_ai::history;
-use nit_ai::jobs::{auth_status, schema_of, setup, Finish, JobRequest, NotStarted, ReviewDone};
-use nit_ai::tools::Engine;
-use nit_ai::tools::{self, Toolset};
-use nit_app::prefs;
+use nit_ai::jobs::ask::{ask_prompt, AskAt};
+use nit_ai::jobs::guide::guide_prompt;
+use nit_ai::jobs::{
+    claude_status, codex_status, setup, Finish, JobRequest, NotStarted, Part, ReviewDone,
+};
+use nit_ai::place::{anchor, read_side, Spot};
+use nit_ai::tools::{self, Engine, Question, Toolset};
+use nit_app::conf::page::prefs_now;
 use nit_app::sync::lock;
-use nit_app::types::{CoReview, Draft, JobKind, LiveEvent, Place, Side};
+use nit_app::types::{CoReview, Draft, Lens, LiveEvent, Place, Side};
+use nit_code::patch::{changed_paths, file_diff, hunk_ranges};
 use nit_repo::git;
 
 #[async_trait]
 impl Engine for AppState {
-    async fn intel(
-        self: Arc<Self>,
-        what: &str,
-        query: HashMap<String, String>,
-    ) -> Result<Value, String> {
-        super::intel(&self, what, query).await
+    async fn intel(self: Arc<Self>, question: Question) -> Result<Value, String> {
+        super::intel(&self, question).await
     }
 
     async fn patch(&self) -> Arc<String> {
@@ -47,25 +45,22 @@ impl Engine for AppState {
     }
 
     async fn github(&self) -> Value {
-        self.github.state(false).await
+        json!(&*self.github.current(false).await)
     }
 
     async fn introduced(&self) -> Value {
         super::intel::introduced(self).await
     }
 
-    async fn trivy(self: Arc<Self>) -> Value {
-        super::trivy::settled(&self)
-            .await
-            .and_then(|scan| serde_json::to_value(scan).ok())
-            .unwrap_or(Value::Null)
+    async fn trivy(self: Arc<Self>) -> Option<nit_app::types::TrivyScan> {
+        super::trivy::settled(&self).await
     }
 
     fn scope(&self) -> (String, String) {
         (self.branch.clone(), self.base.clone())
     }
 
-    async fn grep(&self, query: &str, regex: bool) -> String {
+    async fn grep(&self, query: &str, regex: bool) -> Option<String> {
         self.nav
             .grep_for_agent(query, regex, is_guideline_file)
             .await
@@ -113,7 +108,7 @@ impl Engine for AppState {
 
 /// A pass or job that didn't start, as the page reads it. Locked is 402 with the reason's code
 /// (`locked`) beside the message, so the page can show the Pro state rather than an error.
-fn not_started(e: NotStarted) -> ApiResult {
+pub(super) fn not_started(e: NotStarted) -> ApiResult {
     match e {
         NotStarted::Locked(locked) => Ok((
             axum::http::StatusCode::PAYMENT_REQUIRED,
@@ -124,9 +119,8 @@ fn not_started(e: NotStarted) -> ApiResult {
     }
 }
 
-/// `/api/agent`, `/api/agent/apply`, `/api/agent/job`, `/api/agent/stop`, `/api/agent/undo`,
-/// `/api/agent/changes`, `/api/guide`, `/api/coreview`, `/api/learn`, `/api/ask`, `/api/auth`,
-/// `/api/auth/codex`, `/api/agents` and `/mcp/{token}`.
+/// `/api/agent`, `/api/agent/job`, `/api/agent/stop`, `/api/agent/changes`, `/api/guide`,
+/// `/api/coreview`, `/api/ask` and `/mcp/{token}`.
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
@@ -135,115 +129,80 @@ pub fn routes() -> Router<Arc<AppState>> {
                 |State(s): State<Arc<AppState>>| async move { ok(json!({"run": s.agent.state()})) },
             ),
         )
-        .route("/api/agent/apply", post(apply))
         .route(
             "/api/agent/job",
             get(|State(s): State<Arc<AppState>>| async move { ok(json!({"job": s.agent.job()})) }),
         )
         .route("/api/agent/stop", post(stop))
-        .route("/api/agent/undo", post(undo))
         .route("/api/agent/changes", get(changes))
         .route("/api/guide", post(guide))
         .route("/api/coreview", post(coreview))
-        .route("/api/learn", post(learn))
         .route("/api/ask", post(ask))
-        .route("/api/agents/choices", get(agent_choices))
-        .route("/api/ai/models", get(models))
-        .merge(sign_in_routes())
         .route("/mcp/{token}", any(mcp))
+}
+
+/// `/api/agent/apply`, `/api/agent/undo` and `/api/learn`: what changes the folder under review.
+pub fn writing_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/agent/apply", post(apply))
+        .route("/api/agent/undo", post(undo))
+        .route("/api/learn", post(learn))
 }
 
 /// `/api/auth`, `/api/auth/codex` and `/api/agents`: what this machine has signed in and installed,
 /// the same for every review, so nit's own Settings asks them too (`daemon/settings.rs`).
 pub fn sign_in_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route("/api/auth", get(|| async { ok(auth_status(false).await) }))
+        .route("/api/auth", get(|| async { ok(claude_status().await) }))
         .route("/api/agents", get(|| async { ok(agents()) }))
         .route(
             "/api/auth/codex",
-            get(|| async { ok(auth_status(true).await) }),
+            get(|| async { ok(codex_status().await) }),
         )
-}
-
-/// What another agent lets you choose, asked with no review open: started in `root` (your home).
-///
-/// # Errors
-/// AI is locked (402), or the agent didn't answer (its words, not a failure).
-pub async fn choices_outside(
-    license: &nit_app::license::License,
-    root: &std::path::Path,
-    q: &HashMap<String, String>,
-) -> ApiResult {
-    if let Err(locked) = license.use_ai() {
-        return not_started(NotStarted::Locked(locked));
-    }
-    let shown = q
-        .get("agent")
-        .map(|agent| (agent.as_str(), q.get("command").map_or("", String::as_str)));
-    choices_reply(
-        nit_ai::jobs::acp_choices(root, shown)
-            .await
-            .map_err(NotStarted::Other),
-    )
 }
 
 /// The other agents found on this machine, for Settings to offer by name: each one's id, name
 /// and the command nit starts it with.
-fn agents() -> Value {
+fn agents() -> Vec<KnownAgent> {
     let found = nit_agents::catalog::installed();
-    json!(found
+    found
         .iter()
-        .map(|k| json!({"id": k.id, "name": k.name, "command": k.command().join(" ")}))
-        .collect::<Vec<_>>())
+        .map(|k| KnownAgent {
+            id: k.id.clone(),
+            name: k.name.clone(),
+            command: k.command().join(" "),
+        })
+        .collect()
 }
 
-/// What Settings' other agent lets you choose (its models, how hard it thinks), asked of the
-/// agent itself, started in this review's checkout. `error` instead when it didn't answer: it
-/// is the agent's state, not a failed request. Locked is 402, as for a job. `?agent=&command=`
-/// names the agent Settings shows, which can be ahead of its save.
-async fn agent_choices(State(s): State<Arc<AppState>>, Query(q): super::api::Q) -> ApiResult {
-    let shown = q
-        .get("agent")
-        .map(|agent| (agent.as_str(), q.get("command").map_or("", String::as_str)));
-    choices_reply(s.agent.acp_choices(shown).await)
-}
-
-/// The models Settings → AI lists for `?source=`: a provider's own list on its saved key, or
-/// what an agent says it offers. An answer it couldn't get is said in `error`, with no list.
-async fn models(State(s): State<Arc<AppState>>, Query(q): super::api::Q) -> ApiResult {
-    let source = q.get("source").map_or("", String::as_str);
-    match s.agent.models(source).await {
-        Ok(models) => ok(json!({"models": models})),
-        Err(NotStarted::Other(error)) => ok(json!({"error": error})),
-        Err(locked @ NotStarted::Locked(_)) => not_started(locked),
-    }
-}
-
-fn choices_reply(asked: Result<Vec<nit_agents::acp::Choice>, NotStarted>) -> ApiResult {
-    match asked {
-        Ok(choices) => ok(json!({"choices": choices})),
-        Err(NotStarted::Other(error)) => ok(json!({"error": error})),
-        Err(locked @ NotStarted::Locked(_)) => not_started(locked),
-    }
+/// An agent that speaks ACP and is on this machine's PATH (`/api/agents`).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct KnownAgent {
+    /// Its id in the ACP registry, and in config.toml (`ai.acp.agent`).
+    id: String,
+    name: String,
+    /// What nit starts it with: `opencode acp`.
+    command: String,
 }
 
 /// Where agents reach nit's tools: this review's address on the daemon.
 fn base_url(s: &AppState) -> String {
+    let page = crate::this_nit::review_path(&s.id);
+    // Each run adds `/mcp/<token>` itself.
     format!(
-        "http://127.0.0.1:{}/r/{}",
-        s.port.get().copied().unwrap_or(0),
-        s.id
+        "{}{}",
+        crate::this_nit::loopback(s.port),
+        page.trim_end_matches('/')
     )
 }
 
 /// The open pull request's title and description, when there is one.
 async fn open_pr(s: &AppState) -> (Option<String>, Option<String>) {
-    let gh = s.github.state(false).await;
-    if gh["status"] != "ready" {
-        return (None, None);
-    }
-    let text = |v: &Value| v.as_str().map(str::to_owned);
-    (text(&gh["pr"]["title"]), text(&gh["body"]))
+    let gh = s.github.current(false).await;
+    gh.ready().map_or((None, None), |r| {
+        (Some(r.pr.title.clone()), Some(r.body.clone()))
+    })
 }
 
 pub(super) async fn apply(State(s): State<Arc<AppState>>, Json(body): Json<Value>) -> ApiResult {
@@ -266,10 +225,10 @@ pub(super) async fn apply(State(s): State<Arc<AppState>>, Json(body): Json<Value
     let files = s.files(false).await;
     let patch = files.whole().await;
     // What the pass leaves is nit's own change, once it is over (`watch.rs`).
-    *lock(&s.pass_from) = Some(files.rev().to_owned());
-    let tools = Toolset {
-        patch: Some(patch),
-        guidelines: Some(guidelines.clone()),
+    *lock(&s.watched.pass_from) = Some(files.rev().to_owned());
+    let tools = Toolset::Review {
+        patch,
+        guidelines: guidelines.clone(),
     };
     let setup = setup(None).await;
     match s
@@ -284,7 +243,7 @@ pub(super) async fn apply(State(s): State<Arc<AppState>>, Json(body): Json<Value
     {
         Ok(run) => ok(json!({"run": run})),
         Err(e) => {
-            *lock(&s.pass_from) = None;
+            *lock(&s.watched.pass_from) = None;
             not_started(e)
         }
     }
@@ -308,7 +267,7 @@ pub(super) async fn changes(State(s): State<Arc<AppState>>) -> ApiResult {
 }
 
 async fn launch(s: &AppState, request: JobRequest) -> ApiResult {
-    let setup = setup(Some(request.kind)).await;
+    let setup = setup(Some(request.finish.kind())).await;
     match s.agent.run_job(request, setup) {
         Ok(job) => ok(json!({"job": job})),
         Err(e) => not_started(e),
@@ -328,9 +287,16 @@ pub(super) async fn learn(State(s): State<Arc<AppState>>, Json(body): Json<Value
     if let Err(e) = s.agent.startable() {
         return not_started(e);
     }
-    let merged = nit_repo::github::merged_threads(&s.root, history::PULL_REQUESTS, before)
-        .await
-        .map_err(|e| fail(409, e))?;
+    let merged =
+        match nit_repo::github::read::merged_threads(&s.root, history::PULL_REQUESTS, before).await
+        {
+            Ok(merged) => merged,
+            Err(nit_repo::github::NoConnection::SignedOut(e)) => {
+                let body = Json(json!({"error": e, "signedOut": true}));
+                return Ok((StatusCode::CONFLICT, body).into_response());
+            }
+            Err(e) => return Err(fail(409, e.to_string())),
+        };
     let path = s.root.join("REVIEW.md");
     let now = history::read(&path).await.map_err(|e| fail(409, e))?;
     let (prompt, threads) = history::prompt(&merged, &now);
@@ -344,14 +310,9 @@ pub(super) async fn learn(State(s): State<Arc<AppState>>, Json(body): Json<Value
         ));
     }
     let request = JobRequest {
-        kind: JobKind::Learn,
-        prompt,
-        instructions: history::INSTRUCTIONS,
+        parts: Part::whole(prompt),
         guidelines: None,
         tools: None,
-        output: Some(schema_of(history::schema())),
-        at: None,
-        question: None,
         resume: None,
         finish: Finish::Learn {
             path,
@@ -381,20 +342,14 @@ pub(super) async fn guide(State(s): State<Arc<AppState>>) -> ApiResult {
     }
     let (title, body) = open_pr(&s).await;
     let request = JobRequest {
-        kind: JobKind::Guide,
-        prompt: guide_prompt(&patch, title.as_deref(), body.as_deref()),
-        instructions: GUIDE_INSTRUCTIONS,
+        parts: Part::whole(guide_prompt(&patch, title.as_deref(), body.as_deref())),
         guidelines: None,
         tools: Some((
             base_url(&s),
-            Toolset {
-                patch: Some(Arc::clone(&patch)),
-                guidelines: None,
+            Toolset::Guide {
+                patch: Arc::clone(&patch),
             },
         )),
-        output: Some(schema_of(guide_schema())),
-        at: None,
-        question: None,
         resume: None,
         finish: Finish::Guide {
             patch,
@@ -449,19 +404,17 @@ pub(super) async fn tested(
     let mut out = Vec::new();
     for ((file, name, line), uses) in declared.into_iter().zip(found) {
         let (mut in_change, mut elsewhere): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-        for key in ["changed", "untouched"] {
-            for place in uses[key].as_array().map_or(&[][..], Vec::as_slice) {
-                let Some(test) = place["path"].as_str().filter(|f| is_test(f)) else {
-                    continue;
-                };
-                let list = if place["inDiff"] == true {
-                    &mut in_change
-                } else {
-                    &mut elsewhere
-                };
-                if !list.iter().any(|f| f == test) {
-                    list.push(test.to_owned());
-                }
+        for place in uses.changed.iter().chain(&uses.untouched) {
+            if !is_test(&place.path) {
+                continue;
+            }
+            let list = if place.in_diff {
+                &mut in_change
+            } else {
+                &mut elsewhere
+            };
+            if !list.contains(&place.path) {
+                list.push(place.path.clone());
             }
         }
         out.push(Tested {
@@ -484,13 +437,10 @@ async fn since_last(s: &AppState, head: &str) -> Option<(String, Arc<String>)> {
     if then.is_empty() || then == head {
         return None;
     }
-    let ancestor = git::run(&s.root, ["merge-base", "--is-ancestor", &then, "HEAD"])
-        .await
-        .is_some_and(|o| o.status.success());
-    if !ancestor {
+    if !git::is_ancestor(&s.root, &then, "HEAD").await {
         return None;
     }
-    let patch = git::diff(&s.root, &then, false).await;
+    let patch = nit_repo::assemble::diff(&s.root, &then, false).await;
     (!patch.trim().is_empty()).then(|| (then, Arc::new(patch)))
 }
 
@@ -498,8 +448,7 @@ async fn since_last(s: &AppState, head: &str) -> Option<(String, Arc<String>)> {
 /// and its CI. The whole change it ends with when small is in the co-review's diff already.
 async fn found(s: &Arc<AppState>) -> String {
     let engine: Arc<dyn Engine> = Arc::clone(s) as Arc<dyn Engine>;
-    let answer = tools::brief(&engine).await;
-    review_block(answer.split(tools::WHOLE_CHANGE).next().unwrap_or_default())
+    review_block(&tools::first_turn::brief(&engine).await.found)
 }
 
 /// What Trivy found in the change, which `found` waited for: the agent decides whether each
@@ -511,8 +460,18 @@ fn trivy_found(s: &AppState) -> Vec<nit_app::types::TrivyFinding> {
         .map_or_default(|scan| scan.findings)
 }
 
+/// The drafts proposed by a co-review that are still waiting on the reviewer.
+fn proposals_waiting(s: &AppState) -> Vec<Draft> {
+    s.store
+        .drafts()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.proposal.is_some())
+        .collect()
+}
+
 /// The agent reviews the diff; what survives nit's checks becomes proposed drafts. `{lens}`
-/// names a focus (security, data, api, performance); anything else is general. Reviewed before
+/// names a focus ([`Lens`]); none is general, and one nit doesn't know is refused. Reviewed before
 /// at a commit the branch has moved on from, only what changed since is reviewed, and the
 /// earlier proposals it resolved are taken off, unless `{scope: "all"}` asks for all of it.
 pub(super) async fn coreview(
@@ -520,7 +479,12 @@ pub(super) async fn coreview(
     body: Option<Json<Value>>,
 ) -> ApiResult {
     let body = body.map_or_default(|Json(b)| b);
-    let lens = lens(body["lens"].as_str());
+    let lens: Lens = match body.get("lens") {
+        None | Some(Value::Null) => Lens::default(),
+        Some(lens) => {
+            serde_json::from_value(lens.clone()).map_err(|e| fail(400, format!("lens: {e}")))?
+        }
+    };
     let patch = s.patch(false).await;
     if patch.trim().is_empty() {
         return Err(fail(400, "nothing to review"));
@@ -529,7 +493,7 @@ pub(super) async fn coreview(
     let guidelines = load_guidelines(&s.root, &s.base, &paths).await;
     let categories = super::review::categorized(&s.root, &paths).await;
     let (title, description) = open_pr(&s).await;
-    let nits = prefs::now().nits;
+    let nits = prefs_now().nits;
     let gaps = test_gaps(&tested(&s, &patch, &categories).await);
     // What this reviewer dismissed before here, for the agent to raise less of.
     let dismissed = super::learned::summary(&s)
@@ -541,19 +505,22 @@ pub(super) async fn coreview(
         since_last(&s, &head).await
     };
     // The last co-review's proposals still waiting: the new one says which the commits fixed.
-    let earlier: Vec<Draft> = match since {
-        Some(_) => s
-            .store
-            .drafts()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| d.proposal.is_some())
-            .collect(),
-        None => Vec::new(),
+    let earlier = if since.is_some() {
+        proposals_waiting(&s)
+    } else {
+        Vec::new()
     };
     // A hunk that only reflows code or adds a trailing comma can't hide a bug: the agent isn't
     // sent it, and can still read it with file_diff. Reordered imports stay: order can matter.
-    let reformatted = s.nav.noise_hunks(&patch, &["layout", "commas"]).await;
+    let reformatted = (s.nav)
+        .noise_hunks(
+            &patch,
+            &[
+                nit_code::tokendiff::Noise::Layout,
+                nit_code::tokendiff::Noise::Commas,
+            ],
+        )
+        .await;
     let sent = match &since {
         // Its old side is the last co-review's commit, which the noise was not read against.
         Some((_, new)) => Arc::clone(new),
@@ -583,26 +550,20 @@ pub(super) async fn coreview(
         earlier: &earlier,
         dismissed: &dismissed,
     };
-    let (parts, mut prompts): (Vec<_>, Vec<_>) =
-        part_prompts(&sent, &parts, &reformatted_in, &found, &asked, &guidelines)
-            .into_iter()
-            .unzip();
-    let first = prompts.remove(0);
+    let parts = part_prompts(&sent, &parts, &reformatted_in, &found, &asked, &guidelines)
+        .into_iter()
+        .map(|(files, prompt)| Part { prompt, files })
+        .collect();
     let request = JobRequest {
-        kind: JobKind::Review,
-        prompt: first,
-        instructions: REVIEW_INSTRUCTIONS.as_str(),
+        parts,
         guidelines: Some(guidelines.clone()),
         tools: Some((
             base_url(&s),
-            Toolset {
-                patch: Some(Arc::clone(&patch)),
-                guidelines: Some(guidelines.clone()),
+            Toolset::Review {
+                patch: Arc::clone(&patch),
+                guidelines: guidelines.clone(),
             },
         )),
-        output: Some(schema_of(findings_schema())),
-        at: None,
-        question: None,
         resume: None,
         finish: Finish::Review(Box::new(ReviewDone {
             guidelines,
@@ -615,53 +576,46 @@ pub(super) async fn coreview(
             since: since.map(|(commit, _)| commit),
             earlier,
             gaps,
-            parts,
-            more: prompts,
             trivy: trivy_found(&s),
         })),
     };
     launch(&s, request).await
 }
 
+/// What `/api/ask` is sent: a question about lines `start..=end` of one side of `path`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AskBody {
+    path: String,
+    side: Side,
+    start: u32,
+    end: u32,
+    question: String,
+    /// The last answer's session, to continue it.
+    #[serde(default)]
+    follow_up: Option<String>,
+}
+
 /// A question about lines, answered in place; `followUp` continues the last answer's session.
-pub(super) async fn ask(State(s): State<Arc<AppState>>, Json(b): Json<Value>) -> ApiResult {
-    let side = if b["side"] == "deletions" {
-        Side::Deletions
-    } else {
-        Side::Additions
-    };
-    let line = |key: &str| b[key].as_u64().and_then(|n| u32::try_from(n).ok());
-    let question = b["question"]
-        .as_str()
-        .filter(|q| !q.trim().is_empty() && q.encode_utf16().count() <= 4000);
-    let (Some(path), Some(start), Some(end), Some(question)) = (
-        b["path"].as_str().filter(|p| s.valid_path(p)),
-        line("start"),
-        line("end"),
+pub(super) async fn ask(State(s): State<Arc<AppState>>, Json(b): Json<AskBody>) -> ApiResult {
+    let AskBody {
+        path,
+        side,
+        start,
+        end,
         question,
-    ) else {
-        return Err(fail(400, "invalid question"));
-    };
-    if start < 1 || end < start {
+        follow_up,
+    } = b;
+    let asked = !question.trim().is_empty() && question.encode_utf16().count() <= 4000;
+    if !asked || !s.valid_path(&path) || start < 1 || end < start {
         return Err(fail(400, "invalid question"));
     }
+    let path = path.as_str();
     let whole = s.patch(false).await;
-    let text = match side {
-        Side::Additions => git::read_working(&s.root, path).await,
-        Side::Deletions => {
-            // A renamed file's removed lines are at its old path.
-            let files = s.nav.diff_files(&whole);
-            let old = files
-                .iter()
-                .find(|f| f.name == path)
-                .and_then(|f| f.prev_name.as_deref())
-                .unwrap_or(path);
-            git::read_at_ref(&s.root, &s.merge_base(), old)
-                .await
-                .map_err(|e| fail(400, e.to_string()))?
-        }
-    };
-    let Some(text) = text else {
+    let diff = file_diff(&whole, path);
+    let files = hunk_ranges(&diff);
+    let read = Spot::on(&files, side, path).map_or(path, |spot| spot.read);
+    let Some(text) = read_side(&s.root, &s.merge_base(), side, read.to_owned()).await else {
         return Err(fail(404, "file not found"));
     };
     let guidelines = load_guidelines(&s.root, &s.base, &[path.to_owned()]).await;
@@ -671,48 +625,38 @@ pub(super) async fn ask(State(s): State<Arc<AppState>>, Json(b): Json<Value>) ->
         start,
         end,
     };
-    let selected: Vec<String> = text
-        .split('\n')
-        .skip(start as usize - 1)
-        .take((end - start + 1) as usize)
-        .map(str::to_owned)
-        .collect();
+    let selected = anchor(&text, start, end);
     let prompt = ask_prompt(&AskAt {
-        question,
+        question: &question,
         path,
         side,
         start,
         end,
         lines: &selected,
-        file_diff: &file_diff(&whole, path),
+        file_diff: &diff,
         guidelines: &guidelines,
     });
-    let follow_up = b["followUp"].as_str().filter(|id| {
+    let follow_up = follow_up.filter(|id| {
         (8..=64).contains(&id.len())
             && id
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     });
     let request = JobRequest {
-        kind: JobKind::Ask,
-        prompt,
-        instructions: ASK_INSTRUCTIONS,
+        parts: Part::whole(prompt),
         guidelines: Some(guidelines.clone()),
         tools: Some((
             base_url(&s),
-            Toolset {
-                patch: Some(whole),
-                guidelines: Some(guidelines),
+            Toolset::Review {
+                patch: whole,
+                guidelines,
             },
         )),
-        output: None,
-        at: Some(at.clone()),
-        question: Some(question.to_owned()),
-        resume: follow_up.map(str::to_owned),
+        resume: follow_up,
         finish: Finish::Ask {
             at,
             anchor: selected,
-            question: question.to_owned(),
+            question,
         },
     };
     launch(&s, request).await
@@ -732,7 +676,7 @@ pub(super) async fn mcp(
              nothing here. Tell the person this: {why} nit license shows where things stand."
         )
     });
-    tools::serve(&tools, &token, s, crate::app::VERSION, locked, req).await
+    tools::serve::serve(&tools, &token, s, crate::this_nit::VERSION, locked, req).await
 }
 
 #[cfg(test)]
@@ -755,20 +699,16 @@ mod tests {
         assert!(not_started(NotStarted::Other("busy".into())).is_err());
     }
 
-    #[tokio::test]
-    async fn locked_agent_choices_are_402_like_a_job_and_an_agent_that_failed_is_200() {
-        let Ok(locked) = choices_reply(Err(NotStarted::Locked(Locked::KeyInvalid))) else {
-            panic!("a locked ask is an answer")
+    #[test]
+    fn a_known_agent_is_its_id_name_and_command() {
+        let agent = KnownAgent {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            command: "opencode acp".into(),
         };
-        assert_eq!(locked.status(), axum::http::StatusCode::PAYMENT_REQUIRED);
-        let body = axum::body::to_bytes(locked.into_body(), 10_000)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["locked"]["locked"], "key-invalid");
-        let Ok(failed) = choices_reply(Err(NotStarted::Other("no agent chosen".into()))) else {
-            panic!("an agent that didn't answer is its state")
-        };
-        assert_eq!(failed.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            json!(agent),
+            json!({"id": "opencode", "name": "OpenCode", "command": "opencode acp"})
+        );
     }
 }

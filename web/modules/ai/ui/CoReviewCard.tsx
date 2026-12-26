@@ -1,41 +1,31 @@
 import { type ReactNode, useState } from "react";
-import { isWaiting } from "~/modules/comments/drafts-service";
-import { MessageLine, MessageSlot } from "~/modules/comments/ui/Message";
+import { isWaiting } from "~/modules/comments/drafts";
 import { INavigationService } from "~/modules/review/navigation-service";
-import { shortDayOf } from "~/shared/lib/date";
-import { type CoReview, LENSES } from "~/shared/server/types";
+import { ago } from "~/shared/lib/date";
+import { basename, counted, shortSha } from "~/shared/lib/words";
+import { LENSES } from "~/shared/server/types";
+import type { CoReview } from "~/shared/server/wire";
 import { useService } from "~/shared/state/service";
 import { getState, useStore } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
-import { basename } from "~/ui/files";
 import { ArrowUpRight, Check, Sparks } from "~/ui/icons";
+import { MessageLine, MessageSlot } from "~/ui/Message";
 import { Chip, Disclosure, statusItem } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 import type { CoReviewNote } from "../co-review";
 import { IJobService } from "../job-service";
-import { Note } from "./AgentPanel";
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-/** "just now", "4 min ago", "2 h ago", else the date. */
-export function ago(at: number) {
-  const min = Math.round((Date.now() - at) / 60_000);
-  if (min < 1) return "just now";
-  if (min < 60) return `${min} min ago`;
-  if (min < 24 * 60) return `${Math.round(min / 60)} h ago`;
-  return shortDayOf(at);
-}
+import { Note } from "./agent-parts";
 
 /** What the card leads with: what waits for you, else that it is all answered; an empty review is a result, not silence. */
 export function headline(r: CoReview, waiting = r.found) {
-  if (waiting) return `${plural(waiting, "finding")} to answer`;
+  if (waiting) return `${counted(waiting, "finding")} to answer`;
   return r.found ? "All findings answered" : "Covered, nothing to raise";
 }
 
 /** One line under it: how much of the change was read, and since when. */
 export function readLine(r: CoReview) {
-  const since = r.since ? ` changed since ${r.since.slice(0, 7)}` : "";
-  return `Read ${r.covered.length} of ${plural(r.files, "file")}${since}`;
+  const since = r.since ? ` changed since ${shortSha(r.since)}` : "";
+  return `Read ${r.covered.length} of ${counted(r.files, "file")}${since}`;
 }
 
 const DOT = {
@@ -299,7 +289,7 @@ export function CoReviewCard({
       </Lines>
       {r.dropped.length ? (
         <details className="mx-2 mt-2 text-caption text-ink-3">
-          <summary className="cursor-pointer">{plural(r.dropped.length, "finding")} dropped by nit's checks</summary>
+          <summary className="cursor-pointer">{counted(r.dropped.length, "finding")} dropped by nit's checks</summary>
           <ul className="mt-1 space-y-1">
             {r.dropped.map((d) => (
               <li key={d.body} className="leading-snug">
@@ -330,7 +320,7 @@ export function CoReviewStatus() {
   return (
     <Tooltip
       label={waiting ? "Go to the next finding" : `What the co-review read, ${ago(report.at)}`}
-      keys="g a"
+      action="coreview-summary"
       side="top"
     >
       <button

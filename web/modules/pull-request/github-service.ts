@@ -1,10 +1,11 @@
 import { afterSeeing, liveGitHub } from "~/modules/review/live";
+import { reasonOf } from "~/shared/server/answers";
 import type { api } from "~/shared/server/api";
-import type { GitHubState } from "~/shared/server/types";
+import type { GitHubState } from "~/shared/server/github";
 import type { INotificationService } from "~/shared/services/notification-service";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
-import type { State } from "~/shared/state/state";
+import { readyGitHub, type State } from "~/shared/state/state";
 
 /** The store's fields this service owns: the pull request and its comments new to you. */
 export type GitHubSlice = Pick<State, "github" | "freshComments">;
@@ -76,20 +77,19 @@ export class GitHubService implements IGitHubService {
 
   async setThreadResolved(id: string, isResolved: boolean) {
     const showResolved = (to: boolean) =>
-      this._state.set((s) =>
-        s.github?.status === "ready"
-          ? {
-              github: { ...s.github, threads: s.github.threads.map((t) => (t.id === id ? { ...t, resolved: to } : t)) },
-            }
-          : {},
-      );
+      this._state.set((s) => {
+        const gh = readyGitHub(s);
+        return gh
+          ? { github: { ...gh, threads: gh.threads.map((t) => (t.id === id ? { ...t, resolved: to } : t)) } }
+          : {};
+      });
     this._changeCount++;
     showResolved(isResolved);
     try {
       await this._api.resolveThread(id, isResolved);
     } catch (error) {
       showResolved(!isResolved);
-      this._notifications.error(error instanceof Error ? error.message : "GitHub didn't accept that.");
+      this._notifications.error("GitHub didn't accept that", { why: reasonOf(error) });
     }
   }
 }

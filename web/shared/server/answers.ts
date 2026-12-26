@@ -1,4 +1,7 @@
 import { Data, Schema } from "effect";
+import type * as GitHub from "./github";
+import type * as Wire from "./wire";
+import type { AgentRun, Job, RunState } from "./wire";
 
 /**
  * What nit's server answers, checked as it arrives: an answer that doesn't fit is an error where
@@ -92,8 +95,43 @@ export type TrivyScan = typeof TrivyScan.Type;
 
 export const TrivyAnswer = Schema.Struct({ scan: Schema.NullOr(TrivyScan) });
 
-/** What went wrong, in the error's own words. */
-export const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const RunStateSchema = Schema.Literals(["running", "done", "stopped", "failed", "undone"]);
+
+/** What names a run or a job and says how it stands: the rest of it is drawn as the live stream sends it. */
+const isUnderWay = Schema.is(Schema.Struct({ id: Schema.String, state: RunStateSchema }));
+export const JobStarted = Schema.Struct({ job: Schema.declare((job): job is Job => isUnderWay(job)) });
+export const AgentRunStarted = Schema.Struct({ run: Schema.declare((run): run is AgentRun => isUnderWay(run)) });
+
+/** A schema's type as the generated one would be, were it not read-only. */
+type Writable<T> = T extends readonly (infer U)[]
+  ? Writable<U>[]
+  : T extends object
+    ? { -readonly [K in keyof T]: Writable<T[K]> }
+    : T;
+/** True when each of `A` and `B` fits the other. */
+type Same<A, B> = [Writable<A>] extends [B] ? ([B] extends [Writable<A>] ? true : false) : false;
+/** Compiles only when every element is true. */
+type AllTrue<T extends true[]> = T;
+/**
+ * Each schema above checks what the server sends, as the Rust writes it: wire.ts from
+ * crates/nit-app/src/types.rs, github.ts from crates/nit-repo/src/github. This fails to compile
+ * where the two differ.
+ */
+export type SchemasMatchTheWire = AllTrue<
+  [
+    Same<PostResult, GitHub.Posted>,
+    Same<PluginFault, Wire.PluginFault>,
+    Same<PluginRun, Wire.PluginRun>,
+    Same<TrivyLevel, Wire.TrivyLevel>,
+    Same<TrivyFinding, Wire.TrivyFinding>,
+    Same<TrivyScan, Wire.TrivyScan>,
+    Same<typeof RunStateSchema.Type, RunState>,
+  ]
+>;
+
+/** What went wrong, in the error's own words; `otherwise` for what isn't an Error. */
+export const reasonOf = (error: unknown, otherwise = String(error)) =>
+  error instanceof Error ? error.message : otherwise;
 
 /** nit's server answered a request with an error: its reason, and for a report, what was asked of it. */
 export class Refused extends Error {
@@ -103,11 +141,27 @@ export class Refused extends Error {
     /** The request, without what was asked about: `GET /api/file`. */
     readonly asked: string,
     readonly status: number,
+    /** It needs GitHub, and no sign-in was found. */
+    readonly signedOut = false,
   ) {
     super(message);
     this.name = "Refused";
   }
 }
+
+/** AI features are part of nit Pro and this nit is Community: the server's reason, for a toast. */
+export class Locked extends Error {
+  readonly _tag = "Locked";
+  constructor(
+    message: string,
+    readonly reason: string,
+  ) {
+    super(message);
+  }
+}
+
+/** What was asked reads GitHub, and nit isn't signed in to it. */
+export class NeedsGitHub extends Data.TaggedError("NeedsGitHub") {}
 
 /**
  * A change was sent and no answer nit can read came back: the connection was lost, or the answer

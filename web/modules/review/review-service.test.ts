@@ -4,8 +4,9 @@ import { hashText } from "~/modules/diff/code-view";
 import { Emitter } from "~/shared/lib/event";
 import { noop } from "~/shared/lib/lifecycle";
 import { fileQuery, symbolsQuery, tokenDiffQuery } from "~/shared/server/query";
-import { DEFAULT_PREFS, type Draft, type ReviewData } from "~/shared/server/types";
-import { NotificationService, type ToastManager } from "~/shared/services/notification-service";
+import { DEFAULT_PREFS, type Draft, type ReviewData } from "~/shared/server/wire";
+import { fakeToasts } from "~/shared/services/fake-toasts";
+import { NotificationService } from "~/shared/services/notification-service";
 import type { IPreferencesService } from "~/shared/services/preferences-service";
 import { Store } from "~/shared/state/service";
 import { linesUp } from "./lines";
@@ -89,8 +90,7 @@ function emptyState(): ReviewSlice {
     view: "review",
     suggesting: null,
     prefs: { ...DEFAULT_PREFS },
-    prOpen: false,
-    commitsOpen: false,
+    page: "files",
     sinceViewed: null,
   };
 }
@@ -118,11 +118,9 @@ function setUp(answers: { review: () => Promise<ReviewData> }) {
       return at.map((i) => parts[i]?.text ?? null);
     },
     refresh: async () => ({}),
-    deleteAsk: async () => ({}),
   } as unknown as ReviewApi;
   const unsaved = new Set<string>();
-  const toasts: string[] = [];
-  const manager = { add: (t: { title: string }) => void toasts.push(t.title) } as unknown as ToastManager;
+  const { manager, titles: toasts } = fakeToasts();
   const queries = new QueryClient();
   const review = new ReviewService(
     store,
@@ -271,7 +269,7 @@ test("a refresh whose reload fails says so and leaves the review marked out of d
   });
   await review.loadReview();
   fails = true;
-  store.set({ stale: { commits: 0, forcePushed: false, baseMoved: false, files: true, seen: 1 } });
+  store.set({ stale: { commits: 0, forcePushed: false, baseMoved: false, files: true, agent: [], seen: 1 } });
   await review.refreshFromCode();
   expect(store.get().stale).not.toBeNull();
   expect(toasts).toEqual(["Couldn't reload the review: nit stopped"]);
@@ -290,7 +288,7 @@ test("a refresh reads GitHub's comments again once the review is up to the code,
     },
   });
   await review.loadReview();
-  store.set({ stale: { commits: 1, forcePushed: false, baseMoved: false, files: true, seen: 1 } });
+  store.set({ stale: { commits: 1, forcePushed: false, baseMoved: false, files: true, agent: [], seen: 1 } });
   fails = true;
   await review.refreshFromCode();
   expect(asked).not.toContain("pull request");
@@ -350,7 +348,7 @@ test("a refresh asked for with nothing out of date and nothing changed says the 
   patch = PATCH.replace("TEN", "TEN!");
   await review.refreshFromCode();
   // Out of date: the bar that said so goes.
-  store.set({ stale: { commits: 0, forcePushed: false, baseMoved: false, files: true, seen: 1 } });
+  store.set({ stale: { commits: 0, forcePushed: false, baseMoved: false, files: true, agent: [], seen: 1 } });
   await review.refreshFromCode();
   expect(toasts).toEqual(["Already up to date"]);
   review.dispose();
@@ -503,6 +501,63 @@ test("a file whose sides line up around its hunks is filled in from its text", a
   expect([store.get().files[0].isPartial, linesUp(store.get().files[0])]).toEqual([false, true]);
 });
 
+test("reading through 2,000 files keeps only the files around you filled in with their text", async () => {
+  const n = 2_000;
+  const patch = Array.from(
+    { length: n },
+    (_, i) => `diff --git a/f${i}.ts b/f${i}.ts
+--- a/f${i}.ts
++++ b/f${i}.ts
+@@ -2,0 +3,1 @@
++new
+@@ -5,1 +5,0 @@
+-five
+`,
+  ).join("");
+  const { review, store, queries } = setUp({ review: async () => reviewData(patch) });
+  for (let i = 0; i < n; i++)
+    queries.setQueryData(["file", hashText(patch), `f${i}.ts`, ""], {
+      old: "one\ntwo\nthree\nfour\nfive\nsix\n",
+      new: "one\ntwo\nnew\nthree\nfour\nsix\n",
+    });
+  await review.loadReview();
+  for (let i = 0; i < n; i++) await review.openFile(i);
+  await new Promise((done) => setTimeout(done, 0));
+  const files = store.get().files;
+  expect(files[n - 1].isPartial).toBe(false);
+  expect(files.filter((f) => !f.isPartial).length).toBeLessThanOrEqual(5);
+});
+
+test("a file left before its text is in is folded back once you move on", async () => {
+  const n = 10;
+  const patch = Array.from(
+    { length: n },
+    (_, i) => `diff --git a/f${i}.ts b/f${i}.ts
+--- a/f${i}.ts
++++ b/f${i}.ts
+@@ -2,0 +3,1 @@
++new
+@@ -5,1 +5,0 @@
+-five
+`,
+  ).join("");
+  const text = { old: "one\ntwo\nthree\nfour\nfive\nsix\n", new: "one\ntwo\nnew\nthree\nfour\nsix\n" };
+  const { review, store, queries } = setUp({ review: async () => reviewData(patch) });
+  const rev = hashText(patch);
+  for (let i = 0; i < n; i++) if (i !== 5) queries.setQueryData(fileQuery(rev, `f${i}.ts`).queryKey, text);
+  const slow = Promise.withResolvers<typeof text>();
+  void queries.query({ ...fileQuery(rev, "f5.ts"), queryFn: () => slow.promise });
+  await review.loadReview();
+  await review.openFile(5);
+  await review.openFile(9); // away before f5's text is in
+  slow.resolve(text);
+  await wait();
+  await review.openFile(0);
+  await wait();
+  expect(store.get().files[5].isPartial).toBe(true);
+  review.dispose();
+});
+
 test("a file clicked while a reload waits for the open one's part stays open", async () => {
   const big = (word: string) => `${PATCH}diff --git a/c.ts b/c.ts
 --- a/c.ts
@@ -611,9 +666,9 @@ test("a file still waited on doesn't open over where you went meanwhile", async 
   await review.loadReview();
   const opening = review.openFile(1);
   expect(opening).toBeInstanceOf(Promise);
-  store.set({ commitsOpen: true }); // to the commits
+  store.set({ page: "commits" }); // to the commits
   await opening;
   expect(store.get().current).toBe(0);
-  expect(store.get().commitsOpen).toBe(true);
+  expect(store.get().page).toBe("commits");
   review.dispose();
 });

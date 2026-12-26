@@ -1,19 +1,18 @@
 import { Popover } from "@base-ui/react/popover";
 import { useState } from "react";
-import { IDraftsService, isWaiting, orderFindings } from "~/modules/comments/drafts-service";
+import { isWaiting, orderFindings } from "~/modules/comments/drafts";
+import { IDraftsService } from "~/modules/comments/drafts-service";
 import { titleOf } from "~/modules/comments/review";
-import type { Draft } from "~/shared/server/types";
+import { basename, counted } from "~/shared/lib/words";
+import type { Draft } from "~/shared/server/wire";
 import { useService } from "~/shared/state/service";
 import { useStore, useStoreList } from "~/shared/state/state";
 import { Button, ButtonKey, IconButton } from "~/ui/Button";
-import { basename } from "~/ui/files";
 import { Check, NavArrowDown, NavArrowUp, Sparks } from "~/ui/icons";
 import { POPUP } from "~/ui/Menu";
 import { Chip } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 import { IJobService } from "../job-service";
-
-const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
 /**
  * The co-review's findings, gone through in the code: a slim bar under the file's header while
@@ -27,8 +26,8 @@ export function FindingsBar() {
   const drafts = useStoreList((s) => s.drafts.filter(isWaiting));
   const files = useStore((s) => s.files);
   const focused = useStore((s) => s.focused);
+  if (!drafts.length) return null;
   const waiting = orderFindings({ drafts, files });
-  if (!waiting.length) return null;
   const at = waiting.findIndex((d) => d.id === focused);
   const current = waiting[at];
   const important = waiting.filter((d) => d.proposal?.severity === "important").length;
@@ -53,7 +52,7 @@ export function FindingsBar() {
           <span className="ml-auto flex shrink-0 items-center gap-1">
             <IconButton
               label="Previous finding"
-              keys="Shift+["
+              action="prev-finding"
               size="sm"
               onClick={() => draftsService.focusAdjacentFinding(-1)}
             >
@@ -61,18 +60,18 @@ export function FindingsBar() {
             </IconButton>
             <IconButton
               label="Next finding"
-              keys="Shift+]"
+              action="next-finding"
               size="sm"
               onClick={() => draftsService.focusAdjacentFinding(1)}
             >
               <NavArrowDown />
             </IconButton>
-            <Tooltip label="Dismiss: it stays here, folded" keys="Backspace">
+            <Tooltip label="Dismiss: it stays here, folded" action="delete-comment">
               <Button tone="ghost" size="sm" onClick={() => draftsService.dismissFinding(current.id)}>
                 Dismiss
               </Button>
             </Tooltip>
-            <Tooltip label="Make it your comment" keys="y">
+            <Tooltip label="Make it your comment" action="accept-proposal">
               <Button tone="primary" size="sm" onClick={() => jobs.accept(current.id)}>
                 Accept
               </Button>
@@ -81,14 +80,14 @@ export function FindingsBar() {
         </>
       ) : (
         <>
-          <span className="shrink-0 font-medium text-ink tabular-nums">{plural(waiting.length, "finding")}</span>
+          <span className="shrink-0 font-medium text-ink tabular-nums">{counted(waiting.length, "finding")}</span>
           <span className="min-w-0 flex-1 truncate text-ink-2">
             {important ? `${important} important · ` : ""}from AI, waiting for your answer
           </span>
           <span className="ml-auto flex shrink-0 items-center gap-1">
             <AcceptSome waiting={waiting} />
             <Button tone="primary" size="sm" onClick={() => draftsService.focusAdjacentFinding(1)}>
-              Go through them <ButtonKey tone="primary">⇧]</ButtonKey>
+              Go through them <ButtonKey tone="primary" action="next-finding" />
             </Button>
           </span>
         </>
@@ -131,7 +130,7 @@ function AcceptSome({ waiting }: { waiting: Draft[] }) {
             className={`w-[min(440px,calc(100vw-16px))] ${POPUP}`}
           >
             <Popover.Title className="px-3 pt-2.5 pb-1.5 text-caption text-ink-3">
-              {picked.length} of {plural(waiting.length, "finding")}
+              {picked.length} of {counted(waiting.length, "finding")}
             </Popover.Title>
             <ul className="max-h-72 overflow-y-auto overscroll-y-none px-1">
               {waiting.map((d) => (

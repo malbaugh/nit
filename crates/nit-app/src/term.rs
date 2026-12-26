@@ -8,42 +8,11 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::types::{now_ms, AgentRun, Job, JobKind, LiveEvent};
-use crate::REPO;
-
-/// A failure explained for a person: what happened, why, and what to do.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{title}")]
-pub struct NitError {
-    pub title: String,
-    pub detail: Option<String>,
-    pub hint: Option<String>,
-}
-
-impl NitError {
-    #[must_use]
-    pub fn new(title: impl Into<String>, detail: Option<String>, hint: Option<String>) -> Self {
-        Self {
-            title: title.into(),
-            detail,
-            hint,
-        }
-    }
-}
-
-/// A failure a command returns, explained: what went wrong, the detail when there is one, and
-/// what to do about it.
-#[must_use]
-pub fn explained(
-    title: impl Into<String>,
-    detail: Option<String>,
-    hint: impl Into<String>,
-) -> anyhow::Error {
-    NitError::new(title, detail, Some(hint.into())).into()
-}
+use crate::error::{explain, NitError};
+use crate::types::now_ms;
 
 pub struct Banner<'a> {
     pub title: Option<&'a str>,
@@ -105,7 +74,7 @@ const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"
 static HEADED: AtomicBool = AtomicBool::new(false);
 static RAW: AtomicBool = AtomicBool::new(false);
 static TTY: LazyLock<bool> = LazyLock::new(|| std::io::stdout().is_terminal());
-static DEBUG: LazyLock<bool> = LazyLock::new(|| std::env::var("NIT_DEBUG").as_deref() == Ok("1"));
+static DEBUG: LazyLock<bool> = LazyLock::new(crate::env::debug);
 
 struct Activity {
     label: String,
@@ -129,7 +98,7 @@ struct Status {
 static STATUS: LazyLock<Mutex<Status>> = LazyLock::new(Mutex::default);
 
 fn status() -> MutexGuard<'static, Status> {
-    STATUS.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::sync::lock(&STATUS)
 }
 
 /// `s` without control characters: text from outside (a pull request's title, a path, an
@@ -229,71 +198,6 @@ pub fn warn(message: &str) {
         return;
     }
     print(&format!("  {} {message}", c::yellow("!")));
-}
-
-/// Any error as a `NitError`: GitHub's (401, 403, 404, rate limits) and the network's get plain
-/// words and a next step; anything else is a bug in nit, and says where to report it.
-fn explain(e: &anyhow::Error) -> NitError {
-    if let Some(err) = e.downcast_ref::<NitError>() {
-        return err.clone();
-    }
-    let message = e.to_string();
-    let reach = || {
-        NitError::new(
-            "Couldn't reach GitHub",
-            Some(message.clone()),
-            Some("Check your connection, then try again.".into()),
-        )
-    };
-    if let Some(err) = e.downcast_ref::<reqwest::Error>() {
-        match err.status().map(|s| s.as_u16()) {
-            Some(401) => {
-                return NitError::new(
-                    "GitHub didn't accept your sign-in",
-                    Some("The token nit used is missing, expired or revoked.".into()),
-                    Some("Run `gh auth login`, or save a token in nit's Settings → GitHub.".into()),
-                )
-            }
-            Some(403 | 429) => {
-                let hint = if message.to_lowercase().contains("rate limit") {
-                    "Wait a few minutes and try again."
-                } else {
-                    "Check the token can read this repository."
-                };
-                return NitError::new(
-                    "GitHub refused the request",
-                    message.split(" - ").next().map(str::to_owned),
-                    Some(hint.into()),
-                );
-            }
-            Some(404) => {
-                return NitError::new(
-                    "GitHub couldn't find that",
-                    Some("It doesn't exist, or the token can't see it.".into()),
-                    Some("Check the repository and number, and that you're signed in to the right account.".into()),
-                )
-            }
-            _ if err.is_connect() || err.is_timeout() => return reach(),
-            _ => {}
-        }
-    }
-    if let Some(err) = e.downcast_ref::<std::io::Error>() {
-        use std::io::ErrorKind::{ConnectionRefused, ConnectionReset, TimedOut};
-        if matches!(err.kind(), ConnectionRefused | ConnectionReset | TimedOut) {
-            return reach();
-        }
-    }
-    let lower = message.to_lowercase();
-    if lower.contains("fetch failed") || lower.contains("unable to connect") {
-        return reach();
-    }
-    NitError::new(
-        message,
-        Some("This looks like a bug in nit.".into()),
-        Some(format!(
-            "Run with NIT_DEBUG=1 for details, and report it at https://github.com/{REPO}/issues"
-        )),
-    )
 }
 
 fn wrap(text: &str, room: usize) -> Vec<String> {
@@ -458,6 +362,9 @@ fn seconds(ms: u128) -> String {
 
 // ---------- while nit runs: a log of what happened, and one status line under it (TTY only)
 
+mod jobs;
+pub use jobs::agent;
+
 /// The local time as "HH:MM".
 fn clock() -> String {
     // The UTC offset is read once, so a run that crosses a DST change logs an hour off.
@@ -534,11 +441,6 @@ fn duration(secs: i64) -> String {
     }
 }
 
-fn took(from: i64, to: Option<i64>) -> String {
-    let ms = to.unwrap_or(from) - from;
-    c::dim(&duration(rounded_secs(ms)))
-}
-
 /// The agent is working: the status line spins and says on what until `idle()`.
 fn busy(label: &str, since: i64) {
     let start = {
@@ -573,146 +475,6 @@ fn idle() {
         s.ticking = false;
     }
     redraw();
-}
-
-fn plural(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
-}
-
-fn failed(what: &str, error: Option<&str>) {
-    log(
-        &format!(
-            "{} {what}: {}",
-            c::red("✕"),
-            error.unwrap_or("unknown error")
-        ),
-        &[],
-    );
-}
-
-/// True when this is the end of something that said it started; starts it when it is running.
-fn ended(id: &str, state: &str, what: &str, since: i64) -> bool {
-    if state == "running" {
-        if status().running.insert(id.to_owned()) {
-            log(&format!("{} {what}", c::dim("·")), &[]);
-            busy(what, since);
-        }
-        return false;
-    }
-    if !status().running.remove(id) {
-        return false;
-    }
-    idle();
-    true
-}
-
-fn job(j: &Job) {
-    let what = match (&j.kind, &j.at) {
-        (JobKind::Review, _) => "AI reviewing the diff".to_owned(),
-        (JobKind::Guide, _) => "AI ordering the files".to_owned(),
-        (JobKind::Learn, _) => "AI reading past reviews".to_owned(),
-        (JobKind::Ask, at) => {
-            let place = at.as_ref().map_or(String::new(), |a| {
-                let end = if a.end == a.start {
-                    String::new()
-                } else {
-                    format!("-{}", a.end)
-                };
-                format!("{}:{}{end}", a.path, a.start)
-            });
-            format!("AI answering about {place}")
-        }
-    };
-    if !ended(&j.id, &j.state, &what, j.started_at) {
-        return;
-    }
-    let took = took(j.started_at, j.ended_at);
-    match (j.state.as_str(), &j.kind) {
-        ("stopped", _) => log(&format!("{} stopped {took}", c::dim("·")), &[]),
-        ("failed", kind) => failed(
-            match kind {
-                JobKind::Review => "co-review",
-                JobKind::Guide => "guide",
-                JobKind::Ask => "question",
-                JobKind::Learn => "reading past reviews",
-            },
-            j.error.as_deref(),
-        ),
-        (_, JobKind::Guide) => log(&format!("{} ordered the files {took}", c::green("✓")), &[]),
-        (_, JobKind::Ask) => log(&format!("{} answered {took}", c::green("✓")), &[]),
-        (_, JobKind::Learn) => log(
-            &format!(
-                "{} added {} to REVIEW.md {took}",
-                c::green("✓"),
-                plural(j.found, "rule")
-            ),
-            &[],
-        ),
-        (_, JobKind::Review) => {
-            let dropped = if j.dropped.is_empty() {
-                String::new()
-            } else {
-                c::dim(&format!(" · {} dropped by checks", j.dropped.len()))
-            };
-            // An empty review still says what it read.
-            let read = j.report.as_ref().map_or(String::new(), |r| {
-                format!("read {} of {} · ", r.covered.len(), plural(r.files, "file"))
-            });
-            log(
-                &format!(
-                    "{} {read}proposed {}{dropped} {took}",
-                    c::green("✓"),
-                    plural(j.found, "comment")
-                ),
-                &[],
-            );
-        }
-    }
-}
-
-fn run(r: &AgentRun) {
-    let what = format!("AI applying {}", plural(r.drafts.len(), "comment"));
-    if !ended(&r.id, &r.state, &what, r.started_at) {
-        return;
-    }
-    let took = took(r.started_at, r.ended_at);
-    match r.state.as_str() {
-        "stopped" => log(
-            &format!("{} stopped; what AI changed is kept {took}", c::dim("·")),
-            &[],
-        ),
-        "failed" => failed("apply", r.error.as_deref()),
-        _ => {
-            let done = r.outcomes.iter().filter(|o| o.status == "done").count();
-            let files = plural(r.files.len(), "file");
-            log(
-                &format!(
-                    "{} applied {done} of {} · {files} changed {took}",
-                    c::green("✓"),
-                    r.drafts.len()
-                ),
-                &[],
-            );
-        }
-    }
-}
-
-/// What the agent is doing, as a line in the terminal: a line when a pass starts and ends, its
-/// tools on the status line.
-pub fn agent(event: &LiveEvent) {
-    match event {
-        LiveEvent::Job { job: j } => job(j),
-        LiveEvent::Run { run: r } => run(r),
-        LiveEvent::Tool { tool, target } => {
-            if let Some(a) = &mut status().activity {
-                format!("{tool} {target}").trim().clone_into(&mut a.detail);
-            } else {
-                return;
-            }
-            redraw();
-        }
-        _ => {}
-    }
 }
 
 /// What's under review and where to open it.
@@ -806,7 +568,10 @@ pub fn keys(keys: Vec<Key>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{AgentOutcome, ChangedFile, Dropped, JobGuidelines};
+    use crate::types::{
+        AgentOutcome, AgentRun, ChangedFile, Dropped, Job, JobGuidelines, JobKind, LiveEvent,
+        OutcomeStatus, RunState,
+    };
 
     fn plain(s: &str) -> String {
         regex::Regex::new("\x1b\\[[0-9]+m")
@@ -861,21 +626,6 @@ mod tests {
     }
 
     #[test]
-    fn a_nit_error_is_kept_and_anything_else_is_a_bug() {
-        let e: anyhow::Error = NitError::new("t", Some("why".into()), None).into();
-        assert_eq!(explain(&e), NitError::new("t", Some("why".into()), None));
-        let bug = explain(&anyhow::anyhow!("boom"));
-        assert_eq!(bug.title, "boom");
-        assert_eq!(bug.detail.as_deref(), Some("This looks like a bug in nit."));
-        assert!(bug
-            .hint
-            .unwrap()
-            .ends_with("https://github.com/sidwebworks/nit/issues"));
-        let io: anyhow::Error = std::io::Error::from(std::io::ErrorKind::ConnectionRefused).into();
-        assert_eq!(explain(&io).title, "Couldn't reach GitHub");
-    }
-
-    #[test]
     fn the_failure_block_says_what_why_and_what_to_do() {
         let e = NitError::new("Nope", Some("Because.".into()), Some("Do this.".into()));
         let lines: Vec<String> = block(&e, &anyhow::anyhow!("x"))
@@ -912,14 +662,15 @@ mod tests {
         );
     }
 
-    fn a_job(kind: JobKind, state: &str) -> Job {
+    fn a_job(kind: JobKind, state: RunState) -> Job {
         Job {
             id: format!("{kind:?}"),
             kind,
-            state: state.into(),
+            state,
             started_at: 1_000,
             ended_at: Some(3_400),
             error: None,
+            needs: None,
             found: 2,
             dropped: vec![Dropped {
                 reason: "x".into(),
@@ -944,14 +695,14 @@ mod tests {
         let j = |state| LiveEvent::Job {
             job: a_job(JobKind::Review, state),
         };
-        agent(&j("done"));
+        agent(&j(RunState::Done));
         assert!(
             printed().is_empty(),
             "an end nit never saw start is not news"
         );
-        agent(&j("running"));
-        agent(&j("running"));
-        agent(&j("done"));
+        agent(&j(RunState::Running));
+        agent(&j(RunState::Running));
+        agent(&j(RunState::Done));
         assert_eq!(
             logged(),
             [
@@ -963,12 +714,12 @@ mod tests {
 
     #[test]
     fn a_run_says_what_it_applied() {
-        let r = |state: &str| AgentRun {
+        let r = |state: RunState| AgentRun {
             id: "r1".into(),
             drafts: vec!["a".into(), "b".into()],
             started_at: 0,
             ended_at: Some(61_000),
-            state: state.into(),
+            state,
             before: String::new(),
             after: None,
             files: vec![ChangedFile {
@@ -977,15 +728,20 @@ mod tests {
             }],
             outcomes: vec![AgentOutcome {
                 id: "a".into(),
-                status: "done".into(),
+                status: OutcomeStatus::Done,
                 note: String::new(),
             }],
             error: None,
+            needs: None,
             cost_usd: None,
             session_id: None,
         };
-        agent(&LiveEvent::Run { run: r("running") });
-        agent(&LiveEvent::Run { run: r("done") });
+        agent(&LiveEvent::Run {
+            run: r(RunState::Running),
+        });
+        agent(&LiveEvent::Run {
+            run: r(RunState::Done),
+        });
         assert_eq!(
             logged(),
             [

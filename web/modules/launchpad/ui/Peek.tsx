@@ -2,20 +2,20 @@ import { useQuery } from "@tanstack/react-query";
 import { type ChangedFile, kindOf, riskOf } from "~/modules/files/change-parts";
 import { Breakdown, TO_REVIEW } from "~/modules/files/ui/Breakdown";
 import { Markdown } from "~/modules/markdown/ui/Markdown";
-import { baseLabel } from "~/modules/review/base-service";
+import { baseLabel } from "~/modules/review/base";
 import { LEVEL, NO_RISKS_WHY, readLine, riskLine, riskWhy } from "~/modules/review/rating";
 import { Ring } from "~/modules/review/ui/RatingView";
-import { msOf } from "~/shared/lib/date";
-import type { RecentReview, ReviewMap } from "~/shared/server/api";
+import { ago, msOf } from "~/shared/lib/date";
+import { counted } from "~/shared/lib/words";
+import type { Rating } from "~/shared/server/code";
+import type { RecentReview, ReviewMap } from "~/shared/server/nit";
 import { reviewMapQuery } from "~/shared/server/query";
-import type { Rating } from "~/shared/server/types";
 import { Button, ButtonKey, IconButton } from "~/ui/Button";
 import { Archive, ChatBubble, OpenNewWindow, ShieldCheck, Undo, WarningTriangle, Xmark } from "~/ui/icons";
-import { keyLabel } from "~/ui/keys";
 import { Waiting } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 import { type Entry, REVIEWED } from "../entries";
-import { ago, RUNNING, readWords } from "./rows";
+import { RUNNING, readWords } from "./rows";
 
 /** The review you are on, before you open it: what to look closely at, what it changes and how far you got. */
 export function Peek({
@@ -79,7 +79,7 @@ function OpenButton({ elsewhere, isStarted, onOpen }: { elsewhere: boolean; isSt
   return (
     <Button tone="primary" onClick={onOpen}>
       {isStarted ? "Continue review" : "Open review"}
-      <ButtonKey tone="primary">{keyLabel("Enter")}</ButtonKey>
+      <ButtonKey tone="primary" k="Enter" />
     </Button>
   );
 }
@@ -117,7 +117,7 @@ function Underway({ review }: { review: RecentReview }) {
       {review.drafts ? (
         <span className="flex items-center gap-1.5 px-2 text-caption text-ink-2 tabular-nums">
           <ChatBubble width={14} height={14} weight="fill" className="text-accent-ink" />
-          {review.drafts} {review.drafts === 1 ? "comment" : "comments"} to post
+          {counted(review.drafts, "comment")} to post
         </span>
       ) : null}
     </>
@@ -126,7 +126,7 @@ function Underway({ review }: { review: RecentReview }) {
 
 const pullFacts = (pr: Pull) => [
   pr.author,
-  `updated ${since(msOf(pr.updatedAt))}`,
+  `updated ${ago(msOf(pr.updatedAt))}`,
   pr.draft ? "draft" : null,
   pr.yourReview ? (REVIEWED[pr.yourReview] ?? "you reviewed") : null,
 ];
@@ -135,13 +135,8 @@ const reviewFacts = (r: RecentReview) => [
   // Without a pull request the branch is the title already.
   r.title ? r.branch : null,
   `against ${baseLabel(r.base)}`,
-  `opened ${since(r.openedAt)}`,
+  `opened ${ago(r.openedAt)}`,
 ];
-
-const since = (ms: number) => {
-  const time = ago(ms);
-  return time === "now" ? "just now" : `${time} ago`;
-};
 
 /** How large it is, then what to look closely at in it. */
 function Rated({ rating }: { rating: Rating }) {

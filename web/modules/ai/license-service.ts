@@ -1,12 +1,14 @@
 import { type QueryClient, QueryObserver, useQuery } from "@tanstack/react-query";
 import { Disposable, noop, toDisposable } from "~/shared/lib/lifecycle";
-import { KeychainWaits, type LicenseStatus, Locked, licenseQuery, readLicense } from "~/shared/server/api";
+import { KeychainWaits, licenseQuery, type NotStarted, readLicense } from "~/shared/server/api";
+import type { LicenseStatus } from "~/shared/server/nit";
 import type { INotificationService } from "~/shared/services/notification-service";
+import { atSettings } from "~/shared/sheets";
 import { createServiceId, type IStore } from "~/shared/state/service";
 import type { State } from "~/shared/state/state";
 
 /** The Settings fields this service opens. */
-export type LicenseSlice = Pick<State, "settingsOpen" | "settingsSection">;
+export type LicenseSlice = Pick<State, "settingsOpen" | "settingsPage">;
 
 const isCommunity = (license: LicenseStatus | undefined) => license?.edition.edition === "community";
 
@@ -89,23 +91,30 @@ export class LicenseService extends Disposable implements ILicenseService {
   }
 
   openProSettings() {
-    this._state.set({ settingsOpen: true, settingsSection: "license" });
+    this._state.set(atSettings("pro"));
   }
 }
 
 /**
  * An AI pass or job that didn't start. Locked (this nit is Community) says why, with a way to nit
- * Pro, rather than an error; anything else is an error.
+ * Pro, rather than an error. With no answer it may have started all the same: it shows once the
+ * live connection is back (`catchUp`).
  */
 export function sayAiNotStarted(
-  error: unknown,
+  failure: NotStarted,
   fallback: string,
   notifications: INotificationService,
   license: Pick<ILicenseService, "loadLicense" | "openProSettings">,
 ) {
-  if (error instanceof Locked) {
-    void license.loadLicense();
-    return notifications.notify(error.message, { label: "nit Pro", run: () => license.openProSettings() });
+  switch (failure._tag) {
+    case "Locked":
+      void license.loadLicense();
+      return notifications.notify(failure.message, { label: "nit Pro", run: () => license.openProSettings() });
+    case "Refused":
+      return notifications.error(failure.message);
+    case "Unsure":
+      return notifications.error(fallback, {
+        why: "nit didn't answer. If it started, it shows here once nit is back.",
+      });
   }
-  notifications.error(error instanceof Error ? error.message : fallback);
 }

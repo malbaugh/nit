@@ -7,10 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# For the tests of the crates built on this one: they write the page's TypeScript naming
+# this crate's types (`page.rs`), and import them from the file this crate writes.
+testing = ["dep:ts-rs", "nit-app/testing"]
+
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 nit-app.workspace = true
 nit-core.workspace = true
-nit-providers.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "fs", "signal", "net", "io-std"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -31,7 +36,6 @@ anyhow.workspace = true
 futures-util.workspace = true
 icu_collator.workspace = true
 moka.workspace = true
-async-trait.workspace = true
 base64 = "0.22"
 notify = "=9.0.0-rc.8"
 ignore = "0.4"
@@ -54,6 +58,8 @@ nit-app = { workspace = true, features = ["testing"] }
 # A stand-in for GitHub.
 axum.workspace = true
 tempfile.workspace = true
+# The page's TypeScript for what nit says of GitHub and the repository (`github/page.rs`, `page.rs`).
+ts-rs.workspace = true
 
 [lints]
 workspace = true

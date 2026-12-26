@@ -1,10 +1,10 @@
 import type { DiffLineAnnotation, FileDiffMetadata } from "@pierre/diffs";
 import type { CodeViewHandle } from "@pierre/diffs/react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { changeRuns } from "~/modules/review/lines";
 import { onDom } from "~/shared/lib/event";
-import type { Side } from "~/shared/server/types";
+import type { Side } from "~/shared/server/wire";
 
 type Mark = { side: Side | "note"; top: number; height: number };
 type Note = Pick<DiffLineAnnotation<unknown>, "side" | "lineNumber">;
@@ -32,6 +32,10 @@ export function merged(marks: readonly Mark[], least: number): Mark[] {
   return out;
 }
 
+/** The same marks: a measure that moved nothing draws nothing again. */
+const isSame = (a: readonly Mark[], b: readonly Mark[]) =>
+  a.length === b.length && a.every((m, i) => m.side === b[i].side && m.top === b[i].top && m.height === b[i].height);
+
 /**
  * The whole file beside its code, in place of a scrollbar: what was removed on the left of it and
  * added on the right, a dot at each comment, and the part on screen lit. Each mark is where the
@@ -51,6 +55,8 @@ export function Minimap<T>({
   const minimap = useRef<HTMLDivElement>(null);
   const lit = useRef<HTMLDivElement>(null);
   const [marks, setMarks] = useState<Mark[]>([]);
+  // Read once for the file, not at every measure: a long file has thousands.
+  const runs = useMemo(() => changeRuns(file), [file]);
 
   useEffect(() => {
     if (!scroller) return;
@@ -77,7 +83,7 @@ export function Minimap<T>({
         return a && b ? { top: (from + a.top) / whole, height: (b.top + b.height - a.top) / whole } : null;
       };
       const next: Mark[] = [];
-      for (const { side, start, end } of changeRuns(file)) {
+      for (const { side, start, end } of runs) {
         const at = place(side, start, end);
         if (at) next.push({ side, ...at });
       }
@@ -93,7 +99,7 @@ export function Minimap<T>({
     // the lines. Drawn in this frame, not the next: the marks would be seen beside the lines' old places.
     const resized = new ResizeObserver(() => {
       const next = measure();
-      if (next) flushSync(() => setMarks(next));
+      if (next) flushSync(() => setMarks((now) => (isSame(now, next) ? now : next)));
     });
     resized.observe(scroller);
     // The lines' own box too: the code's height follows it, a frame after for anyone watching only that.
@@ -102,7 +108,7 @@ export function Minimap<T>({
       scrolling.dispose();
       resized.disconnect();
     };
-  }, [view, scroller, file, notes]);
+  }, [view, scroller, file, runs, notes]);
 
   const drag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !scroller || !minimap.current || !lit.current) return;
