@@ -106,7 +106,7 @@ pub struct ReviewComment {
 }
 
 /// What became of a review, or of one comment, sent to GitHub: the page's `PostResult`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Posted {
@@ -115,6 +115,9 @@ pub struct Posted {
     /// Drafts posted as file comments because their lines are not in the pull request's diff.
     pub as_file_comments: Vec<String>,
     pub failed: Vec<PostFailure>,
+    /// Drafts on lines nit couldn't check against the pull request's newest commit, and why: not
+    /// sent, so still drafts. A line number from this checkout could be another line there.
+    pub unchecked: Vec<PostFailure>,
     /// Why GitHub did not publish the review, when it took the comments and refused the
     /// verdict (approving your own pull request): they wait in your pending review there.
     #[serde(default)]

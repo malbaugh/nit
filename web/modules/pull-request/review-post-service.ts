@@ -91,6 +91,28 @@ const RELOAD_WAIT = "5 seconds";
 const failed = (why: string, signIn?: true) =>
   ({ type: "failed", notPosted: { said: "Not posted.", why, ...(signIn ? { signIn } : {}) } }) as const;
 
+/** Not sent: its lines couldn't be checked against the pull request's newest commit, which a retry fetches. */
+const unchecked = (why: string): NotPosted => ({ said: "Not sent.", why, fetch: true });
+
+/**
+ * The comments a review that posted left behind, each with its reason, and what the box says of
+ * them; `null` when it left none.
+ */
+function leftBehind(result: PostResult) {
+  const failed: Record<string, NotPosted> = {
+    ...Object.fromEntries(result.failed.map((f) => [f.id, { said: "Not posted.", why: f.error }])),
+    ...Object.fromEntries(result.unchecked.map((u) => [u.id, unchecked(u.error)])),
+  };
+  const left = Object.keys(failed).length;
+  if (!left) return null;
+  const said = `${left} of ${counted(left + result.posted.length, "comment")} didn't post.`;
+  const one = left === 1;
+  const why = result.failed.length
+    ? `${one ? "It's" : "They're"} still pending, ${one ? "saying" : "each saying"} why.`
+    : `nit couldn't check ${one ? "its lines" : "their lines"} against the pull request's newest commit, so ${one ? "it's" : "they're"} still pending. Fetch and try again.`;
+  return { notPosted: { said, why }, failed };
+}
+
 const UNSURE: NotPosted = {
   said: "This may have posted.",
   why: "nit lost the connection before GitHub's answer came back. Check the pull request before you try again.",
@@ -210,7 +232,13 @@ export class ReviewPostService implements IReviewPostService {
             Effect.flatMap(() => {
               const now = lastReview(this._state.get());
               if (!now || now.url === before?.url) return Effect.fail(unsure);
-              return Effect.succeed<PostResult>({ url: now.url, posted: ids, asFileComments: [], failed: [] });
+              return Effect.succeed<PostResult>({
+                url: now.url,
+                posted: ids,
+                asFileComments: [],
+                failed: [],
+                unchecked: [],
+              });
             }),
           ),
         ),
@@ -233,6 +261,8 @@ export class ReviewPostService implements IReviewPostService {
       if (!saved) return { type: "posted" }; // deleted meanwhile: nothing to post
       const result = yield* self._send("COMMENT", "", [saved], true);
       if (!result.posted.includes(id)) {
+        const kept = result.unchecked.find((u) => u.id === id);
+        if (kept) return { type: "failed", notPosted: unchecked(kept.error) };
         const why = result.failed.find((f) => f.id === id)?.error;
         return failed(why ?? result.submitError ?? "GitHub didn't take it.");
       }
@@ -277,15 +307,8 @@ export class ReviewPostService implements IReviewPostService {
       // What GitHub took is up, summary and verdict with it: they are not sent a second time
       // with the comments that are left.
       self._clearPosted({ reviewSummary, reviewVerdict: s.reviewVerdict });
-      const left = result.failed.length;
-      if (left) {
-        const said = `${left} of ${counted(left + result.posted.length, "comment")} didn't post.`;
-        return {
-          type: "partly",
-          notPosted: { said, why: "They're still pending, each saying why." },
-          failed: Object.fromEntries(result.failed.map((f) => [f.id, { said: "Not posted.", why: f.error }])),
-        };
-      }
+      const left = leftBehind(result);
+      if (left) return { type: "partly", ...left };
       self._state.set({ submitOpen: false });
       const asFiles = result.asFileComments.length;
       self._sayPosted(

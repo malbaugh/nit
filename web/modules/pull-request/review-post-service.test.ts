@@ -26,6 +26,7 @@ const result = (r: Partial<PostResult>): PostResult => ({
   posted: [],
   asFileComments: [],
   failed: [],
+  unchecked: [],
   submitError: null,
   ...r,
 });
@@ -306,6 +307,39 @@ test("a review that left comments behind doesn't send its summary and verdict ag
   await service.submit();
   // The comment left behind goes as a plain comment, with nothing said twice.
   expect(sent[1].slice(0, 2)).toEqual(["COMMENT", ""]);
+});
+
+test("comments on lines nit couldn't check stay pending, offering a fetch, and the rest post once", async () => {
+  const why =
+    "nit couldn't fetch the pull request's newest commit, 0123abc, so it couldn't check this comment's lines against it.";
+  let posts = 0;
+  const { service, store, sent } = setUp(async () =>
+    posts++ === 0
+      ? result({ posted: ["a"], unchecked: [{ id: "b", error: why }], url: "u" })
+      : result({ posted: ["b"] }),
+  );
+  service.setSummary("Looks good");
+  await service.submit();
+  expect(store.get().post.refused).toEqual({ b: { said: "Not sent.", why, fetch: true } });
+  expect(store.get().post.notPosted).toEqual({
+    said: "1 of 2 comments didn't post.",
+    why: "nit couldn't check its lines against the pull request's newest commit, so it's still pending. Fetch and try again.",
+  });
+  // The summary went with the comment that posted.
+  expect(store.get().reviewSummary).toBe("");
+  // Fetch and try again: that comment alone, and it clears.
+  await service.commentNow("b");
+  expect(sent[1]).toEqual(["COMMENT", "", ["b"], true]);
+  expect(store.get().post.refused).toEqual({});
+});
+
+test("a comment posted alone whose lines couldn't be checked stays pending, offering a fetch", async () => {
+  const why =
+    "GitHub didn't say which commit the pull request is at now, so nit couldn't check this comment's lines against it.";
+  const { service, store } = setUp(async () => result({ unchecked: [{ id: "a", error: why }] }));
+  await service.commentNow("a");
+  expect(store.get().post.refused).toEqual({ a: { said: "Not sent.", why, fetch: true } });
+  expect(store.get().drafts.map((d) => d.id)).toEqual(["a", "b"]);
 });
 
 test("a retry looks for GitHub again before it says why not", async () => {

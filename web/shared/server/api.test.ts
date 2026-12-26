@@ -26,7 +26,7 @@ const postingWith = (answer: () => Promise<Response>) => {
   globalThis.fetch = answer as unknown as typeof fetch;
   return Effect.runPromise(Effect.result(api.postReview("COMMENT", "", ["a"])));
 };
-const posted = { url: null, posted: ["a"], asFileComments: [], failed: [] };
+const posted = { url: null, posted: ["a"], asFileComments: [], failed: [], unchecked: [] };
 
 test("a posted review's answer is read, and a refusal comes with the server's reason", async () => {
   expect(await postingWith(async () => Response.json(posted))).toEqual(Result.succeed(posted));

@@ -338,8 +338,12 @@ export const runningIdOf = (s: Pick<State, "agent" | "job">) =>
 /** AI is applying comments or doing a job. */
 export const isAiBusy = (s: Pick<State, "agent" | "job">) => runningIdOf(s) !== null;
 
-/** Why something didn't post: `said` leads ("Not posted."), `why` follows; `signIn` offers GitHub's sign-in. */
-export type NotPosted = { said: string; why: string; signIn?: boolean };
+/**
+ * Why something didn't post: `said` leads ("Not posted."), `why` follows; `signIn` offers GitHub's
+ * sign-in. `fetch`: its lines couldn't be checked against the pull request's newest commit, which a
+ * retry fetches first.
+ */
+export type NotPosted = { said: string; why: string; signIn?: boolean; fetch?: boolean };
 
 /** What the page knows of posting: what is on its way (one post at a time), and what didn't go. */
 export type Post = {

@@ -73,6 +73,19 @@ async fn post_to_the_end(State(s): State<Shared>, Json(body): Json<ReviewBody>) 
             }
             let n = result.posted.len();
             let comments = if n == 1 { "comment" } else { "comments" };
+            // Kept back, still drafts: their lines couldn't be checked against the pull request.
+            if let Some(first) = result.unchecked.first() {
+                let k = result.unchecked.len();
+                let held = if k == 1 { "comment" } else { "comments" };
+                term::log(
+                    &format!(
+                        "{} {k} {held} on lines not sent, still drafts: {}",
+                        term::color::yellow("!"),
+                        first.error
+                    ),
+                    &[],
+                );
+            }
             let line = match result.submit_error.as_deref() {
                 // The comments are in the pending review on GitHub; the verdict was refused.
                 Some(why) => format!(

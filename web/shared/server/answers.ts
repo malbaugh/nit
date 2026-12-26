@@ -15,6 +15,8 @@ export const PostResult = Schema.Struct({
   /** Drafts posted as file comments because their lines aren't in the PR's diff. */
   asFileComments: Schema.Array(Schema.String),
   failed: Schema.Array(Schema.Struct({ id: Schema.String, error: Schema.String })),
+  /** Drafts on lines nit couldn't check against the PR's newest commit: not sent, still drafts. */
+  unchecked: Schema.Array(Schema.Struct({ id: Schema.String, error: Schema.String })),
   /** GitHub took the comments and refused the verdict: they wait in your pending review there. */
   submitError: Schema.optional(Schema.NullOr(Schema.String)),
 });

@@ -22,10 +22,7 @@ pub mod types;
 
 use api::{token, Api, ApiError, NOT_SIGNED_IN, SIGN_INS};
 use nit_app::types::Draft;
-use post::{
-    comment_of, fetch_marks, placed_here, placed_there, post, send_marks, with_file_comments,
-    Marks, MarksError,
-};
+use post::{comment_of, fetch_marks, placed_here, send, send_marks, Marks, MarksError};
 use read::{
     fetch_details, fetch_threads, find_pr, pull_request, vars, Annotation, MyReview, Person,
     RESOLVE, UNRESOLVE,
@@ -477,16 +474,6 @@ impl GitHub {
             .map_or_else(Origin::default, |c| c.origin.clone())
     }
 
-    /// `review`'s comments at their lines on the pull request as it is now: its newest commit is
-    /// asked for, since it may have moved since this review connected.
-    async fn placed_there(&self, c: &Ctx, review: Review) -> (Review, Vec<String>) {
-        let (owner, name, number) = (&c.repo.owner, &c.repo.name, c.pr.number);
-        let head = pull_request(&c.api, owner, name, number)
-            .await
-            .map_or_else(|_| c.pr.head_sha.clone(), |(_, _, pr)| pr.head_sha);
-        placed_there(&self.0.root, &c.origin, number, &head, review).await
-    }
-
     /// Signs in, finds the PR and loads its threads while the page loads.
     pub fn warm(&self) {
         let me = self.clone();
@@ -589,7 +576,8 @@ impl GitHub {
         Ok(send_marks(&c, paths, viewed).await?)
     }
 
-    /// Posts `drafts` as one review: what became of each.
+    /// Posts `drafts` as one review: what became of each. One on lines nit couldn't check against
+    /// the pull request's newest commit stays a draft ([`Posted::unchecked`]).
     ///
     /// # Errors
     /// With GitHub's message.
@@ -606,17 +594,16 @@ impl GitHub {
             summary: summary.to_owned(),
             comments: drafts.iter().map(comment_of).collect(),
         };
-        let (review, on_file) = self.placed_there(&c, review).await;
-        let result = post(&c, &review, single).await.map_err(|e| e.to_string());
+        let result = send(&c, &self.0.root, review, single).await;
         self.forget_state().await;
-        Ok(with_file_comments(result?, &on_file))
+        result.map_err(|e| e.to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::api::{error_message, graphql_data, kept, Login};
-    use super::post::Mark;
+    use super::post::{post, Mark};
     use super::read::{changed_since, locale_compare, merged_from, parse_time, to_details};
     use super::types::ReviewComment;
     use super::*;
@@ -1276,7 +1263,7 @@ mod tests {
             summary: "s".into(),
             comments: vec![],
         };
-        let r = post(&ctx(api), &review, false).await;
+        let r = post(&ctx(api), &review, false, None).await;
         assert!(matches!(r, Err(ApiError::Graphql(_))), "{r:?}");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "nothing written after it: {seen:?}");
@@ -1320,7 +1307,7 @@ mod tests {
                 comment("broken", "c.ts", Some(2), None, None),
             ],
         };
-        let mut r = post(&ctx(api), &review, false).await.unwrap();
+        let mut r = post(&ctx(api), &review, false, None).await.unwrap();
         r.posted.sort();
         assert_eq!(r.posted, ["file", "lines", "reply"]);
         assert_eq!(r.as_file_comments, ["lines"]);
@@ -1343,7 +1330,7 @@ mod tests {
         assert_eq!(body(sent("reviews(first: 1"))["author"], "me");
         assert_eq!(
             body(sent("addPullRequestReview(input")),
-            json!({ "pr": "PR_1" })
+            json!({ "pr": "PR_1", "commit": null })
         );
         assert_eq!(
             body(sent(r#""startLine":3"#))["input"],
@@ -1456,7 +1443,7 @@ mod tests {
             summary: String::new(),
             comments: vec![comment],
         };
-        let r = post(&ctx(api), &review, false).await.unwrap();
+        let r = post(&ctx(api), &review, false, None).await.unwrap();
         assert_eq!(
             r.posted,
             ["a"],
@@ -1482,7 +1469,7 @@ mod tests {
             summary: String::new(),
             comments: Vec::new(),
         };
-        let r = post(&ctx(api), &again, false).await.unwrap();
+        let r = post(&ctx(api), &again, false, None).await.unwrap();
         assert_eq!(r.url.as_deref(), Some("https://github.com/o/r/pull/7#r"));
         assert_eq!(r.submit_error, None);
         let seen = seen.lock().unwrap();
@@ -1527,7 +1514,7 @@ mod tests {
             reply("submitPullRequestReview", ok(json!({ "submitPullRequestReview": { "pullRequestReview": { "url": "https://github.com/o/r/pull/7#c" } } }))),
         ])
         .await;
-        let r = post(&ctx(api), &one, true).await.unwrap();
+        let r = post(&ctx(api), &one, true, None).await.unwrap();
         assert_eq!(r.posted, ["a"]);
         assert_eq!(r.url.as_deref(), Some("https://github.com/o/r/pull/7#c"));
         assert!(seen
@@ -1538,12 +1525,202 @@ mod tests {
 
         // Comments wait in a pending review (from GitHub's page): submitting would publish them.
         let (api, seen) = github(vec![pending(2), ("", 200, json!({ "data": {} }))]).await;
-        let r = post(&ctx(api), &one, true).await;
+        let r = post(&ctx(api), &one, true, None).await;
         assert!(
             matches!(&r, Err(e) if e.to_string().contains("pending review on GitHub with 2 comments")),
             "{r:?}"
         );
         assert_eq!(seen.lock().unwrap().len(), 1, "nothing written");
+    }
+
+    /// A pull request whose head moved past this clone: `up` is its origin, where pull request 7's
+    /// head has a line put above the three of `a.txt` the clone has. The clone's fetch fails, as it
+    /// does when git's sign-in to the origin expired, until `fetch_works`.
+    struct Moved {
+        up: tempfile::TempDir,
+        work: tempfile::TempDir,
+        /// The clone's commit, and the pull request's head on GitHub.
+        here: String,
+        head: String,
+    }
+
+    impl Moved {
+        fn new() -> Self {
+            use crate::git::tests::{git, repo};
+            let up = repo();
+            let commit = |text: &str, message: &str| {
+                std::fs::write(up.path().join("a.txt"), text).unwrap();
+                git(up.path(), &["commit", "-qam", message]);
+                git(up.path(), &["rev-parse", "HEAD"]).trim().to_owned()
+            };
+            let here = commit("one\ntwo\nthree\n", "three lines");
+            let work = tempfile::tempdir().unwrap();
+            let from = up.path().to_str().unwrap();
+            git(work.path(), &["clone", "-q", from, "."]);
+            let head = commit("zero\none\ntwo\nthree\n", "a line above");
+            git(up.path(), &["update-ref", "refs/pull/7/head", &head]);
+            git(
+                work.path(),
+                &["remote", "set-url", "origin", "/nowhere/nit-test"],
+            );
+            Self {
+                up,
+                work,
+                here,
+                head,
+            }
+        }
+
+        fn fetch_works(&self) {
+            let from = self.up.path().to_str().unwrap();
+            crate::git::tests::git(self.work.path(), &["remote", "set-url", "origin", from]);
+        }
+    }
+
+    /// GitHub, saying the pull request is at `head`, and taking whatever is posted.
+    async fn taking(head: &str) -> (Api, Seen) {
+        let ok = |data: Value| json!({ "data": data });
+        github(vec![
+            ("viewer { login }", 200, ok(json!({ "viewer": { "login": "me" }, "repository": { "pullRequest": {
+                "id": "PR_1", "number": 7, "title": "t", "url": "u", "state": "OPEN", "headRefOid": head } } }))),
+            ("reviews(first: 1", 200, ok(json!({ "repository": { "pullRequest": { "reviews": { "nodes": [] } } } }))),
+            ("addPullRequestReview(input", 200, ok(json!({ "addPullRequestReview": { "pullRequestReview": { "id": "PRR_1" } } }))),
+            ("addPullRequestReviewThreadReply", 200, ok(json!({ "addPullRequestReviewThreadReply": { "comment": { "id": "C" } } }))),
+            ("addPullRequestReviewThread(input", 200, ok(json!({ "addPullRequestReviewThread": { "thread": { "id": "T" } } }))),
+            ("submitPullRequestReview", 200, ok(json!({ "submitPullRequestReview": { "pullRequestReview": { "url": "https://github.com/o/r/pull/7#r" } } }))),
+        ])
+        .await
+    }
+
+    /// A comment on `three` (line 3 here), one on a removed line, one on the file and a reply; each
+    /// says its own id, to be found in what was sent.
+    fn four_comments() -> Vec<ReviewComment> {
+        let comment = |id: &str, side, line, reply_to: Option<&str>| ReviewComment {
+            id: id.into(),
+            path: "a.txt".into(),
+            side,
+            line,
+            start_line: None,
+            body: id.into(),
+            reply_to: reply_to.map(Into::into),
+        };
+        vec![
+            comment("line", Side::Additions, Some(3), None),
+            comment("removed", Side::Deletions, Some(1), None),
+            comment("file", Side::Additions, None, None),
+            comment("reply", Side::Additions, Some(1), Some("PRRT_1")),
+        ]
+    }
+
+    fn reviewing(comments: Vec<ReviewComment>) -> Review {
+        Review {
+            event: ReviewEvent::Comment,
+            summary: String::new(),
+            comments,
+        }
+    }
+
+    fn sorted(mut ids: Vec<String>) -> Vec<String> {
+        ids.sort();
+        ids
+    }
+
+    /// The variables of the one request `needle` is in.
+    fn variables(seen: &[String], needle: &str) -> Value {
+        let found: Vec<&String> = seen.iter().filter(|s| s.contains(needle)).collect();
+        assert_eq!(found.len(), 1, "{needle} in {seen:?}");
+        let body = found[0].split_once(' ').unwrap().1;
+        serde_json::from_str::<Value>(body).unwrap()["variables"].clone()
+    }
+
+    #[tokio::test]
+    async fn comments_on_lines_stay_drafts_when_the_moved_head_cannot_be_fetched() {
+        let pr = Moved::new();
+        let (api, seen) = taking(&pr.head).await;
+        let r = send(&ctx(api), pr.work.path(), reviewing(four_comments()), false)
+            .await
+            .unwrap();
+        assert_eq!(sorted(r.posted), ["file", "reply"]);
+        assert_eq!(r.failed, []);
+        let unchecked: Vec<String> = r.unchecked.iter().map(|u| u.id.clone()).collect();
+        assert_eq!(sorted(unchecked), ["line", "removed"]);
+        let short = &pr.head[..7];
+        assert!(
+            r.unchecked.iter().all(|u| u.error
+                == format!("nit couldn't fetch the pull request's newest commit, {short}, so it couldn't check this comment's lines against it.")),
+            "{:?}",
+            r.unchecked
+        );
+        let seen = seen.lock().unwrap();
+        assert!(
+            !seen.iter().any(|s| s.contains(r#""subjectType":"LINE""#)),
+            "no line number went: {seen:?}"
+        );
+        assert_eq!(
+            variables(&seen, r#""body":"file""#)["input"]["subjectType"],
+            "FILE"
+        );
+        // The review is on the commit GitHub said, whatever comes after.
+        assert_eq!(
+            variables(&seen, "addPullRequestReview(input")["commit"],
+            json!(pr.head)
+        );
+    }
+
+    #[tokio::test]
+    async fn every_comment_goes_when_the_pull_request_is_where_this_clone_is() {
+        let pr = Moved::new();
+        let (api, seen) = taking(&pr.here).await;
+        let r = send(&ctx(api), pr.work.path(), reviewing(four_comments()), false)
+            .await
+            .unwrap();
+        assert_eq!(sorted(r.posted), ["file", "line", "removed", "reply"]);
+        assert_eq!((r.failed, r.unchecked), (vec![], vec![]));
+        let seen = seen.lock().unwrap();
+        let line = variables(&seen, r#""body":"line""#)["input"].clone();
+        assert_eq!((&line["line"], &line["side"]), (&json!(3), &json!("RIGHT")));
+        let removed = variables(&seen, r#""body":"removed""#)["input"].clone();
+        assert_eq!(
+            (&removed["line"], &removed["side"]),
+            (&json!(1), &json!("LEFT"))
+        );
+        assert_eq!(
+            variables(&seen, "addPullRequestReview(input")["commit"],
+            json!(pr.here)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_drafts_kept_back_go_once_the_head_is_fetched_and_nothing_goes_twice() {
+        let pr = Moved::new();
+        let (api, seen) = taking(&pr.head).await;
+        let c = ctx(api);
+        let comments = four_comments();
+        let first = send(&c, pr.work.path(), reviewing(comments.clone()), false)
+            .await
+            .unwrap();
+        // What the server does with the answer: a posted draft is gone, the rest are still drafts.
+        let left: Vec<ReviewComment> = comments
+            .into_iter()
+            .filter(|d| !first.posted.contains(&d.id))
+            .collect();
+        let sent_first = seen.lock().unwrap().len();
+
+        pr.fetch_works();
+        let again = send(&c, pr.work.path(), reviewing(left), false)
+            .await
+            .unwrap();
+        assert_eq!(sorted(again.posted), ["line", "removed"]);
+        assert_eq!((again.failed, again.unchecked), (vec![], vec![]));
+        let seen = seen.lock().unwrap();
+        // `three` is line 4 in the head: the line above it moved it down.
+        let line = variables(&seen[sent_first..], r#""body":"line""#)["input"].clone();
+        assert_eq!(line["line"], 4);
+        for id in ["line", "removed", "file", "reply"] {
+            let body = format!(r#""body":"{id}""#);
+            let times = seen.iter().filter(|s| s.contains(&body)).count();
+            assert_eq!(times, 1, "{id} went {times} times: {seen:?}");
+        }
     }
 
     #[test]

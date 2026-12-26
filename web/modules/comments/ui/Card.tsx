@@ -322,7 +322,13 @@ export function NotPosted({ id, reason }: { id: string; reason: Reason }) {
         </Button>
       ) : (
         <Tooltip
-          label={posting ? "Another post is on its way" : "It stays pending, and posts with your review too"}
+          label={
+            posting
+              ? "Another post is on its way"
+              : reason.fetch
+                ? "nit fetches the pull request's newest commit, then posts this comment at its line there"
+                : "It stays pending, and posts with your review too"
+          }
           side="top"
         >
           <Button
@@ -333,7 +339,7 @@ export function NotPosted({ id, reason }: { id: string; reason: Reason }) {
             explained
             onClick={() => post.commentNow(id)}
           >
-            Retry
+            {reason.fetch ? "Fetch and try again" : "Retry"}
           </Button>
         </Tooltip>
       )}

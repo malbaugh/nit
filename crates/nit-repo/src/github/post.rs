@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 
 use super::api::ApiError;
 use super::read::{
-    Nodes, PageInfo, Repository, ADD_REVIEW, ADD_THREAD, MARKS_QUERY, PENDING_QUERY, REPLY, SUBMIT,
+    pull_request, Nodes, PageInfo, Repository, ADD_REVIEW, ADD_THREAD, MARKS_QUERY, PENDING_QUERY,
+    REPLY, SUBMIT,
 };
 use super::types::{PostFailure, Posted, Review, ReviewComment, ReviewEvent, Thread};
 use super::Ctx;
@@ -199,8 +200,10 @@ impl<'a> SinceHead<'a> {
         line: u32,
         step: fn(u32, &git::Changes) -> Option<u32>,
     ) -> Place {
-        let Some(changed) = self.changes(path).await else {
-            return Place::Unchanged;
+        let changed = match self.changes(path).await {
+            Ok(Some(changed)) => changed,
+            Ok(None) => return Place::Unchanged,
+            Err(Untold) => return Place::Untold,
         };
         let start = start.map(|l| step(l, changed));
         match (step(line, changed), start) {
@@ -213,18 +216,24 @@ impl<'a> SinceHead<'a> {
         }
     }
 
-    /// How `path` changed since the commit; `None` when it didn't, or can't be told.
-    async fn changes(&mut self, path: &str) -> Option<&git::Changes> {
+    /// How `path` changed since the commit; `None` when it didn't.
+    async fn changes(&mut self, path: &str) -> Result<Option<&git::Changes>, Untold> {
         if !self.unlike.contains(path) {
-            return None;
+            return Ok(None);
         }
         if !self.files.contains_key(path) {
             let found = git::changes_since(self.root, self.head, path).await;
             self.files.insert(path.to_owned(), found);
         }
-        self.files.get(path)?.as_ref()
+        match self.files.get(path) {
+            Some(Some(changed)) => Ok(Some(changed)),
+            _ => Err(Untold),
+        }
     }
 }
+
+/// A file changed since the commit, and git couldn't say how.
+struct Untold;
 
 /// Where a thread or comment is, after the change to its file since the commit.
 enum Place {
@@ -236,6 +245,8 @@ enum Place {
     },
     /// One of its own lines changed.
     Gone,
+    /// Its file changed, and git couldn't say how.
+    Untold,
 }
 
 /// "Line N" or "Lines a–b", for a comment that names its lines.
@@ -266,7 +277,8 @@ pub(super) async fn placed_here(
             .place(&t.path, t.start_line, line, git::follow_line)
             .await
         {
-            Place::Unchanged => {}
+            // As GitHub has it: where it shows is all that is at stake.
+            Place::Unchanged | Place::Untold => {}
             Place::At { start, line } => {
                 t.line = Some(line);
                 t.start_line = start;
@@ -281,27 +293,53 @@ pub(super) async fn placed_here(
     threads
 }
 
-/// The comments at their lines in the pull request's newest commit, as GitHub numbers them. One
-/// on a line of this checkout's own (an edit not pushed) isn't on GitHub: it goes on the file,
-/// naming its line here, and is listed with the ids returned.
+/// What [`placed_there`] made of a review's comments.
+pub(super) struct Placed {
+    /// What goes, each comment at its lines in the pull request's newest commit.
+    pub review: Review,
+    /// The comments on lines of this checkout's own, which go on their file naming the line.
+    pub on_file: Vec<String>,
+    /// The comments that don't go, and why: their lines couldn't be checked against that commit.
+    pub unchecked: Vec<PostFailure>,
+}
+
+/// The comments at their lines in the pull request's newest commit, `head`, as GitHub numbers
+/// them. One on a line of this checkout's own (an edit not pushed) isn't on GitHub: it goes on
+/// the file, naming its line here.
+///
+/// One whose lines can't be checked against `head` doesn't go at all. GitHub takes a line number
+/// as `head` has it, and the number from this checkout can be another line there that GitHub
+/// takes all the same. That is every comment on lines when `head` isn't known, or isn't in this
+/// clone and can't be fetched (git's sign-in to the origin expired, say). A file comment or a
+/// reply names no line, and goes.
 pub(super) async fn placed_there(
     root: &Path,
     origin: &Origin,
     number: u64,
-    head: &str,
+    head: Option<&str>,
     mut review: Review,
-) -> (Review, Vec<String>) {
-    let mut on_file = Vec::new();
-    let Some(mut since) = SinceHead::of(root, number, head, origin).await else {
-        return (review, on_file);
+) -> Placed {
+    let mut since = match head {
+        Some(head) => SinceHead::of(root, number, head, origin).await,
+        None => None,
     };
-    for d in &mut review.comments {
-        if d.reply_to.is_some() || d.side != Side::Additions {
-            continue;
-        }
-        let Some(line) = d.line else {
+    let mut on_file = Vec::new();
+    let mut unchecked = Vec::new();
+    for mut d in std::mem::take(&mut review.comments) {
+        let Some(line) = d.line.filter(|_| d.reply_to.is_none()) else {
+            review.comments.push(d);
             continue;
         };
+        let Some(since) = since.as_mut() else {
+            let error = not_at_head(head);
+            unchecked.push(PostFailure { id: d.id, error });
+            continue;
+        };
+        // A removed line is numbered as the pull request's base has it, which the head doesn't move.
+        if d.side != Side::Additions {
+            review.comments.push(d);
+            continue;
+        }
         match since
             .place(&d.path, d.start_line, line, git::line_before)
             .await
@@ -318,9 +356,33 @@ pub(super) async fn placed_there(
                 d.start_line = None;
                 on_file.push(d.id.clone());
             }
+            Place::Untold => {
+                let error = format!(
+                    "git couldn't compare {} with the pull request's newest commit, so nit couldn't check this comment's lines against it.",
+                    d.path
+                );
+                unchecked.push(PostFailure { id: d.id, error });
+                continue;
+            }
         }
+        review.comments.push(d);
     }
-    (review, on_file)
+    Placed {
+        review,
+        on_file,
+        unchecked,
+    }
+}
+
+/// Why a comment on lines didn't go when the pull request's newest commit, `head`, isn't here.
+fn not_at_head(head: Option<&str>) -> String {
+    match head {
+        None => "GitHub didn't say which commit the pull request is at now, so nit couldn't check this comment's lines against it.".to_owned(),
+        Some(head) => format!(
+            "nit couldn't fetch the pull request's newest commit, {}, so it couldn't check this comment's lines against it.",
+            head.get(..7).unwrap_or(head)
+        ),
+    }
 }
 
 /// A line GitHub can't place in the pull request's diff, as opposed to a network or permission error.
@@ -402,7 +464,15 @@ pub(super) fn with_file_comments(mut result: Posted, on_file: &[String]) -> Post
 ///
 /// `single` posts one comment at once, as GitHub's "Add single comment" does. It refuses when you
 /// already have a pending review there with comments in it: submitting would publish them too.
-pub(super) async fn post(c: &Ctx, review: &Review, single: bool) -> Result<Posted, ApiError> {
+///
+/// A review nit starts is on `commit`, the pull request's newest as its lines were placed in: a
+/// push while they go doesn't move them onto other lines.
+pub(super) async fn post(
+    c: &Ctx,
+    review: &Review,
+    single: bool,
+    commit: Option<&str>,
+) -> Result<Posted, ApiError> {
     let mut v = c.vars();
     v["author"] = json!(c.viewer);
     let existing: Value = c.api.graphql(PENDING_QUERY, v).await?;
@@ -420,10 +490,20 @@ pub(super) async fn post(c: &Ctx, review: &Review, single: bool) -> Result<Poste
             "You have a pending review on GitHub with {waiting} {comments}, and posting this one alone would publish them too. Add it to your review and submit them together."
         )));
     }
+    let summary = review.summary.trim();
+    // Nothing to add, publish or say: a review started for it would be left empty, pending.
+    if review.comments.is_empty()
+        && waiting == 0
+        && summary.is_empty()
+        && review.event == ReviewEvent::Comment
+    {
+        return Ok(Posted::default());
+    }
     let review_id = if let Some(id) = pending {
         id.to_owned()
     } else {
-        let added: Value = c.api.graphql(ADD_REVIEW, json!({ "pr": c.id })).await?;
+        let input = json!({ "pr": c.id, "commit": commit });
+        let added: Value = c.api.graphql(ADD_REVIEW, input).await?;
         added
             .pointer("/addPullRequestReview/pullRequestReview/id")
             .and_then(Value::as_str)
@@ -440,13 +520,7 @@ pub(super) async fn post(c: &Ctx, review: &Review, single: bool) -> Result<Poste
         .collect();
     let outcomes: Vec<(&str, Result<bool, ApiError>)> =
         stream::iter(tasks).buffer_unordered(4).collect().await;
-    let mut result = Posted {
-        url: None,
-        posted: Vec::new(),
-        as_file_comments: Vec::new(),
-        failed: Vec::new(),
-        submit_error: None,
-    };
+    let mut result = Posted::default();
     for (id, outcome) in outcomes {
         match outcome {
             Ok(as_file) => {
@@ -462,7 +536,6 @@ pub(super) async fn post(c: &Ctx, review: &Review, single: bool) -> Result<Poste
         }
     }
     // Submit even if some comments failed: what was added is real; failed drafts stay local.
-    let summary = review.summary.trim();
     let anything = !result.posted.is_empty() || waiting > 0 || !summary.is_empty();
     if anything || review.event != ReviewEvent::Comment {
         let body = (!summary.is_empty()).then_some(summary);
@@ -486,6 +559,33 @@ pub(super) async fn post(c: &Ctx, review: &Review, single: bool) -> Result<Poste
         }
     }
     Ok(result)
+}
+
+/// Posts `review` as [`post`] does, its comments first placed at their lines in the pull request's
+/// newest commit as GitHub says it is now ([`placed_there`]): it may have moved since the review
+/// connected. A comment whose lines couldn't be checked against it doesn't go, and is listed as
+/// `unchecked`, still a draft.
+pub(super) async fn send(
+    c: &Ctx,
+    root: &Path,
+    review: Review,
+    single: bool,
+) -> Result<Posted, ApiError> {
+    let (owner, name, number) = (&c.repo.owner, &c.repo.name, c.pr.number);
+    // Not the head this review connected at: placed in that one, lines could be off by a push.
+    let head = pull_request(&c.api, owner, name, number)
+        .await
+        .ok()
+        .map(|(_, _, pr)| pr.head_sha);
+    let placed = placed_there(root, &c.origin, number, head.as_deref(), review).await;
+    // A single comment that can't go: nothing is asked of GitHub.
+    let mut result = if single && placed.review.comments.is_empty() {
+        Posted::default()
+    } else {
+        post(c, &placed.review, single, head.as_deref()).await?
+    };
+    result.unchecked = placed.unchecked;
+    Ok(with_file_comments(result, &placed.on_file))
 }
 
 /// The fence for a block that holds `text`: backticks, three at least and one more than the

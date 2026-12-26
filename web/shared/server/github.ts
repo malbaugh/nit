@@ -110,6 +110,11 @@ export type Posted = {
   asFileComments: Array<string>;
   failed: Array<PostFailure>;
   /**
+   * Drafts on lines nit couldn't check against the pull request's newest commit, and why: not
+   * sent, so still drafts. A line number from this checkout could be another line there.
+   */
+  unchecked: Array<PostFailure>;
+  /**
    * Why GitHub did not publish the review, when it took the comments and refused the
    * verdict (approving your own pull request): they wait in your pending review there.
    */
