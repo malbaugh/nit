@@ -4,6 +4,7 @@
 //! setting (viewed files, drafts, panel widths) stays in nit's database.
 
 pub mod file;
+pub mod languages;
 pub mod migrate;
 pub mod page;
 pub mod schema;

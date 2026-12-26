@@ -17,6 +17,7 @@ import {
 import { IReviewService, ReviewService } from "~/modules/review/review-service";
 import { IViewedService, ViewedService } from "~/modules/review/viewed-service";
 import { ISecurityService, SecurityService } from "~/modules/security/security-service";
+import { ILanguageServersService, LanguageServersService } from "~/modules/settings/language-servers-service";
 import { HoverService, IHoverService } from "~/modules/symbols/hover-service";
 import { ILookupService, LookupService } from "~/modules/symbols/lookup-service";
 import { packageOf } from "~/modules/symbols/packages";
@@ -125,6 +126,15 @@ export function createServices(kept: Kept): ServiceCollection {
   actionRegistry.registerActions(actions);
   const plugins = services.set(IPluginsService, new PluginsService(store, api, actionRegistry));
   const security = services.set(ISecurityService, new SecurityService(store, api));
+  services.set(
+    ILanguageServersService,
+    new LanguageServersService(api, () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["intel-status"] }),
+        queryClient.invalidateQueries({ queryKey: configQuery.queryKey }),
+      ]),
+    ),
+  );
   services.set(
     ILiveService,
     new LiveService(

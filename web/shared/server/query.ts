@@ -1,10 +1,10 @@
 import { type AsyncStorage, experimental_createQueryPersister } from "@tanstack/query-persist-client-core";
-import { type DataTag, QueryCache, QueryClient, queryOptions } from "@tanstack/react-query";
+import { type DataTag, keepPreviousData, QueryCache, QueryClient, queryOptions } from "@tanstack/react-query";
 import { createStore, del, entries, get, set, type UseStore } from "idb-keyval";
 import { runWhenIdle, settledWithin } from "../lib/async";
 import { noop } from "../lib/lifecycle";
 import { loadBrowserKept } from "../lib/storage";
-import { type At, api, licenseQuery, remembered, waitingForYou } from "./api";
+import { type At, api, licenseQuery, remembered, type ServerEntry, waitingForYou } from "./api";
 import type { Waiting } from "./nit";
 import type { FileContents } from "./wire";
 
@@ -391,12 +391,24 @@ export const securityScannersQuery = (review: string | null) =>
     ...LOADED,
   });
 
-/** Every language nit reads, and how the server of each stands; with no repository, nit's own reading alone. */
-export const languagesQuery = (review: string | null) =>
+/**
+ * Each language's server, its linters and your own servers, as `review`'s repository has them;
+ * with no repository, what you chose. Under "intel-status", so what turns a server on asks again.
+ */
+export const languageServersQuery = (review: string | null) =>
   queryOptions({
-    queryKey: ["intel-status", review ?? "", "all"],
-    queryFn: () => api.intelStatus(undefined, true, review),
+    queryKey: ["intel-status", review ?? "", "language-servers"],
+    queryFn: () => api.languageServers(review),
     ...LOADED,
+  });
+
+/** What nit says of a server you are writing in the form, before it is saved. */
+export const serverCheckQuery = (entry: ServerEntry, was: string | null, review: string | null) =>
+  queryOptions({
+    queryKey: ["server-check", review ?? "", was ?? "", JSON.stringify(entry)],
+    queryFn: () => api.checkServer(entry, was, review),
+    placeholderData: keepPreviousData,
+    staleTime: Number.POSITIVE_INFINITY,
   });
 
 /** How long Settings waits for its answers. They take nit milliseconds; GitHub, asked who you are, may not. */
@@ -419,7 +431,7 @@ export const askForSettings = (review: string | null) =>
       queryClient.query(codexAuthQuery),
       queryClient.query(aiRunsQuery),
       queryClient.query(agentsQuery),
-      queryClient.query(languagesQuery(review)),
+      queryClient.query(languageServersQuery(review)),
       queryClient.query(securityScannersQuery(review)),
       ...(review ? [queryClient.query(learnedQuery(review))] : []),
     ],

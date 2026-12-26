@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use super::file::{ConfigFile, Loaded, Problem};
-use super::schema::{accept, dotted, fixed_leaves, get_at, schema, schema_at, undotted};
+use super::schema::{dotted, fixed_leaves, get_at, schema, schema_at, undotted};
 use super::settings::{Config, SignIn};
 use crate::store::Store;
 use crate::term;
@@ -387,26 +387,23 @@ pub fn layout(saved: Value, config: &Config) -> Value {
     l
 }
 
-/// Writes `pairs` into the config, one key at a time; a value that's unchanged isn't written.
+/// Writes `pairs` into the config as one change; a value that's unchanged isn't written, so
+/// what you wrote by hand there stays as you wrote it. All or nothing.
 ///
 /// # Errors
 /// The first key that can't be written, and why.
 pub fn set_all(file: &ConfigFile, store: &Store, pairs: &[(&str, Value)]) -> Result<(), String> {
     let now = serde_json::to_value(&file.get().config).unwrap_or_default();
-    // All or nothing: every value is checked before any is written.
-    let mut candidate = now.clone();
-    for (key, v) in pairs.iter().filter(|(_, v)| !v.is_null()) {
-        let path = undotted(key).ok_or_else(|| format!("\"{key}\" isn't a key"))?;
-        candidate = accept(&candidate, &path, v).map_err(|e| format!("{key}: {e}"))?;
+    let changed: Vec<(String, Value)> = pairs
+        .iter()
+        .filter(|(key, v)| {
+            let was = undotted(key).and_then(|p| get_at(&now, &p).cloned());
+            was.as_ref() != Some(v) && !(v.is_null() && was.is_none())
+        })
+        .map(|(key, v)| ((*key).to_owned(), v.clone()))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
     }
-    for (key, v) in pairs {
-        let same = undotted(key)
-            .and_then(|p| get_at(&now, &p).cloned())
-            .as_ref()
-            == Some(v);
-        if !same {
-            file.set(store, key, v)?;
-        }
-    }
-    Ok(())
+    file.set_many(store, &changed)
 }

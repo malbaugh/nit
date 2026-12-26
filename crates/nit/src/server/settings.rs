@@ -67,6 +67,7 @@ impl Scope for Shared {
 
 pub fn routes<S: Scope>() -> Router<S> {
     Router::new()
+        .merge(super::languages::writes::<S>())
         .route("/api/config", get(config_list::<S>).put(config_set::<S>))
         .route("/api/config/open", post(config_open::<S>))
         .route("/api/settings", put(save_settings::<S>))

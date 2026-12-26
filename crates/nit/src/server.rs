@@ -12,6 +12,7 @@ mod desk;
 mod drafts;
 mod github;
 pub mod intel;
+pub(crate) mod languages;
 mod learned;
 mod live;
 pub mod marks;
@@ -136,6 +137,7 @@ where
         .route("/api/reveal", post(settings::reveal))
         .route("/api/viewed", post(review::set_viewed))
         .merge(settings::routes())
+        .merge(languages::routes())
         .merge(agent::routes())
         .merge(conflicts::routes())
         .merge(people::routes())

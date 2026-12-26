@@ -6,7 +6,7 @@ test("a link into Settings opens at its page, and the list follows as you scroll
   page,
 }) => {
   await shop.open({ "a.ts": "a\n" }, { "a.ts": "b\n" });
-  await page.goto(`${nit.url}/settings?page=languages`);
+  await page.goto(`${nit.url}/settings?page=language-servers`);
   const heading = (name: string) => page.getByRole("heading", { level: 2, name });
   /** Where a page's title is, from the top of what scrolls. */
   const top = async (name: string) => {
@@ -15,10 +15,10 @@ test("a link into Settings opens at its page, and the list follows as you scroll
   };
   const listed = (name: string) => page.getByRole("button", { name, exact: true });
 
-  await expect.poll(() => top("Languages")).toBeLessThan(60);
-  await expect(listed("Languages")).toHaveAttribute("aria-current", "page");
+  await expect.poll(() => top("Language servers")).toBeLessThan(60);
+  await expect(listed("Language servers")).toHaveAttribute("aria-current", "page");
 
-  await heading("Languages").hover();
+  await heading("Language servers").hover();
   await page.mouse.wheel(0, -20_000);
   await expect(listed("Appearance")).toHaveAttribute("aria-current", "page");
 

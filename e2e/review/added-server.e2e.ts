@@ -66,7 +66,7 @@ test("a server added in config.toml answers for a language nit doesn't read, and
   );
   try {
     const repo = await shop.open(base, feat);
-    await page.goto(`${nit.url}/settings?page=languages`);
+    await page.goto(`${nit.url}/settings?page=language-servers`);
     const on = page.getByRole("switch", { name: /^Nix server for this repository/ });
     await on.click();
     await expect(on).toBeChecked();

@@ -8,6 +8,7 @@ import {
   AgentRunStarted,
   isUnreachable,
   JobStarted,
+  LanguageServersSaved,
   Locked,
   NeedsGitHub,
   PluginRunStarted,
@@ -35,6 +36,7 @@ import type {
   IntelStatus,
   Introduced,
   KnownAgent,
+  LanguageServers,
   Launchpad,
   LicenseStatus,
   MergeCheck,
@@ -46,6 +48,7 @@ import type {
   RemovedMatch,
   ReviewMap,
   Scanners,
+  ServerCheck,
   ServerPlaces,
   Waiting,
 } from "./nit";
@@ -157,6 +160,10 @@ const post = Effect.fnUntraced(function* <A>(
   return yield* Schema.decodeUnknownEffect(answer)(told).pipe(Effect.mapError(unsure));
 });
 
+/** A change at nit's own address or `review`'s, as `change` makes one. */
+const changeAt = <A>(review: string | null, url: string, body: unknown, answer: Schema.ConstraintDecoder<A>) =>
+  unlocked(post(at(review) + url, body, answer), url);
+
 /** Starts AI on this page's review. */
 const start = <A>(url: string, body: unknown, answer: Schema.ConstraintDecoder<A>) => post(base + url, body, answer);
 
@@ -184,6 +191,23 @@ async function ask<T>(url: string, signal?: AbortSignal): Promise<T> {
     ? read<T>(answer.status, answer.body, said("GET", url))
     : request<T>("GET", base + url, undefined, signal);
 }
+
+/** A server of yours as the form writes it (`conf/languages.rs`'s `Entry`). */
+export type ServerEntry = {
+  id: string;
+  command: string[];
+  extensions: Record<string, string>;
+  /** JSON text, or empty. */
+  initializationOptions: string;
+};
+
+/** Saving a server: what it was called, and the language it is added for, as its server or a linter. */
+export type ServerSaving = {
+  entry: ServerEntry;
+  was: string | null;
+  language: string | null;
+  role: "server" | "linter" | null;
+};
 
 /** A package as `/api/package` describes it. */
 export type PackageInfo = {
@@ -529,6 +553,23 @@ export const api = {
   /** Starts installing a server on this machine, with nit's own command for it; `intelStatus` says how it goes. */
   intelInstall: (id: string, review?: string | null) =>
     request<{ installing: boolean }>("POST", `${at(review)}/api/intel/install`, { id }),
+  /** Each language's server and linters, and your own servers; as `review`'s repository has them, or with none. */
+  languageServers: (review: string | null) => request<LanguageServers>("GET", `${at(review)}/api/language-servers`),
+  /** What nit says of a server you are writing, before it is saved: nothing is written. */
+  checkServer: (entry: ServerEntry, was: string | null, review: string | null) =>
+    request<ServerCheck>("POST", `${at(review)}/api/language-servers/check`, { entry, was }),
+  /** The server that answers for `language`; null puts back nit's choice. */
+  chooseServer: (language: string, server: string | null, review: string | null) =>
+    changeAt(review, "/api/language-servers/choose", { language, server }, LanguageServersSaved),
+  /** Your server written whole (renamed from `was`), and chosen for `language` or added as its linter. */
+  saveServer: (saving: ServerSaving, review: string | null) =>
+    changeAt(review, "/api/language-servers/save", saving, LanguageServersSaved),
+  /** Your server gone, and every place that named it. */
+  removeServer: (id: string, review: string | null) =>
+    changeAt(review, "/api/language-servers/remove", { id }, LanguageServersSaved),
+  /** One of yours checks `language`'s files beside its server, or stops. */
+  lintWith: (language: string, id: string, on: boolean, review: string | null) =>
+    changeAt(review, "/api/language-servers/lint", { language, id, on }, LanguageServersSaved),
 };
 
 const intelAsked = new Emitter<void>();

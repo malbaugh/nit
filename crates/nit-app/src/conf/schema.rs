@@ -37,10 +37,13 @@ pub(super) fn schema_at<'a>(mut node: &'a Value, path: &[String]) -> Option<&'a 
 }
 
 /// Whether the schema node is a table of further keys, not a value. A table that takes anything
-/// (a server's `initialization-options`) is one value.
+/// (a server's `initialization-options`), or only words (its `extensions`), is one value.
 fn is_table(node: &Value) -> bool {
+    let words =
+        node.get("additionalProperties").and_then(|a| a.get("type")) == Some(&json!("string"));
     node.get("type") == Some(&json!("object"))
         && node.get("additionalProperties") != Some(&json!(true))
+        && !words
 }
 
 /// Every key the schema defines, in its order; maps (`keys`, `repo`, `language-servers`) aren't expanded.

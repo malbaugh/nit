@@ -25,7 +25,7 @@ mod process;
 mod questions;
 mod trust;
 
-pub use adapters::{adapters, rust, typescript, Adapter, Command};
+pub use adapters::{adapters, rust, typescript, Adapter, Candidate, Command};
 pub use declared::{Declared, Server};
 pub use install::installing;
 pub use trust::on_path;

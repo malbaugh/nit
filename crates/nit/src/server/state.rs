@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use super::api::{fail, internal, q, ApiError};
-use super::servers::Servers;
+use super::servers::{Lineup, Servers};
 use nit_ai::jobs::Agent;
 use nit_app::conf::{self, file::ConfigFile};
 use nit_app::store::Store;
@@ -506,18 +506,41 @@ impl AppState {
         Ok(())
     }
 
-    /// The language server that answers for `path`: one that serves it and is on for this
-    /// repository. `None` means nit's own reading answers. When more than one does, the first
-    /// that can: one of yours that isn't there leaves the file to nit's own.
+    /// The language server that answers for `path`: the one chosen for its language
+    /// (`[languages.<id>] server`, else nit's choice), when it is on for this repository and
+    /// there. `None` means nit's own reading answers. A file of no language of nit's has any of
+    /// yours that is on, serves it and isn't a linter: the first that can.
     pub async fn server_for(&self, path: &str) -> Option<Arc<nit_lsp::Lsp>> {
         let on = self.intel_live();
+        let is_on = |l: &nit_lsp::Lsp| on.iter().any(|id| id == l.id());
+        let lineup = Lineup::of(&ConfigFile::shared().get().config);
+        let answers = lineup.answers(path);
         let servers = self.intel.now().into_iter();
         first_usable(
             servers
-                .filter(|l| l.serves(path) && on.iter().any(|id| id == l.id()))
+                .filter(|l| l.serves(path) && is_on(l))
+                .filter(|l| match &answers {
+                    Some(id) => l.id() == id,
+                    None => !lineup.is_linter(l.id()),
+                })
                 .collect(),
         )
         .await
+    }
+
+    /// Your servers that check `path` beside the one that answers (`[languages.<id>] linters`),
+    /// those on for this repository and there. They answer nothing but problems.
+    pub async fn linters_for(&self, path: &str) -> Vec<Arc<nit_lsp::Lsp>> {
+        let on = self.intel_live();
+        let linters = Lineup::of(&ConfigFile::shared().get().config).linters(path);
+        let mut out = Vec::new();
+        for l in self.intel.now() {
+            let listed = linters.iter().any(|id| id == l.id());
+            if listed && l.serves(path) && on.iter().any(|id| id == l.id()) && l.usable().await {
+                out.push(l);
+            }
+        }
+        out
     }
 
     pub fn valid_path(&self, path: &str) -> bool {

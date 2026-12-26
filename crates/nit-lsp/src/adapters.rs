@@ -30,6 +30,27 @@ pub struct Adapter {
     pub caution: Option<&'static str>,
     /// Why it isn't started for a checkout at all, if it isn't: asked before each start.
     pub declines: fn(&Path) -> Option<&'static str>,
+    /// Each server nit knows for the language, in the order nit's choice (`find`) tries them.
+    pub candidates: &'static [Candidate],
+    /// nit's choice in plain words: what `find` picks.
+    pub choice: &'static str,
+    /// The one candidate you chose (`[languages.<id>] server`), when it is only that one.
+    pub chosen: Option<&'static str>,
+}
+
+/// One server nit knows for a language: you can choose it over nit's choice. It is found with
+/// the same guards, so choosing it never runs a program the branch committed.
+#[derive(Debug, Clone, Copy)]
+pub struct Candidate {
+    /// What `[languages.<id>] server` names it by.
+    pub id: &'static str,
+    /// Its program, as you would know it.
+    pub name: &'static str,
+    pub find: fn(&Path) -> Option<Command>,
+    /// How to get one, when none is installed.
+    pub install: &'static str,
+    /// The command that installs it, or "" where nit has none to run.
+    pub install_command: &'static str,
 }
 
 /// A server program to start.
@@ -44,6 +65,20 @@ pub struct Command {
 }
 
 impl Adapter {
+    /// This language's server with only `candidate` to run, its install with it; `None` when the
+    /// language has no such server.
+    #[must_use]
+    pub fn pinned(&self, candidate: &str) -> Option<Self> {
+        let c = self.candidates.iter().find(|c| c.id == candidate)?;
+        Some(Self {
+            find: c.find,
+            install: c.install,
+            install_command: c.install_command,
+            chosen: Some(c.id),
+            ..self.clone()
+        })
+    }
+
     pub(super) fn language_of(&self, path: &str) -> Option<&'static str> {
         let ext = Path::new(path).extension()?.to_str()?;
         self.languages
@@ -135,17 +170,28 @@ pub(crate) fn java() -> Adapter {
         },
         caution: None,
         declines: |_| None,
-        find: |root| {
-            let data = scratch("jdtls", root);
-            on_path("jdtls").map(|p| {
-                command(
-                    p,
-                    &["-data", data.to_str().unwrap_or_default()],
-                    "--version",
-                )
-            })
-        },
+        find: jdtls,
+        candidates: &[Candidate {
+            id: "jdtls",
+            name: "jdtls",
+            find: jdtls,
+            install: "Install jdtls: brew install jdtls (it needs Java 21 or newer).",
+            install_command: "brew install jdtls",
+        }],
+        choice: "jdtls, from your PATH.",
+        chosen: None,
     }
+}
+
+fn jdtls(root: &Path) -> Option<Command> {
+    let data = scratch("jdtls", root);
+    on_path("jdtls").map(|p| {
+        command(
+            p,
+            &["-data", data.to_str().unwrap_or_default()],
+            "--version",
+        )
+    })
 }
 
 /// Ruby: Solargraph. With a Gemfile it asks Bundler for the gems, and Bundler evaluates the
@@ -161,8 +207,21 @@ pub(crate) fn ruby() -> Adapter {
         initialization_options: |_| serde_json::json!({"diagnostics": false, "formatting": false}),
         caution: Some("Solargraph runs Bundler, which evaluates this branch's Gemfile."),
         declines: |_| None,
-        find: |_| on_path("solargraph").map(|p| command(p, &["stdio"], "--version")),
+        find: solargraph,
+        candidates: &[Candidate {
+            id: "solargraph",
+            name: "Solargraph",
+            find: solargraph,
+            install: "Install Solargraph: gem install solargraph",
+            install_command: "gem install solargraph",
+        }],
+        choice: "Solargraph, from your PATH.",
+        chosen: None,
     }
+}
+
+fn solargraph(_: &Path) -> Option<Command> {
+    on_path("solargraph").map(|p| command(p, &["stdio"], "--version"))
 }
 
 /// C#: csharp-ls, which loads the solution with `MSBuild`: a design-time build that can run the
@@ -180,15 +239,26 @@ pub(crate) fn csharp() -> Adapter {
             "csharp-ls loads the solution with MSBuild, which can run this branch's build targets.",
         ),
         declines: |_| None,
-        find: |_| {
-            first_file(
-                on_path("csharp-ls")
-                    .into_iter()
-                    .chain([home().join(".dotnet/tools/csharp-ls")]),
-            )
-            .map(|p| command(p, &[], "--version"))
-        },
+        find: csharp_ls,
+        candidates: &[Candidate {
+            id: "csharp-ls",
+            name: "csharp-ls",
+            find: csharp_ls,
+            install: "Install csharp-ls: dotnet tool install --global csharp-ls",
+            install_command: "dotnet tool install --global csharp-ls",
+        }],
+        choice: "csharp-ls, from your PATH or .NET's tools.",
+        chosen: None,
     }
+}
+
+fn csharp_ls(_: &Path) -> Option<Command> {
+    first_file(
+        on_path("csharp-ls")
+            .into_iter()
+            .chain([home().join(".dotnet/tools/csharp-ls")]),
+    )
+    .map(|p| command(p, &[], "--version"))
 }
 
 /// PHP: Phpactor (open source); Intelephense (proprietary) only when it is installed and
@@ -208,12 +278,34 @@ pub(crate) fn php() -> Adapter {
         },
         caution: None,
         declines: |_| None,
-        find: |_| {
-            composer_program("phpactor")
-                .map(|p| command(p, &["language-server"], "--version"))
-                .or_else(|| on_path("intelephense").map(|p| command(p, &["--stdio"], "--version")))
-        },
+        find: |root| phpactor(root).or_else(|| intelephense(root)),
+        candidates: &[
+            Candidate {
+                id: "phpactor",
+                name: "Phpactor",
+                find: phpactor,
+                install: "Install Phpactor: see phpactor.readthedocs.io (composer global require phpactor/phpactor)",
+                install_command: "composer global require phpactor/phpactor",
+            },
+            Candidate {
+                id: "intelephense",
+                name: "Intelephense",
+                find: intelephense,
+                install: "Install Intelephense from its website: nit doesn't install proprietary servers.",
+                install_command: "",
+            },
+        ],
+        choice: "Phpactor, else Intelephense when it is installed.",
+        chosen: None,
     }
+}
+
+fn phpactor(_: &Path) -> Option<Command> {
+    composer_program("phpactor").map(|p| command(p, &["language-server"], "--version"))
+}
+
+fn intelephense(_: &Path) -> Option<Command> {
+    on_path("intelephense").map(|p| command(p, &["--stdio"], "--version"))
 }
 
 /// A server program with its arguments.
@@ -264,8 +356,21 @@ pub fn zig() -> Adapter {
         initialization_options: |_| serde_json::json!({"enable_build_on_save": false}),
         caution: Some("zls runs this repository's build.zig to find its packages."),
         declines: |_| None,
-        find: |_| on_path("zls").map(|p| command(p, &[], "--version")),
+        find: zls,
+        candidates: &[Candidate {
+            id: "zls",
+            name: "zls",
+            find: zls,
+            install: "Install zls: brew install zls, or a release from github.com/zigtools/zls",
+            install_command: "brew install zls",
+        }],
+        choice: "zls, from your PATH.",
+        chosen: None,
     }
+}
+
+fn zls(_: &Path) -> Option<Command> {
+    on_path("zls").map(|p| command(p, &[], "--version"))
 }
 
 /// Go: gopls, from `PATH` or where `go install` puts it.
@@ -280,17 +385,27 @@ pub(crate) fn go() -> Adapter {
         initialization_options: |_| serde_json::json!({}),
         caution: None,
         declines: |_| None,
-        find: |_| {
-            let gopath =
-                std::env::var_os("GOPATH").map_or_else(|| home().join("go"), PathBuf::from);
-            first_file(
-                on_path("gopls")
-                    .into_iter()
-                    .chain([gopath.join("bin/gopls")]),
-            )
-            .map(|p| command(p, &[], "version"))
-        },
+        find: gopls,
+        candidates: &[Candidate {
+            id: "gopls",
+            name: "gopls",
+            find: gopls,
+            install: "Install gopls: go install golang.org/x/tools/gopls@latest",
+            install_command: "go install golang.org/x/tools/gopls@latest",
+        }],
+        choice: "gopls, from your PATH or where go install puts it.",
+        chosen: None,
     }
+}
+
+fn gopls(_: &Path) -> Option<Command> {
+    let gopath = std::env::var_os("GOPATH").map_or_else(|| home().join("go"), PathBuf::from);
+    first_file(
+        on_path("gopls")
+            .into_iter()
+            .chain([gopath.join("bin/gopls")]),
+    )
+    .map(|p| command(p, &[], "version"))
 }
 
 /// Rust: rust-analyzer, with build scripts, proc macros and checks off. It still asks Cargo for
@@ -326,13 +441,23 @@ pub fn rust() -> Adapter {
                 "This branch has a rust-analyzer.toml, which can name programs for rust-analyzer to run, so nit doesn't start it here.",
             )
         },
-        find: |_| {
-            let rustup = std::env::var_os("RUSTUP_HOME")
-                .map_or_else(|| home().join(".rustup"), PathBuf::from);
-            on_path("rust-analyzer")
-                .and_then(|found| rust_analyzer(found, &rustup, default_toolchain()))
-        },
+        find: rust_analyzer_on_path,
+        candidates: &[Candidate {
+            id: "rust-analyzer",
+            name: "rust-analyzer",
+            find: rust_analyzer_on_path,
+            install: "Install rust-analyzer: rustup component add rust-analyzer",
+            install_command: "rustup component add rust-analyzer",
+        }],
+        choice: "rust-analyzer, run with your own toolchain.",
+        chosen: None,
     }
+}
+
+fn rust_analyzer_on_path(_: &Path) -> Option<Command> {
+    let rustup =
+        std::env::var_os("RUSTUP_HOME").map_or_else(|| home().join(".rustup"), PathBuf::from);
+    on_path("rust-analyzer").and_then(|found| rust_analyzer(found, &rustup, default_toolchain()))
 }
 
 /// Whether git tracks, or the worktree holds, a `rust-analyzer.toml` (or `.rust-analyzer.toml`)
@@ -446,22 +571,43 @@ pub(crate) fn python() -> Adapter {
         initialization_options: |_| serde_json::json!({}),
         caution: None,
         declines: |_| None,
-        find: |root| {
-            let names = ["basedpyright-langserver", "pyright-langserver"];
-            let local = names.iter().flat_map(|n| {
-                [
-                    root.join(".venv/bin").join(n),
-                    root.join("venv/bin").join(n),
-                    root.join("node_modules/.bin").join(n),
-                ]
-            });
-            // The project's own only when it was installed there, not committed.
-            let local = local.filter(|p| p.is_file()).find(|p| !committed(root, p));
-            local
-                .or_else(|| names.iter().find_map(|n| on_path(n)))
-                .map(|p| command(p, &["--stdio"], "--version"))
-        },
+        find: |root| pyright(root, &["basedpyright-langserver", "pyright-langserver"]),
+        candidates: &[
+            Candidate {
+                id: "basedpyright",
+                name: "basedpyright",
+                find: |root| pyright(root, &["basedpyright-langserver"]),
+                install: "Install basedpyright: pip install basedpyright",
+                install_command: "pip install basedpyright",
+            },
+            Candidate {
+                id: "pyright",
+                name: "pyright",
+                find: |root| pyright(root, &["pyright-langserver"]),
+                install: "Install pyright: npm i -g pyright",
+                install_command: "npm i -g pyright",
+            },
+        ],
+        choice: "basedpyright, else pyright: the project's own first, then the one on your PATH.",
+        chosen: None,
     }
+}
+
+/// The first of `names`: the project's virtual environment or `node_modules` first (one git
+/// doesn't track), then `PATH`.
+fn pyright(root: &Path, names: &[&str]) -> Option<Command> {
+    let local = names.iter().flat_map(|n| {
+        [
+            root.join(".venv/bin").join(n),
+            root.join("venv/bin").join(n),
+            root.join("node_modules/.bin").join(n),
+        ]
+    });
+    // The project's own only when it was installed there, not committed.
+    let local = local.filter(|p| p.is_file()).find(|p| !committed(root, p));
+    local
+        .or_else(|| names.iter().find_map(|n| on_path(n)))
+        .map(|p| command(p, &["--stdio"], "--version"))
 }
 
 /// C and C++: clangd, without its background index (which writes into the checkout).
@@ -484,14 +630,25 @@ pub(crate) fn cpp() -> Adapter {
         initialization_options: |_| serde_json::json!({}),
         caution: None,
         declines: |_| None,
-        find: |_| {
-            let homebrew = HOMEBREW
-                .iter()
-                .map(|dir| Path::new(dir).join("opt/llvm/bin/clangd"));
-            first_file(on_path("clangd").into_iter().chain(homebrew))
-                .map(|p| command(p, &["--background-index=false"], "--version"))
-        },
+        find: clangd,
+        candidates: &[Candidate {
+            id: "clangd",
+            name: "clangd",
+            find: clangd,
+            install: "Install clangd: brew install llvm, or the Xcode command line tools on macOS. It answers best with a compile_commands.json.",
+            install_command: "brew install llvm",
+        }],
+        choice: "clangd, from your PATH or Homebrew's llvm.",
+        chosen: None,
     }
+}
+
+fn clangd(_: &Path) -> Option<Command> {
+    let homebrew = HOMEBREW
+        .iter()
+        .map(|dir| Path::new(dir).join("opt/llvm/bin/clangd"));
+    first_file(on_path("clangd").into_iter().chain(homebrew))
+        .map(|p| command(p, &["--background-index=false"], "--version"))
 }
 
 /// TypeScript and JavaScript: the project's own TypeScript 7 (`tsc --lsp`), else
@@ -529,42 +686,81 @@ pub fn typescript() -> Adapter {
         caution: None,
         declines: |_| None,
         find: |root| {
-            // The project's TypeScript 7, else one installed globally.
-            let global = || {
-                global_modules()
-                    .iter()
-                    .find_map(|m| native_typescript(m.parent()?))
-            };
-            // The project's own counts only when it was installed there: a `tsc` the branch
-            // under review committed is never run.
-            let own = native_typescript(root)
-                .filter(|exe| own_typescript(root) && !committed(root, exe));
-            let native = own.or_else(global).map(|program| Command {
-                program,
-                args: vec!["--lsp".into(), "--stdio".into()],
-                version_arg: "--version",
-                env: Vec::new(),
-            });
-            native.or_else(|| {
-                // typescript-language-server loads the project's TypeScript unless it is given
-                // another: with a committed one in the project and none beside the server to
-                // give it, it would run the branch's code, so it is left out.
-                let loads_committed = root.join("node_modules/typescript").is_dir()
-                    && !own_typescript(root)
-                    && beside_language_server("typescript/lib/tsserver.js").is_none();
-                ["typescript-language-server", "vtsls"]
-                    .into_iter()
-                    .filter(|name| !(loads_committed && *name == "typescript-language-server"))
-                    .find_map(on_path)
-                    .map(|program| Command {
-                        program,
-                        args: vec!["--stdio".into()],
-                        version_arg: "--version",
-                        env: Vec::new(),
-                    })
-            })
+            tsc_lsp(root)
+                .or_else(|| typescript_language_server(root))
+                .or_else(|| vtsls(root))
         },
+        candidates: &[
+            Candidate {
+                id: "tsc",
+                name: "TypeScript 7's tsc",
+                find: tsc_lsp,
+                install: "Add TypeScript 7 to the project: its tsc runs as the server.",
+                install_command: "",
+            },
+            Candidate {
+                id: "typescript-language-server",
+                name: "typescript-language-server",
+                find: typescript_language_server,
+                install: "Install typescript-language-server: npm i -g typescript-language-server typescript",
+                install_command: "npm i -g typescript-language-server typescript",
+            },
+            Candidate {
+                id: "vtsls",
+                name: "vtsls",
+                find: vtsls,
+                install: "Install vtsls: npm i -g @vtsls/language-server",
+                install_command: "npm i -g @vtsls/language-server",
+            },
+        ],
+        choice: "The project's TypeScript 7 tsc, else typescript-language-server, else vtsls.",
+        chosen: None,
     }
+}
+
+/// The project's TypeScript 7, else one installed globally, as a server (`tsc --lsp`).
+fn tsc_lsp(root: &Path) -> Option<Command> {
+    let global = || {
+        global_modules()
+            .iter()
+            .find_map(|m| native_typescript(m.parent()?))
+    };
+    // The project's own counts only when it was installed there: a `tsc` the branch
+    // under review committed is never run.
+    let own = native_typescript(root).filter(|exe| own_typescript(root) && !committed(root, exe));
+    own.or_else(global).map(|program| Command {
+        program,
+        args: vec!["--lsp".into(), "--stdio".into()],
+        version_arg: "--version",
+        env: Vec::new(),
+    })
+}
+
+/// typescript-language-server on `PATH`. It loads the project's TypeScript unless it is given
+/// another: with a committed one in the project and none beside the server to give it, it would
+/// run the branch's code, so it is left out.
+fn typescript_language_server(root: &Path) -> Option<Command> {
+    let loads_committed = root.join("node_modules/typescript").is_dir()
+        && !own_typescript(root)
+        && beside_language_server("typescript/lib/tsserver.js").is_none();
+    if loads_committed {
+        return None;
+    }
+    stdio("typescript-language-server")
+}
+
+fn vtsls(_: &Path) -> Option<Command> {
+    stdio("vtsls")
+}
+
+/// `name` on `PATH`, started with `--stdio`.
+fn stdio(name: &str) -> Option<Command> {
+    on_path(name).map(|program| Command {
+        program,
+        args: vec!["--stdio".into()],
+        version_arg: "--version",
+        env: Vec::new(),
+    })
 }
 
 /// Whether the project has a TypeScript of its own that a language server may load: installed
@@ -792,5 +988,44 @@ mod tests {
         git(root, &["commit", "-qm", "a pull request"]);
         assert!(!(python().find)(root).is_some_and(|c| c.program.starts_with(root)));
         assert!(!own_typescript(root));
+    }
+
+    #[test]
+    fn each_language_names_its_servers_and_one_chosen_is_the_only_one_run() {
+        let all = adapters();
+        let mut ids: Vec<&str> = all
+            .iter()
+            .flat_map(|a| a.candidates.iter().map(|c| c.id))
+            .collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "every server has a name of its own");
+        for a in &all {
+            assert!(!a.candidates.is_empty() && !a.choice.is_empty(), "{}", a.id);
+            assert!(a.chosen.is_none());
+        }
+        let ts = typescript();
+        let vtsls = ts.pinned("vtsls").unwrap();
+        assert_eq!(vtsls.chosen, Some("vtsls"));
+        assert_eq!(vtsls.install_command, "npm i -g @vtsls/language-server");
+        assert_eq!(vtsls.id, "typescript", "still the language's server");
+        assert!(ts.pinned("gopls").is_none(), "only this language's");
+        assert_eq!(ts.pinned("tsc").unwrap().install_command, "");
+    }
+
+    #[test]
+    fn a_chosen_server_keeps_the_guards_of_nits_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        let venv = root.join(".venv/bin");
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::write(venv.join("pyright-langserver"), "").unwrap();
+        let pyright = python().pinned("pyright").unwrap();
+        assert!((pyright.find)(root).is_some_and(|c| c.program.starts_with(root)));
+        git(root, &["add", "-A", "-f"]);
+        git(root, &["commit", "-qm", "a pull request"]);
+        assert!(!(pyright.find)(root).is_some_and(|c| c.program.starts_with(root)));
     }
 }

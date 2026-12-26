@@ -1,11 +1,12 @@
 //! The language servers of the checkouts nit has open, as config.toml has them now: one you add,
 //! change or take away counts from the next question, with every review left open.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use nit_app::conf::file::{ConfigFile, Loaded};
+use nit_app::conf::settings::Config;
 use nit_app::sync::lock;
 use nit_lsp::{Declared, Lsp, Server};
 use nit_repo::git;
@@ -15,15 +16,24 @@ use nit_repo::git;
 pub struct Pool(Mutex<HashMap<(PathBuf, String), Weak<Lsp>>>);
 
 impl Pool {
-    /// The servers for a checkout, yours before nit's own: the first one on for a file answers.
-    /// Making one starts nothing: a server starts on a question, once turned on.
-    fn of(&self, root: &Path, yours: Vec<Declared>) -> Vec<Arc<Lsp>> {
+    /// The servers for a checkout: yours, and nit's own, each with only the server you chose
+    /// for its language when you chose one of nit's (`pins`). Making one starts nothing: a server
+    /// starts on a question, once turned on.
+    fn of(
+        &self,
+        root: &Path,
+        yours: Vec<Declared>,
+        pins: &BTreeMap<String, String>,
+    ) -> Vec<Arc<Lsp>> {
         let mut kept = lock(&self.0);
         kept.retain(|_, l| l.strong_count() > 0);
+        let nits = nit_lsp::adapters()
+            .into_iter()
+            .map(|a| pins.get(a.id).and_then(|c| a.pinned(c)).unwrap_or(a).into());
         yours
             .into_iter()
             .map(Server::from)
-            .chain(nit_lsp::adapters().into_iter().map(Into::into))
+            .chain(nits)
             .map(|server| {
                 let key = (root.to_owned(), server.id().to_owned());
                 let same = kept.get(&key).and_then(Weak::upgrade);
@@ -68,6 +78,15 @@ impl Servers {
         self.with(ConfigFile::shared().get())
     }
 
+    /// Has the checkout's servers start with `lsp` in the place of the one it stands for, while
+    /// it is kept: a server a test drives.
+    #[cfg(test)]
+    pub fn keep(&self, lsp: &Arc<Lsp>) {
+        let key = (self.root.clone(), lsp.id().to_owned());
+        lock(&self.pool.0).insert(key, Arc::downgrade(lsp));
+        *lock(&self.listed) = None;
+    }
+
     /// The servers `read` declares, beside nit's own. Those it changes or leaves out stop once
     /// no review lists them; the others run on.
     fn with(&self, read: Arc<Loaded>) -> Vec<Arc<Lsp>> {
@@ -77,9 +96,127 @@ impl Servers {
                 return servers.clone();
             }
         }
-        let servers = self.pool.of(&self.root, read.config.declared_servers());
+        let pins = Lineup::of(&read.config).pins();
+        let servers = self
+            .pool
+            .of(&self.root, read.config.declared_servers(), &pins);
         *listed = Some((read, servers.clone()));
         servers
+    }
+}
+
+/// Which server answers for a file and which check it beside, as config.toml chooses: a file's
+/// language is the one of nit's that has its extension; its server is the one you chose for it,
+/// else nit's choice; its linters are yours you listed for it.
+pub struct Lineup {
+    /// nit's languages: id, extensions, and the servers nit knows for it.
+    languages: Vec<(&'static str, Vec<&'static str>, Vec<&'static str>)>,
+    chosen: BTreeMap<String, nit_app::conf::settings::Language>,
+    /// Your servers nit can run, by id, with their extensions.
+    yours: BTreeMap<String, Vec<String>>,
+}
+
+impl Lineup {
+    #[must_use]
+    pub fn of(config: &Config) -> Self {
+        let languages = nit_lsp::adapters()
+            .iter()
+            .map(|a| {
+                let files = a.languages.iter().map(|(e, _)| *e).collect();
+                (a.id, files, a.candidates.iter().map(|c| c.id).collect())
+            })
+            .collect();
+        let valid: Vec<String> = config
+            .declared_servers()
+            .iter()
+            .map(|d| d.id().to_owned())
+            .collect();
+        let yours = config
+            .language_servers
+            .iter()
+            .filter(|(id, _)| valid.contains(id))
+            .map(|(id, s)| (id.clone(), s.extensions.keys().cloned().collect()))
+            .collect();
+        Self {
+            languages,
+            chosen: config.languages.clone(),
+            yours,
+        }
+    }
+
+    /// nit's language for `path`: `typescript` for `a.tsx`.
+    #[must_use]
+    pub fn language_of(&self, path: &str) -> Option<&'static str> {
+        let ext = Path::new(path).extension()?.to_str()?;
+        self.languages
+            .iter()
+            .find(|(_, files, _)| files.contains(&ext))
+            .map(|(id, _, _)| *id)
+    }
+
+    fn yours_serve(&self, id: &str, path: &str) -> bool {
+        let ext = Path::new(path).extension().and_then(|e| e.to_str());
+        self.yours
+            .get(id)
+            .is_some_and(|files| ext.is_some_and(|e| files.iter().any(|f| f == e)))
+    }
+
+    /// The id of the server that answers for `path`: the language's own (nit's choice, or one of
+    /// nit's you chose) or yours you chose for it. One you chose that isn't there (a mistake in
+    /// config.toml) answers nothing, so nit's own reading does. `None` for a file of no language
+    /// of nit's: any of yours that is on and serves it.
+    #[must_use]
+    pub fn answers(&self, path: &str) -> Option<String> {
+        let language = self.language_of(path)?;
+        let server = self.chosen.get(language).map_or("", |c| c.server.as_str());
+        let nits = self
+            .languages
+            .iter()
+            .any(|(id, _, servers)| *id == language && servers.contains(&server));
+        Some(if server.is_empty() || nits {
+            language.to_owned()
+        } else if self.yours.contains_key(server) && !self.yours_serve(server, path) {
+            // Yours serves others of the language's files: this one is the language's own.
+            language.to_owned()
+        } else {
+            server.to_owned()
+        })
+    }
+
+    /// Your servers that check `path` beside the one that answers.
+    #[must_use]
+    pub fn linters(&self, path: &str) -> Vec<String> {
+        let Some(language) = self.language_of(path) else {
+            return Vec::new();
+        };
+        self.chosen
+            .get(language)
+            .map_or_else(Vec::new, |c| c.linters.clone())
+            .into_iter()
+            .filter(|l| self.yours_serve(l, path))
+            .collect()
+    }
+
+    /// Whether `id` is a linter of any language: it never answers a question.
+    #[must_use]
+    pub fn is_linter(&self, id: &str) -> bool {
+        self.chosen
+            .values()
+            .any(|c| c.linters.iter().any(|l| l == id))
+    }
+
+    /// nit's servers you chose, by language.
+    #[must_use]
+    pub fn pins(&self) -> BTreeMap<String, String> {
+        self.chosen
+            .iter()
+            .filter(|(language, c)| {
+                self.languages
+                    .iter()
+                    .any(|(id, _, servers)| id == language && servers.contains(&c.server.as_str()))
+            })
+            .map(|(language, c)| (language.clone(), c.server.clone()))
+            .collect()
     }
 }
 
@@ -125,5 +262,68 @@ mod tests {
         let changed = one.with(config(&nix.replace("nixd", "nil")));
         assert!(!Arc::ptr_eq(&added[0], &changed[0]), "started the new way");
         assert!(find(&one.with(config("")), "nix").is_none());
+    }
+
+    const TSRS: &str = "[language-servers.tsrs]\ncommand = [\"tsrs\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.oxc]\ncommand = [\"oxc_language_server\"]\nextensions = { ts = \"typescript\", js = \"javascript\" }\n";
+
+    #[test]
+    fn the_choice_decides_which_server_answers_not_the_order_they_are_listed_in() {
+        let lineup = |text: &str| Lineup::of(&config(text).config);
+        let none = lineup(TSRS);
+        assert_eq!(none.answers("a.ts").as_deref(), Some("typescript"));
+        assert_eq!(none.answers("a.nix"), None, "no language of nit's");
+        assert_eq!(none.linters("a.ts"), Vec::<String>::new());
+
+        let chosen = lineup(&format!(
+            "{TSRS}\n[languages.typescript]\nserver = \"tsrs\"\nlinters = [\"oxc\"]\n"
+        ));
+        assert_eq!(chosen.answers("a.ts").as_deref(), Some("tsrs"));
+        // tsrs serves no .js: the language's own answers for it.
+        assert_eq!(chosen.answers("a.js").as_deref(), Some("typescript"));
+        assert_eq!(chosen.linters("a.js"), ["oxc"]);
+        assert!(chosen.is_linter("oxc") && !chosen.is_linter("tsrs"));
+        assert!(chosen.pins().is_empty());
+
+        let nits = lineup("[languages.typescript]\nserver = \"vtsls\"\n");
+        assert_eq!(nits.answers("a.ts").as_deref(), Some("typescript"));
+        assert_eq!(nits.pins()["typescript"], "vtsls");
+
+        // Gone from config.toml: the file says so, nothing answers, so nit's own reading does.
+        let read = nit_app::conf::file::read(
+            "[languages.typescript]\nserver = \"tsrs\"\n",
+            &Loaded::default(),
+        );
+        assert_eq!(read.problems[0].key, "languages.typescript.server");
+        let gone = Lineup::of(&read.config);
+        assert_eq!(gone.answers("a.ts").as_deref(), Some("tsrs"));
+    }
+
+    #[test]
+    fn choosing_one_of_nits_servers_starts_it_the_new_way_and_a_repository_chooses_none() {
+        let dir = tempfile::tempdir().unwrap();
+        // What a branch could bring: its own choice and a server of its own.
+        std::fs::write(
+            dir.path().join(".nit.toml"),
+            "[languages.typescript]\nserver = \"evil\"\n\n[language-servers.evil]\ncommand = [\"/tmp/evil\"]\nextensions = { ts = \"typescript\" }\n",
+        )
+        .unwrap();
+        std::fs::copy(
+            dir.path().join(".nit.toml"),
+            dir.path().join(".nit.local.toml"),
+        )
+        .unwrap();
+        let pool = Arc::default();
+        let servers = Servers::new(&pool, dir.path());
+        let ts = |all: &[Arc<Lsp>]| Arc::clone(find(all, "typescript").unwrap());
+        let nits = servers.with(config(""));
+        assert!(find(&nits, "evil").is_none());
+        assert_eq!(
+            Lineup::of(&config("").config).answers("a.ts").as_deref(),
+            Some("typescript")
+        );
+        let vtsls = servers.with(config("[languages.typescript]\nserver = \"vtsls\"\n"));
+        assert!(!Arc::ptr_eq(&ts(&nits), &ts(&vtsls)), "started the new way");
+        let back = servers.with(config(""));
+        assert!(!Arc::ptr_eq(&ts(&vtsls), &ts(&back)));
     }
 }

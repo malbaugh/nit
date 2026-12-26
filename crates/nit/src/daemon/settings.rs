@@ -33,6 +33,7 @@ pub(super) fn routes() -> Router<Arc<Daemon>> {
                 })
             }),
         )
+        .route("/api/language-servers", get(crate::server::languages::mine))
         .route(
             "/api/security/scanners",
             get(

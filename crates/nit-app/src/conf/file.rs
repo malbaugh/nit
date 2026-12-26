@@ -170,6 +170,52 @@ fn wrong_servers(config: &Config) -> Vec<(Vec<String>, String)> {
         .map(|a| a.id)
         .chain(yours.iter().map(nit_lsp::Declared::id))
         .collect();
+    let adapters = nit_lsp::adapters();
+    let yours_serving = |language: &nit_lsp::Adapter, id: &str| {
+        config.language_servers.get(id).is_some_and(|s| {
+            language
+                .languages
+                .iter()
+                .any(|(ext, _)| s.extensions.contains_key(*ext))
+        })
+    };
+    for (id, chosen) in &config.languages {
+        let at = |key: &str| vec!["languages".into(), id.clone(), key.into()];
+        let Some(language) = adapters.iter().find(|a| a.id == id) else {
+            let ids: Vec<&str> = adapters.iter().map(|a| a.id).collect();
+            wrong.push((
+                vec!["languages".into(), id.clone()],
+                format!("no language \"{id}\" (known: {})", ids.join(", ")),
+            ));
+            continue;
+        };
+        let server = chosen.server.as_str();
+        let theirs = language.candidates.iter().any(|c| c.id == server);
+        if !server.is_empty() && !theirs && !yours_serving(language, server) {
+            let names: Vec<&str> = language.candidates.iter().map(|c| c.id).collect();
+            wrong.push((
+                at("server"),
+                format!(
+                    "no server \"{server}\" for {}: nit's ({}) or one of your [language-servers] that serves its files",
+                    language.name,
+                    names.join(", ")
+                ),
+            ));
+        }
+        for linter in chosen
+            .linters
+            .iter()
+            .filter(|l| !yours_serving(language, l))
+        {
+            wrong.push((
+                at("linters"),
+                format!(
+                    "\"{linter}\" isn't one of your [language-servers] that serves {} files",
+                    language.name
+                ),
+            ));
+        }
+    }
     for (repo, settings) in &config.repo {
         let ids = settings.language_servers.iter();
         for id in ids.filter(|id| !known.contains(&id.as_str())) {
@@ -301,10 +347,17 @@ impl ConfigFile {
     /// # Errors
     /// When the key or value is wrong, or the file doesn't parse or can't be written.
     pub fn set(&self, store: &Store, key: &str, value: &Value) -> Result<(), String> {
+        self.set_many(store, &[(key.to_owned(), value.clone())])
+    }
+
+    /// [`ConfigFile::set`] for each key in turn, written as one change: a reader sees all of them
+    /// or none, and none is written when any is wrong.
+    ///
+    /// # Errors
+    /// As [`ConfigFile::set`], for the first key that can't be set.
+    pub fn set_many(&self, store: &Store, changes: &[(String, Value)]) -> Result<(), String> {
         let _one = lock(&self.writing);
         let _all = self.lock_file()?;
-        let path = undotted(key).ok_or_else(|| format!("\"{key}\" isn't a key"))?;
-        let key = dotted(&path);
         let text = self
             .text()
             .map_err(|e| format!("Couldn't read {}: {e}", term::tilde(&self.path)))?;
@@ -316,29 +369,33 @@ impl ConfigFile {
                 e.message()
             )
         })?;
-        let current = serde_json::to_value(&self.get().config).unwrap_or_default();
-        let default = get_at(
-            &serde_json::to_value(Config::default()).unwrap_or_default(),
-            &path,
-        )
-        .cloned();
+        let mut current = serde_json::to_value(&self.get().config).unwrap_or_default();
+        let defaults = serde_json::to_value(Config::default()).unwrap_or_default();
         let mut written: BTreeSet<String> =
             serde_json::from_value(store.setting(WRITTEN)).unwrap_or_default();
-        let was_there = toml_get(doc.as_table(), &path).is_some();
-        if value.is_null() || Some(value) == default.as_ref() {
-            if value.is_null() || written.contains(&key) || !was_there {
-                toml_put(doc.as_table_mut(), &path, None)?;
-                written.remove(&key);
-            } else if let Some(d) = &default {
-                toml_put(doc.as_table_mut(), &path, Some(to_toml(d)?))?;
+        for (key, value) in changes {
+            let path = undotted(key).ok_or_else(|| format!("\"{key}\" isn't a key"))?;
+            let key = dotted(&path);
+            let default = get_at(&defaults, &path).cloned();
+            let was_there = toml_get(doc.as_table(), &path).is_some();
+            if value.is_null() || Some(value) == default.as_ref() {
+                if value.is_null() || written.contains(&key) || !was_there {
+                    toml_put(doc.as_table_mut(), &path, None)?;
+                    remove_at(&mut current, &path);
+                    written.retain(|k| k != &key && !k.starts_with(&format!("{key}.")));
+                } else if let Some(d) = &default {
+                    toml_put(doc.as_table_mut(), &path, Some(to_toml(d)?))?;
+                    set_at(&mut current, &path, d.clone());
+                } else {
+                    toml_put(doc.as_table_mut(), &path, None)?;
+                    remove_at(&mut current, &path);
+                }
             } else {
-                toml_put(doc.as_table_mut(), &path, None)?;
-            }
-        } else {
-            accept(&current, &path, value).map_err(|e| format!("{key}: {e}"))?;
-            toml_put(doc.as_table_mut(), &path, Some(to_toml(value)?))?;
-            if !was_there {
-                written.insert(key.clone());
+                current = accept(&current, &path, value).map_err(|e| format!("{key}: {e}"))?;
+                toml_put(doc.as_table_mut(), &path, Some(to_toml(value)?))?;
+                if !was_there {
+                    written.insert(key.clone());
+                }
             }
         }
         let mut out = doc.to_string();
@@ -512,7 +569,15 @@ fn to_toml(v: &Value) -> Result<toml_edit::Item, String> {
                 }
                 toml_edit::Value::Array(a)
             }
-            _ => return Err("not a value config.toml can hold".into()),
+            // A server's extensions and the options it starts with: `{ nix = "nix" }`.
+            Value::Object(fields) => {
+                let mut t = toml_edit::InlineTable::new();
+                for (k, v) in fields {
+                    t.insert(k, value(v)?);
+                }
+                toml_edit::Value::InlineTable(t)
+            }
+            Value::Null => return Err("not a value config.toml can hold".into()),
         })
     }
     value(v).map(toml_edit::Item::Value)

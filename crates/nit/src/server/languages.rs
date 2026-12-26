@@ -1,0 +1,540 @@
+//! Settings → Language servers: each language's server (nit's choice, another nit knows, or one
+//! of yours), its linters, and your own servers. Everything here is yours, in config.toml: a
+//! repository decides only which are on for it (`intel.rs`).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::api::{fail, internal, ok, ApiResult};
+use super::intel::{describe, own_extensions, IntelProvider};
+use super::settings::Scope;
+use super::state::Shared;
+use nit_app::conf::file::ConfigFile;
+use nit_app::conf::languages::{self, Changes, Entry};
+use nit_app::conf::page::set_all;
+use nit_app::conf::settings::{Config, LanguageServer};
+use nit_repo::packages;
+
+/// The list as it stands for a review's repository.
+pub(super) fn routes() -> Router<Shared> {
+    Router::new().route(
+        "/api/language-servers",
+        get(|State(s): State<Shared>| async move {
+            ok(listing(&ConfigFile::shared().get().config, Some(&s)).await)
+        }),
+    )
+}
+
+/// The list with no repository: what you chose, and no server running. Settings with no review.
+pub(crate) async fn mine() -> ApiResult {
+    ok(listing(&ConfigFile::shared().get().config, None).await)
+}
+
+/// The changes, the same with a review or without: they are all config.toml's.
+pub(super) fn writes<S: Scope>() -> Router<S> {
+    Router::new()
+        .route("/api/language-servers/check", post(check))
+        .route("/api/language-servers/choose", post(choose::<S>))
+        .route("/api/language-servers/save", post(save::<S>))
+        .route("/api/language-servers/remove", post(remove::<S>))
+        .route("/api/language-servers/lint", post(lint::<S>))
+}
+
+/// `GET /api/language-servers`: every language nit has a server for, then each of yours that
+/// serves a language nit has none for, and all of your servers.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct LanguageServers {
+    languages: Vec<Language>,
+    yours: Vec<YourServer>,
+}
+
+/// One language and the servers it has.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Language {
+    /// nit's id for it (`typescript`), or your server's for a language nit has none for.
+    id: String,
+    name: String,
+    /// Its files' extensions, each with its LSP language id: what a server you add for it
+    /// starts with.
+    files: BTreeMap<String, String>,
+    /// This repository has code in it, the review touches it, or its server is on.
+    in_use: bool,
+    /// What nit picks for it, in words; none for a language only yours serve.
+    nits_choice: Option<String>,
+    /// The server you chose: one of `servers`, or of yours. None is nit's choice.
+    chosen: Option<String>,
+    /// The servers nit knows for it.
+    servers: Vec<KnownServer>,
+    /// The server that answers, as it stands for this repository; none when the one you chose
+    /// isn't there (`problem` says why).
+    answering: Option<IntelProvider>,
+    problem: Option<String>,
+    /// Your servers that check its files beside the server.
+    linters: Vec<Linter>,
+}
+
+/// A server nit knows for a language.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct KnownServer {
+    id: String,
+    name: String,
+    /// It is on this machine for this checkout, past nit's guards.
+    found: bool,
+    /// How to get it, in words.
+    install: String,
+}
+
+/// One of your servers as a linter of a language.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Linter {
+    id: String,
+    /// As it stands for this repository; none when it isn't there (`problem` says why).
+    server: Option<IntelProvider>,
+    problem: Option<String>,
+}
+
+/// A server of yours, as config.toml has it, for the form.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct YourServer {
+    id: String,
+    name: String,
+    command: Vec<String>,
+    extensions: BTreeMap<String, String>,
+    /// As JSON text, or empty.
+    initialization_options: String,
+    /// Why nit can't run it as written.
+    problem: Option<String>,
+}
+
+/// What nit says of a server you are adding or changing, before it is saved.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ServerCheck {
+    problem: Option<String>,
+}
+
+/// A change to the language servers, saved in config.toml.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "LanguageServersSaved"))]
+pub(crate) struct Saved {
+    saved: bool,
+}
+
+/// Every language with a server, as `review`'s repository has them; with none, as you chose them.
+async fn listing(config: &Config, review: Option<&Shared>) -> LanguageServers {
+    let on = review.map_or_else(Vec::new, |s| s.intel_live());
+    let own = match review {
+        Some(s) => own_extensions(s).await,
+        None => Arc::default(),
+    };
+    let changed = match review {
+        Some(s) => s.changed_paths().await,
+        None => Vec::new(),
+    };
+    let problem = review.and_then(|s| packages::problem(&s.root, &changed));
+    let servers = review.map_or_else(Vec::new, |s| s.intel.now());
+    let lsp = |id: &str| servers.iter().find(|l| l.id() == id).cloned();
+    let in_use = |files: &[String]| {
+        files.iter().any(|ext| {
+            own.contains(ext)
+                || changed
+                    .iter()
+                    .any(|p| p.rsplit_once('.').is_some_and(|(_, e)| e == ext))
+        })
+    };
+    // How a server stands, or why it isn't there. With no review none runs: only a broken one of
+    // yours has something to say.
+    let state = |id: String, files: &[String]| {
+        let (server, on) = (lsp(&id), &on);
+        let in_use = in_use(files);
+        let problem = problem.as_ref();
+        async move {
+            match (review, server) {
+                (Some(s), Some(server)) => {
+                    (Some(describe(s, &server, on, in_use, problem).await), None)
+                }
+                (Some(_), None) => (None, Some(missing(config, &id))),
+                (None, _) => (None, broken(config, &id)),
+            }
+        }
+    };
+
+    let mut out = Vec::new();
+    for adapter in nit_lsp::adapters() {
+        let files: BTreeMap<String, String> = adapter
+            .languages
+            .iter()
+            .map(|(e, l)| ((*e).to_owned(), (*l).to_owned()))
+            .collect();
+        let extensions: Vec<String> = files.keys().cloned().collect();
+        let chosen_here = config.languages.get(adapter.id);
+        let chosen = chosen_here
+            .map(|c| c.server.clone())
+            .filter(|c| !c.is_empty());
+        // One nit knows is nit's own server, pinned; one of yours is its own.
+        let answers = match &chosen {
+            Some(c) if !adapter.candidates.iter().any(|k| k.id == c) => c.clone(),
+            _ => adapter.id.to_owned(),
+        };
+        let (answering, problem) = state(answers, &extensions).await;
+        let mut linters = Vec::new();
+        for id in chosen_here.map_or_else(Vec::new, |c| c.linters.clone()) {
+            let (server, problem) = state(id.clone(), &extensions).await;
+            linters.push(Linter {
+                id,
+                server,
+                problem,
+            });
+        }
+        // With no repository, what is on your PATH.
+        let root = review.map_or_else(|| PathBuf::from("/"), |s| s.root.clone());
+        let servers = known_servers(adapter.candidates, root).await;
+        out.push(Language {
+            in_use: in_use(&extensions) || answering.as_ref().is_some_and(IntelProvider::is_on),
+            id: adapter.id.to_owned(),
+            name: adapter.name.to_owned(),
+            files,
+            nits_choice: Some(adapter.choice.to_owned()),
+            chosen,
+            servers,
+            answering,
+            problem,
+            linters,
+        });
+    }
+    for (id, server) in languages_of_their_own(config) {
+        let extensions: Vec<String> = server.extensions.keys().cloned().collect();
+        let (answering, problem) = state(id.clone(), &extensions).await;
+        out.push(Language {
+            in_use: in_use(&extensions) || answering.as_ref().is_some_and(IntelProvider::is_on),
+            name: named(&id, server),
+            files: server.extensions.clone(),
+            nits_choice: None,
+            chosen: Some(id.clone()),
+            servers: Vec::new(),
+            answering,
+            problem,
+            linters: Vec::new(),
+            id,
+        });
+    }
+    LanguageServers {
+        languages: out,
+        yours: yours(config),
+    }
+}
+
+/// The servers nit knows for a language, each found or not for the checkout at `root`.
+async fn known_servers(
+    candidates: &'static [nit_lsp::Candidate],
+    root: PathBuf,
+) -> Vec<KnownServer> {
+    let found = tokio::task::spawn_blocking(move || {
+        candidates
+            .iter()
+            .map(|c| (c.find)(&root).is_some())
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    candidates
+        .iter()
+        .zip(found.into_iter().chain(std::iter::repeat(false)))
+        .map(|(c, found)| KnownServer {
+            id: c.id.to_owned(),
+            name: c.name.to_owned(),
+            found,
+            install: c.install.to_owned(),
+        })
+        .collect()
+}
+
+/// Yours that serve files of a language nit has no server for: a language of their own each,
+/// unless they lint.
+fn languages_of_their_own(config: &Config) -> Vec<(String, &LanguageServer)> {
+    let lineup = super::servers::Lineup::of(config);
+    config
+        .declared_servers()
+        .iter()
+        .filter_map(|d| {
+            let id = d.id();
+            let server = config.language_servers.get(id)?;
+            let alone = server
+                .extensions
+                .keys()
+                .any(|e| lineup.language_of(&format!("x.{e}")).is_none());
+            (alone && !lineup.is_linter(id)).then(|| (id.to_owned(), server))
+        })
+        .collect()
+}
+
+/// What a server of yours is called: its `name`, else its id.
+fn named(id: &str, server: &LanguageServer) -> String {
+    if server.name.is_empty() {
+        id.to_owned()
+    } else {
+        server.name.clone()
+    }
+}
+
+/// Why your server `id` can't run as config.toml has it; none for nit's own.
+fn broken(config: &Config, id: &str) -> Option<String> {
+    let known = nit_lsp::adapters().iter().any(|a| a.id == id);
+    (!known
+        && config
+            .language_servers
+            .get(id)
+            .is_none_or(|s| s.declared(id).is_err()))
+    .then(|| missing(config, id))
+}
+
+/// Why your server `id` isn't there to run.
+fn missing(config: &Config, id: &str) -> String {
+    match config.language_servers.get(id) {
+        Some(server) => match server.declared(id) {
+            Err(why) => {
+                format!("Your server \"{id}\" {why}. Fix it in config.toml, or edit it here.")
+            }
+            Ok(_) => format!("Your server \"{id}\" isn't there."),
+        },
+        None => format!("There's no server \"{id}\" in config.toml any more."),
+    }
+}
+
+fn yours(config: &Config) -> Vec<YourServer> {
+    config
+        .language_servers
+        .iter()
+        .map(|(id, s)| YourServer {
+            id: id.clone(),
+            name: named(id, s),
+            command: s.command.clone(),
+            extensions: s.extensions.clone(),
+            initialization_options: if s.initialization_options.is_empty() {
+                String::new()
+            } else {
+                serde_json::to_string_pretty(&s.initialization_options).unwrap_or_default()
+            },
+            problem: s.declared(id).err(),
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Checked {
+    entry: Entry,
+    /// The id it had: one of yours being changed.
+    was: Option<String>,
+}
+
+/// `POST /api/language-servers/check`: what nit would say of the server, nothing saved.
+async fn check(Json(body): Json<Checked>) -> ApiResult {
+    let config = &ConfigFile::shared().get().config;
+    ok(ServerCheck {
+        problem: body.entry.check(config, body.was.as_deref()).err(),
+    })
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    language: String,
+    /// None: nit's choice.
+    server: Option<String>,
+}
+
+/// `POST /api/language-servers/choose`: the server that answers for a language. One of yours
+/// is chosen, not turned on: only you turn it on, from its switch.
+async fn choose<S: Scope>(State(s): State<S>, Json(body): Json<Choice>) -> ApiResult {
+    let config = &ConfigFile::shared().get().config;
+    if let Some(server) = &body.server {
+        can_answer(config, &body.language, server).map_err(|e| fail(400, e))?;
+    }
+    write(
+        &s,
+        &languages::choose(&body.language, body.server.as_deref()),
+    )
+}
+
+/// Whether `server` can answer for `language`: one nit knows for it, or one of yours that runs
+/// and serves its files.
+fn can_answer(config: &Config, language: &str, server: &str) -> Result<(), String> {
+    let adapter = nit_lsp::adapters()
+        .into_iter()
+        .find(|a| a.id == language)
+        .ok_or_else(|| format!("nit has no language \"{language}\""))?;
+    if adapter.candidates.iter().any(|c| c.id == server) {
+        return Ok(());
+    }
+    serves(config, &adapter, server)
+}
+
+fn serves(config: &Config, adapter: &nit_lsp::Adapter, server: &str) -> Result<(), String> {
+    let yours = config
+        .language_servers
+        .get(server)
+        .ok_or_else(|| format!("There's no server \"{server}\""))?;
+    yours
+        .declared(server)
+        .map_err(|why| format!("\"{server}\" {why}"))?;
+    if adapter
+        .languages
+        .iter()
+        .any(|(e, _)| yours.extensions.contains_key(*e))
+    {
+        Ok(())
+    } else {
+        Err(format!("\"{server}\" serves no {} files", adapter.name))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Saving {
+    entry: Entry,
+    was: Option<String>,
+    /// The language it is added for, and as what: its server, or a linter of it.
+    language: Option<String>,
+    role: Option<Role>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum Role {
+    Server,
+    Linter,
+}
+
+/// `POST /api/language-servers/save`: your server written whole, and chosen for its language or
+/// listed as a linter of it, in one change.
+async fn save<S: Scope>(State(s): State<S>, Json(body): Json<Saving>) -> ApiResult {
+    let config = ConfigFile::shared().get().config.clone();
+    let mut changes =
+        languages::save(&config, &body.entry, body.was.as_deref()).map_err(|e| fail(400, e))?;
+    let id = body.entry.id.trim();
+    match (body.language.as_deref(), body.role) {
+        (Some(language), Some(Role::Server)) => {
+            changes.extend(languages::choose(language, Some(id)));
+        }
+        (Some(language), Some(Role::Linter)) => {
+            changes.extend(languages::lint(&config, language, id, true));
+        }
+        _ => {}
+    }
+    write(&s, &changes)
+}
+
+#[derive(Deserialize)]
+struct Removing {
+    id: String,
+}
+
+/// `POST /api/language-servers/remove`: your server gone, and every place that named it.
+async fn remove<S: Scope>(State(s): State<S>, Json(body): Json<Removing>) -> ApiResult {
+    let config = &ConfigFile::shared().get().config;
+    if !config.language_servers.contains_key(&body.id) {
+        return Err(fail(400, format!("There's no server \"{}\"", body.id)));
+    }
+    write(&s, &languages::remove(config, &body.id))
+}
+
+#[derive(Deserialize)]
+struct Linting {
+    language: String,
+    id: String,
+    on: bool,
+}
+
+/// `POST /api/language-servers/lint`: one of yours checks a language's files, or no longer does.
+async fn lint<S: Scope>(State(s): State<S>, Json(body): Json<Linting>) -> ApiResult {
+    let config = &ConfigFile::shared().get().config;
+    if body.on {
+        let adapter = nit_lsp::adapters()
+            .into_iter()
+            .find(|a| a.id == body.language)
+            .ok_or_else(|| fail(400, format!("nit has no language \"{}\"", body.language)))?;
+        serves(config, &adapter, &body.id).map_err(|e| fail(400, e))?;
+    }
+    write(
+        &s,
+        &languages::lint(config, &body.language, &body.id, body.on),
+    )
+}
+
+fn write<S: Scope>(s: &S, changes: &Changes) -> ApiResult {
+    let pairs: Vec<(&str, Value)> = changes
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    set_all(ConfigFile::shared(), s.store(), &pairs).map_err(internal)?;
+    s.changed();
+    ok(Saved { saved: true })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(text: &str) -> Config {
+        nit_app::conf::file::read(text, &nit_app::conf::file::Loaded::default()).config
+    }
+
+    #[test]
+    fn a_language_takes_its_own_servers_or_yours_that_serve_its_files() {
+        let text = "[language-servers.tsrs]\ncommand = [\"tsrs\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.nix]\ncommand = [\"nixd\"]\nextensions = { nix = \"nix\" }\n\n[language-servers.half]\ncommand = [\"half\"]\n";
+        let config = config(text);
+        assert!(can_answer(&config, "typescript", "vtsls").is_ok());
+        assert!(can_answer(&config, "typescript", "tsrs").is_ok());
+        assert!(can_answer(&config, "typescript", "gopls").is_err());
+        assert!(can_answer(&config, "typescript", "nix")
+            .unwrap_err()
+            .contains("serves no TypeScript files"));
+        assert!(can_answer(&config, "typescript", "half")
+            .unwrap_err()
+            .contains("needs the extensions"));
+        assert!(can_answer(&config, "cobol", "tsrs").is_err());
+        assert!(missing(&config, "half").contains("Fix it in config.toml"));
+        assert!(missing(&config, "gone").contains("no server \"gone\""));
+    }
+
+    #[tokio::test]
+    async fn with_no_repository_each_language_lists_what_you_chose_and_who_could_answer() {
+        let text = "[language-servers.tsrs]\ncommand = [\"tsrs\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.oxc]\ncommand = [\"oxc_language_server\"]\nextensions = { ts = \"typescript\", js = \"javascript\" }\n\n[language-servers.nix]\ncommand = [\"nixd\"]\nextensions = { nix = \"nix\" }\n\n[languages.typescript]\nserver = \"tsrs\"\nlinters = [\"oxc\"]\n";
+        let listed = listing(&config(text), None).await;
+        let ts = listed
+            .languages
+            .iter()
+            .find(|l| l.id == "typescript")
+            .unwrap();
+        assert_eq!(ts.chosen.as_deref(), Some("tsrs"));
+        assert!(ts.nits_choice.as_deref().unwrap().contains("tsc"));
+        let known: Vec<_> = ts.servers.iter().map(|k| k.id.as_str()).collect();
+        assert_eq!(known, ["tsc", "typescript-language-server", "vtsls"]);
+        assert_eq!(
+            ts.linters.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+            ["oxc"]
+        );
+        assert!(
+            ts.answering.is_none() && ts.problem.is_none(),
+            "nothing runs, nothing is wrong"
+        );
+        // A language nit has no server for is one of its own; a linter isn't one.
+        let ids: Vec<_> = listed.languages.iter().map(|l| l.id.as_str()).collect();
+        assert!(ids.contains(&"nix") && !ids.contains(&"oxc") && !ids.contains(&"tsrs"));
+        assert_eq!(listed.yours.len(), 3);
+    }
+}

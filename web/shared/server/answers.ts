@@ -1,5 +1,6 @@
 import { Data, Schema } from "effect";
 import type * as GitHub from "./github";
+import type * as Nit from "./nit";
 import type * as Wire from "./wire";
 import type { AgentRun, Job, RunState } from "./wire";
 
@@ -124,6 +125,10 @@ export type SecurityScan = typeof SecurityScan.Type;
 
 export const ScanAnswer = Schema.Struct({ scan: Schema.NullOr(SecurityScan) });
 
+/** A change to the language servers was written to config.toml (`server/languages.rs`). */
+export const LanguageServersSaved = Schema.Struct({ saved: Schema.Boolean });
+export type LanguageServersSaved = typeof LanguageServersSaved.Type;
+
 const RunStateSchema = Schema.Literals(["running", "done", "stopped", "failed", "undone"]);
 
 /** What names a run or a job and says how it stands: the rest of it is drawn as the live stream sends it. */
@@ -143,7 +148,7 @@ type Same<A, B> = [Writable<A>] extends [B] ? ([B] extends [Writable<A>] ? true 
 type AllTrue<T extends true[]> = T;
 /**
  * Each schema above checks what the server sends, as the Rust writes it: wire.ts from
- * crates/nit-app/src/types.rs, github.ts from crates/nit-repo/src/github. This fails to compile
+ * crates/nit-app/src/types.rs, github.ts from crates/nit-repo/src/github, nit.ts from crates/nit. This fails to compile
  * where the two differ.
  */
 export type SchemasMatchTheWire = AllTrue<
@@ -157,6 +162,7 @@ export type SchemasMatchTheWire = AllTrue<
     Same<SecurityScan, Wire.SecurityScan>,
     Same<typeof ScanAnswer.Type, Nit.ScanAnswer>,
     Same<typeof RunStateSchema.Type, RunState>,
+    Same<LanguageServersSaved, Nit.LanguageServersSaved>,
   ]
 >;
 

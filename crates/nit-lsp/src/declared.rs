@@ -45,8 +45,15 @@ impl Declared {
         languages: &BTreeMap<String, String>,
         initialization_options: &Map<String, Value>,
     ) -> Result<Self, String> {
-        // "tree-sitter" is nit's own reading, listed beside the servers.
-        if id == "tree-sitter" || adapters().iter().any(|a| a.id == id) {
+        if id.trim().is_empty() {
+            return Err("needs a name, like \"nixd\"".into());
+        }
+        // "tree-sitter" is nit's own reading, listed beside the servers; a language's servers are
+        // chosen by these names too.
+        let taken = adapters()
+            .iter()
+            .any(|a| a.id == id || a.candidates.iter().any(|c| c.id == id));
+        if id == "tree-sitter" || taken {
             return Err(format!("nit has its own \"{id}\": give yours another name"));
         }
         let Some((program, args)) = command.split_first().filter(|(p, _)| !p.is_empty()) else {
@@ -203,14 +210,15 @@ impl Server {
         ended: impl FnOnce(Option<&str>) + Send + 'static,
     ) -> Result<bool, String> {
         match self {
-            Self::Known(a) => Ok(install::start(a, root, ended)),
+            Self::Known(a) if !a.install_command.is_empty() => Ok(install::start(a, root, ended)),
+            Self::Known(a) => Err(a.install.to_owned()),
             Self::Yours(_) => Err("nit doesn't know how to install a server you added".into()),
         }
     }
 
     pub(super) fn install_command(&self) -> Option<&'static str> {
         match self {
-            Self::Known(a) => Some(a.install_command),
+            Self::Known(a) => Some(a.install_command).filter(|c| !c.is_empty()),
             Self::Yours(_) => None,
         }
     }
@@ -219,7 +227,7 @@ impl Server {
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Known(a), Self::Known(b)) => a.id == b.id,
+            (Self::Known(a), Self::Known(b)) => a.id == b.id && a.chosen == b.chosen,
             (Self::Yours(a), Self::Yours(b)) => a == b,
             _ => false,
         }
@@ -260,8 +268,9 @@ mod tests {
         assert!(why(declared("nix", &["nixd"], &[("nix", "")])).contains("language id"));
         // The branch decides what is at a path relative to its checkout.
         assert!(why(declared("nix", &["./bin/nixd"], &nix)).contains("relative path"));
+        assert!(why(declared(" ", &["nixd"], &nix)).contains("needs a name"));
         // nit's own keep their guards: yours goes beside them, not over them.
-        for taken in ["rust", "tree-sitter"] {
+        for taken in ["rust", "tree-sitter", "vtsls", "gopls"] {
             assert!(why(declared(taken, &["nixd"], &nix)).contains("another name"));
         }
     }

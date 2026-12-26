@@ -25,7 +25,7 @@ const SETTINGS_PAGES = [
   "notifications",
   "ai",
   "mcp",
-  "languages",
+  "language-servers",
   "security",
   "connections",
   "commands",
@@ -34,9 +34,23 @@ const SETTINGS_PAGES = [
 ] as const;
 /** A page of Settings, by the id the address has for it. */
 export type SettingsPage = (typeof SETTINGS_PAGES)[number];
+/** Pages under another, as the address writes them: `language-servers/typescript`. */
+const SUB_PAGE = "/";
+/** What a page was called before it was renamed, as a link may still name it. */
+const RENAMED: Record<string, SettingsPage> = { languages: "language-servers" };
 /** The Settings page an address names; Appearance for none, or one nit doesn't have. */
-export const settingsPageOf = (word: string | null | undefined): SettingsPage =>
-  SETTINGS_PAGES.find((p) => p === word) ?? "appearance";
+export const settingsPageOf = (word: string | null | undefined): SettingsPage => {
+  const top = word?.split(SUB_PAGE)[0] ?? "";
+  return SETTINGS_PAGES.find((p) => p === top) ?? RENAMED[top] ?? "appearance";
+};
+/** The language a Settings address opens, under Language servers: `typescript` in `language-servers/typescript`. */
+export const settingsLanguageOf = (word: string | null | undefined): string | null => {
+  const [top, language] = word?.split(SUB_PAGE) ?? [];
+  return settingsPageOf(top) === "language-servers" && language ? language : null;
+};
+/** The address's word for a Settings page, and the language open under it. */
+export const settingsWord = (page: SettingsPage, language: string | null) =>
+  page === "language-servers" && language ? `${page}${SUB_PAGE}${language}` : page;
 /** Side panel widths in px; saved in nit's database so every repo and reload keeps them. */
 export type Widths = { files: number; outline: number };
 /** The references and definition peek's height in px, saved with the widths. */
@@ -176,6 +190,8 @@ export type State = {
   updateOpen: boolean;
   /** The Settings page shown, by its id: part of the address, so Back and a reload keep it. */
   settingsPage: SettingsPage;
+  /** The language whose page is open under Language servers, by its id; none for the list. */
+  settingsLanguage: string | null;
   /** The search screen replaces the diff; its query lives in the URL (?search=…). */
   searchOpen: boolean;
   search: { query: string; regex: boolean; caseSensitive: boolean };
@@ -278,6 +294,7 @@ const initialState: State = {
   updateFailed: null,
   updateOpen: false,
   settingsPage: settingsPageOf(address.panel === "settings" ? address.page : null),
+  settingsLanguage: settingsLanguageOf(address.panel === "settings" ? address.page : null),
   searchOpen: address.search !== null,
   search: address.search ?? { query: "", regex: false, caseSensitive: false },
   marking: false,

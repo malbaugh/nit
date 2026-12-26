@@ -14,7 +14,7 @@ Your settings are in `~/.config/nit/config.toml`. You can edit it by hand: nit r
 - Diff: split or unified, how a change is marked, the minimap and sticky scroll, what is left out and what is set aside.
 - Notifications: when nit tells you something, like someone asking for your review.
 - AI and MCP: which AI nit uses, and what your agent's tools may do.
-- Languages: the languages nit reads, and the language servers it can ask.
+- Language servers: each language nit reads, the server that answers for it and its linters. A language's Settings opens it in a drawer, which chooses its server, adds your own, and adds linters.
 - Security: the scanners that check each review, and the least severe finding shown., below.
 - Connections: your GitHub account, how often nit checks it, viewed marks in step with the pull request, and the Open in nit bookmark.
 - Commands: your editor, which `key:open-in-editor` opens, and how pull requests are checked out.

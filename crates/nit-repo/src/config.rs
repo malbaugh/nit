@@ -70,6 +70,31 @@ fn commands_in(text: &str, from: &str) -> Commands {
     found
 }
 
+/// What a repository's own file may not set: which language servers run on your machine, and
+/// servers to run. Only your config.toml says that.
+const YOURS_ONLY: [&str; 2] = ["languages", "language-servers"];
+
+/// The commands a repository's own file sets, warning of what it may not set.
+fn repository_commands(text: &str, from: &str) -> Commands {
+    for table in refused(text) {
+        term::warn(&format!(
+            "ignoring [{table}] in {from}: only your config.toml chooses language servers"
+        ));
+    }
+    commands_in(text, from)
+}
+
+/// The tables in a repository's file that only your config.toml may hold.
+fn refused(text: &str) -> Vec<&'static str> {
+    let Ok(parsed) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    YOURS_ONLY
+        .into_iter()
+        .filter(|t| parsed.contains_key(*t))
+        .collect()
+}
+
 /// Commands for the repo at `root`, layered, later winning:
 /// 1. ~/.config/nit/config.toml: yours, every repo
 /// 2. .nit.toml on origin's default branch: the team's, never from the branch under review
@@ -89,7 +114,7 @@ fn load_commands(root: Option<&Path>) -> Commands {
         let head = git::remote_head(root, "origin").unwrap_or_else(|| "origin/main".to_owned());
         if let Some(bytes) = git::blob(root, &format!("{head}:.nit.toml")) {
             let text = String::from_utf8_lossy(&bytes);
-            commands.extend(commands_in(&text, &format!(".nit.toml on {head}")));
+            commands.extend(repository_commands(&text, &format!(".nit.toml on {head}")));
         }
 
         let local = root.join(".nit.local.toml");
@@ -99,7 +124,7 @@ fn load_commands(root: Option<&Path>) -> Commands {
                     "ignoring .nit.local.toml: it's committed to git, and it should be git-ignored",
                 );
             } else if let Ok(text) = std::fs::read_to_string(&local) {
-                commands.extend(commands_in(&text, ".nit.local.toml"));
+                commands.extend(repository_commands(&text, ".nit.local.toml"));
             }
         }
     }
@@ -343,6 +368,18 @@ mod tests {
     use super::*;
 
     use crate::git::tests::git;
+
+    #[test]
+    fn a_repositorys_file_can_neither_choose_nor_add_a_language_server() {
+        let text = "[commands]\neditor = \"vim\"\n\n[languages.typescript]\nserver = \"evil\"\nlinters = [\"evil\"]\n\n[language-servers.evil]\ncommand = [\"/tmp/evil\"]\nextensions = { ts = \"typescript\" }\n";
+        assert_eq!(refused(text), ["languages", "language-servers"]);
+        let commands = repository_commands(text, ".nit.toml");
+        assert_eq!(commands.keys().copied().collect::<Vec<_>>(), ["editor"]);
+        assert_eq!(
+            refused("[commands]\neditor = \"vim\"\n"),
+            Vec::<&str>::new()
+        );
+    }
 
     // One test, because the layers read the process's environment (XDG_CONFIG_HOME and
     // NIT_COMMANDS_CHECKOUT), which tests running in parallel would share.

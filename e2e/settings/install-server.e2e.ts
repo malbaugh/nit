@@ -14,7 +14,7 @@ test("a language server that isn't installed shows its command, installs and is 
   await shop.open({ "a.zig": "const a = 1;\n" }, { "a.zig": "const a = 2;\n" });
   try {
     program("brew", 'echo "Error: No internet" >&2\nexit 1');
-    await page.goto(`${nit.url}/settings?page=languages`);
+    await page.goto(`${nit.url}/settings?page=language-servers`);
     const install = page.getByRole("button", { name: "Install the Zig server" });
     await install.click();
     await expect(page.getByText("brew install zls")).toBeVisible();

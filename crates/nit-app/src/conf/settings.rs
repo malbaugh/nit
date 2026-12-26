@@ -133,6 +133,9 @@ pub struct Config {
     pub keys: BTreeMap<String, Vec<String>>,
     /// Language servers of your own, by an id you choose.
     pub language_servers: BTreeMap<String, LanguageServer>,
+    /// Which servers serve a language, by nit's id for it (`typescript`, `rust`). Only your
+    /// config.toml chooses them, never a repository's files.
+    pub languages: BTreeMap<String, Language>,
     /// Per repository, by its origin (host/owner/name) or, without one, its path.
     pub repo: BTreeMap<String, Repo>,
 }
@@ -598,6 +601,18 @@ pub struct Repo {
     pub language_servers: Vec<String>,
 }
 
+/// The servers you chose for one language.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Language {
+    /// The server that answers definitions, references, hover and callers: one nit knows for
+    /// the language (`vtsls`) or one of your `[language-servers]`. Empty is nit's choice.
+    pub server: String,
+    /// Your `[language-servers]` that check its files beside the server: their problems show
+    /// with the server's. They answer nothing else.
+    pub linters: Vec<String>,
+}
+
 /// A language server nit doesn't know. Like nit's own, it answers once you turn it on for a
 /// repository. Only your config.toml can declare one, never a repository's files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -625,7 +640,11 @@ impl Config {
 }
 
 impl LanguageServer {
-    pub(super) fn declared(&self, id: &str) -> Result<nit_lsp::Declared, String> {
+    /// The server as nit runs it, or why it can't.
+    ///
+    /// # Errors
+    /// Why the table doesn't make a server nit can run.
+    pub fn declared(&self, id: &str) -> Result<nit_lsp::Declared, String> {
         nit_lsp::Declared::new(
             id,
             &self.name,

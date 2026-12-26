@@ -78,6 +78,11 @@ export type AgentChoices = { choices: Array<AgentChoice> };
 export type AnsweredFile = {
   path: string;
   provider: string | null;
+  /**
+   * The language it is in, by its id in Settings → Language servers: nit's (`typescript`),
+   * or yours that serves it.
+   */
+  language: string | null;
 };
 
 /**
@@ -450,6 +455,78 @@ export type KnownAgent = {
 };
 
 /**
+ * A server nit knows for a language.
+ */
+export type KnownServer = {
+  id: string;
+  name: string;
+  /**
+   * It is on this machine for this checkout, past nit's guards.
+   */
+  found: boolean;
+  /**
+   * How to get it, in words.
+   */
+  install: string;
+};
+
+/**
+ * One language and the servers it has.
+ */
+export type Language = {
+  /**
+   * nit's id for it (`typescript`), or your server's for a language nit has none for.
+   */
+  id: string;
+  name: string;
+  /**
+   * Its files' extensions, each with its LSP language id: what a server you add for it
+   * starts with.
+   */
+  files: { [key in string]: string };
+  /**
+   * This repository has code in it, the review touches it, or its server is on.
+   */
+  inUse: boolean;
+  /**
+   * What nit picks for it, in words; none for a language only yours serve.
+   */
+  nitsChoice: string | null;
+  /**
+   * The server you chose: one of `servers`, or of yours. None is nit's choice.
+   */
+  chosen: string | null;
+  /**
+   * The servers nit knows for it.
+   */
+  servers: Array<KnownServer>;
+  /**
+   * The server that answers, as it stands for this repository; none when the one you chose
+   * isn't there (`problem` says why).
+   */
+  answering: IntelProvider | null;
+  problem: string | null;
+  /**
+   * Your servers that check its files beside the server.
+   */
+  linters: Array<Linter>;
+};
+
+/**
+ * `GET /api/language-servers`: every language nit has a server for, then each of yours that
+ * serves a language nit has none for, and all of your servers.
+ */
+export type LanguageServers = {
+  languages: Array<Language>;
+  yours: Array<YourServer>;
+};
+
+/**
+ * A change to the language servers, saved in config.toml.
+ */
+export type LanguageServersSaved = { saved: boolean };
+
+/**
  * `/api/launchpad`: the reviews nit remembers, and this nit's version.
  */
 export type Launchpad = {
@@ -476,6 +553,18 @@ export type LicenseStatus = {
    * Where Buy goes.
    */
   buy: string;
+};
+
+/**
+ * One of your servers as a linter of a language.
+ */
+export type Linter = {
+  id: string;
+  /**
+   * As it stands for this repository; none when it isn't there (`problem` says why).
+   */
+  server: IntelProvider | null;
+  problem: string | null;
 };
 
 /**
@@ -835,6 +924,11 @@ export type ScannerSetting = {
 export type Scanners = { scanners: Array<ScannerSetting> };
 
 /**
+ * What nit says of a server you are adding or changing, before it is saved.
+ */
+export type ServerCheck = { problem: string | null };
+
+/**
  * What only a language server answers (`/api/type-definition`, `/api/implementations`,
  * `/api/callers`): its places, or why there are none.
  */
@@ -940,4 +1034,22 @@ export type WaitingPullRequest = {
    * The review already open for it.
    */
   review: string | null;
+};
+
+/**
+ * A server of yours, as config.toml has it, for the form.
+ */
+export type YourServer = {
+  id: string;
+  name: string;
+  command: Array<string>;
+  extensions: { [key in string]: string };
+  /**
+   * As JSON text, or empty.
+   */
+  initializationOptions: string;
+  /**
+   * Why nit can't run it as written.
+   */
+  problem: string | null;
 };

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::api::{fail, internal, ok, q, ApiResult, Q};
+use super::servers::Lineup;
 use super::state::{AppState, Shared};
 use nit_app::conf::file::ConfigFile;
 use nit_app::sync::lock;
@@ -26,7 +27,7 @@ const OWN_LANGUAGES_FOR: Duration = Duration::from_secs(30);
 /// fixtures), generated or docs, by your patterns and by name and place. Listing and sorting
 /// every file is slow in a large repository and asked on every file you open, so the answer is
 /// kept for half a minute; a new language or pattern shows up after that.
-async fn own_extensions(s: &AppState) -> Arc<BTreeSet<String>> {
+pub(super) async fn own_extensions(s: &AppState) -> Arc<BTreeSet<String>> {
     if let Some((at, kept)) = lock(&s.own_extensions).as_ref() {
         if at.elapsed() < OWN_LANGUAGES_FOR {
             return Arc::clone(kept);
@@ -48,10 +49,8 @@ async fn own_extensions(s: &AppState) -> Arc<BTreeSet<String>> {
 /// `path`) which one answers for that file. Only reports: it never starts a language server.
 /// A server that is installed but not turned on for the repository is `disabled`.
 pub(super) async fn intel_status(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    use nit_lsp::Phase;
     let on = s.intel_on();
     let mut providers = Vec::new();
-    let mut answering = None;
     let path = q(&query, "path");
     // Settings lists every server nit has (`all=1`); the outline's popover, this repository's.
     let all = q(&query, "all") == "1";
@@ -71,51 +70,75 @@ pub(super) async fn intel_status(State(s): State<Shared>, Query(query): Q) -> Ap
         if !enabled && !agent && !in_use && !all {
             continue;
         }
-        // Only now: the status looks for the server's program, and asks its version once.
-        let lsp = server.status().await;
-        let state = match ProviderState::of(&lsp.phase) {
-            state @ (ProviderState::NotInstalled | ProviderState::Installing) => state,
-            _ if !enabled && !agent => ProviderState::Disabled,
-            state => state,
-        };
-        let there = lsp.phase.has_program() && !matches!(lsp.phase, Phase::Off(_));
-        let usable = (enabled || agent) && there;
-        if answering.is_none() && usable && !path.is_empty() && server.serves(path) {
-            answering = Some(lsp.id.clone());
-        }
-        providers.push(IntelProvider {
-            program: lsp
-                .program
-                .as_deref()
-                .and_then(Path::file_name)
-                .map(|n| n.to_string_lossy().into_owned()),
-            source: Source::Lsp,
-            languages: lsp.extensions,
-            state,
-            enabled,
-            for_agent: agent,
-            in_use: enabled || agent || in_use,
-            version: lsp.version,
-            note: lsp.note,
-            install: lsp.install.map(str::to_owned),
-            install_failed: lsp.install_failed,
-            caution: lsp.caution.map(str::to_owned),
-            warning: problem
-                .as_ref()
-                .filter(|_| lsp.id == TYPESCRIPT)
-                .map(|p| p.warning.to_owned()),
-            extensions: None,
-            id: lsp.id,
-            name: lsp.name,
-        });
+        providers.push(describe(&s, server, &on, in_use, problem.as_ref()).await);
     }
     providers.push(own_reading());
-    let file = (!path.is_empty()).then(|| AnsweredFile {
-        path: path.to_owned(),
-        provider: answering
-            .or_else(|| nit_core::Lang::from_path(path).map(|_| OWN_READING.to_owned())),
-    });
+    let file = if path.is_empty() {
+        None
+    } else {
+        let answering = s.server_for(path).await.map(|l| l.id().to_owned());
+        let lineup = Lineup::of(&ConfigFile::shared().get().config);
+        // A file no language of nit's has is in the language of yours that serves it.
+        let language = lineup.language_of(path).map(str::to_owned).or_else(|| {
+            s.intel
+                .now()
+                .iter()
+                .find(|l| l.serves(path) && !lineup.is_linter(l.id()))
+                .map(|l| l.id().to_owned())
+        });
+        Some(AnsweredFile {
+            path: path.to_owned(),
+            provider: answering
+                .or_else(|| nit_core::Lang::from_path(path).map(|_| OWN_READING.to_owned())),
+            language,
+        })
+    };
     ok(IntelStatus { providers, file })
+}
+
+/// A language server as the page shows it: its state for this repository (`on` lists those
+/// turned on), its program and version, and what to know before turning it on. Only reports:
+/// the status looks for the server's program, and asks its version once.
+pub(super) async fn describe(
+    s: &AppState,
+    server: &nit_lsp::Lsp,
+    on: &[String],
+    in_use: bool,
+    problem: Option<&Problem>,
+) -> IntelProvider {
+    let enabled = on.iter().any(|id| id == server.id());
+    // Started by an agent's question for this review, off for the repository.
+    let agent = !enabled && lock(&s.agent_intel).contains(server.id());
+    let lsp = server.status().await;
+    let state = match ProviderState::of(&lsp.phase) {
+        state @ (ProviderState::NotInstalled | ProviderState::Installing) => state,
+        _ if !enabled && !agent => ProviderState::Disabled,
+        state => state,
+    };
+    IntelProvider {
+        program: lsp
+            .program
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned()),
+        source: Source::Lsp,
+        languages: lsp.extensions,
+        state,
+        enabled,
+        for_agent: agent,
+        in_use: enabled || agent || in_use,
+        version: lsp.version,
+        note: lsp.note,
+        install: lsp.install.map(str::to_owned),
+        install_failed: lsp.install_failed,
+        caution: lsp.caution.map(str::to_owned),
+        warning: problem
+            .filter(|_| lsp.id == TYPESCRIPT)
+            .map(|p| p.warning.to_owned()),
+        extensions: None,
+        id: lsp.id,
+        name: lsp.name,
+    }
 }
 
 /// `/api/intel/status`: what answers go to definition, references and hover.
@@ -132,6 +155,9 @@ pub(crate) struct IntelStatus {
 pub(crate) struct AnsweredFile {
     path: String,
     provider: Option<String>,
+    /// The language it is in, by its id in Settings → Language servers: nit's (`typescript`),
+    /// or yours that serves it.
+    language: Option<String>,
 }
 
 /// A code-intelligence provider: a language server, or nit's own reading.
@@ -166,6 +192,13 @@ pub(crate) struct IntelProvider {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     extensions: Option<BTreeMap<String, Vec<String>>>,
+}
+
+impl IntelProvider {
+    /// Turned on for this repository, or started for an agent's question.
+    pub(super) fn is_on(&self) -> bool {
+        self.enabled || self.for_agent
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -257,20 +290,28 @@ pub(super) async fn for_agent(
     on: &[String],
     mine: &Mutex<BTreeSet<String>>,
     auto: bool,
+    lineup: &Lineup,
 ) -> Vec<ServerNote> {
     use nit_lsp::Phase;
     let mut notes = Vec::new();
-    // Yours and nit's own can serve the same files: what one that is on answers needs no other.
+    // Only the server chosen for a file's language answers for it; a linter never does.
+    let answers = |l: &nit_lsp::Lsp, p: &str| {
+        l.serves(p)
+            && lineup
+                .answers(p)
+                .map_or(!lineup.is_linter(l.id()), |id| id == l.id())
+    };
     let mut answering = Vec::new();
     for server in servers.iter().filter(|l| on.iter().any(|o| o == l.id())) {
         if server.usable().await {
             answering.push(server);
         }
     }
-    let unanswered = |p: &&String| !answering.iter().any(|l| l.serves(p));
+    let unanswered = |p: &&String| !answering.iter().any(|l| answers(l, p));
     for server in servers {
         let id = server.id();
-        if on.iter().any(|o| o == id) || !paths.iter().filter(unanswered).any(|p| server.serves(p))
+        if on.iter().any(|o| o == id)
+            || !paths.iter().filter(unanswered).any(|p| answers(server, p))
         {
             continue;
         }
@@ -330,8 +371,8 @@ impl std::fmt::Display for ServerNote {
             Self::Off { name, why } => {
                 write!(f, "{name} server is installed and off for this repository, {own}. ")?;
                 match why {
-                    Some(why) => write!(f, "{why} Turn it on in Settings → Languages for exact answers."),
-                    None => write!(f, "Turn it on in Settings → Languages, or let agents start it in Settings → MCP, for exact answers."),
+                    Some(why) => write!(f, "{why} Turn it on in Settings → Language servers for exact answers."),
+                    None => write!(f, "Turn it on in Settings → Language servers, or let agents start it in Settings → MCP, for exact answers."),
                 }
             }
             Self::OffHere { name, why } => {
@@ -348,7 +389,7 @@ impl std::fmt::Display for ServerNote {
 impl AppState {
     /// [`for_agent`] for this review's servers, as `ai.start-language-servers` allows.
     pub(super) async fn servers_for_agent(&self, paths: &[String]) -> Vec<ServerNote> {
-        let auto = ConfigFile::shared().get().config.ai.start_language_servers;
+        let config = ConfigFile::shared().get();
         let on = self.intel_on();
         for_agent(
             &self.intel.now(),
@@ -356,7 +397,8 @@ impl AppState {
             paths,
             &on,
             &self.agent_intel,
-            auto,
+            config.config.ai.start_language_servers,
+            &Lineup::of(&config.config),
         )
         .await
     }
@@ -521,14 +563,17 @@ pub(crate) async fn introduced(s: &AppState) -> Value {
     // The servers for them start as an agent's other questions start them.
     let mut servers = s.servers_for_agent(&asked).await;
     let mut notes = Vec::new();
+    // Each file goes to the server that answers for it and to its linters: their problems are
+    // merged, one of each.
     let mut by_server: Vec<(Arc<nit_lsp::Lsp>, Vec<String>)> = Vec::new();
     for path in &asked {
-        let Some(server) = s.server_for(path).await else {
-            continue;
-        };
-        match by_server.iter_mut().find(|(l, _)| l.id() == server.id()) {
-            Some((_, paths)) => paths.push(path.clone()),
-            None => by_server.push((server, vec![path.clone()])),
+        let mut checking = s.linters_for(path).await;
+        checking.extend(s.server_for(path).await);
+        for server in checking {
+            match by_server.iter_mut().find(|(l, _)| l.id() == server.id()) {
+                Some((_, paths)) => paths.push(path.clone()),
+                None => by_server.push((server, vec![path.clone()])),
+            }
         }
     }
     let (mut unanswered, mut sent, mut all) = (Vec::new(), 0usize, Vec::new());
@@ -549,6 +594,7 @@ pub(crate) async fn introduced(s: &AppState) -> Value {
             nit_lsp::code_intel::Answer::Unavailable(why) => notes.push(why),
         }
     }
+    let all = merged(all);
     let broken = all.iter().filter(|p| unresolved(p)).count();
     if broken >= MOST_UNRESOLVED || (broken > 0 && broken * 2 > all.len()) {
         return json!(Introduced::Unresolved {
@@ -622,6 +668,21 @@ pub(super) struct IntroducedError {
 pub(super) enum Rule {
     Changed,
     Use { name: String },
+}
+
+/// The problems of every server that checked a file, in the order they came, each said once:
+/// a linter and the server can say the same.
+fn merged(all: Vec<nit_lsp::Problem>) -> Vec<nit_lsp::Problem> {
+    let mut out: Vec<nit_lsp::Problem> = Vec::new();
+    for p in all {
+        let said = out
+            .iter()
+            .any(|o| o.path == p.path && o.line == p.line && o.message == p.message);
+        if !said {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// The servers' notes, then the others.
@@ -791,7 +852,16 @@ mod tests {
         let (on, mine) = (vec!["go".to_owned()], Mutex::new(BTreeSet::new()));
         let paths = ["src/a.ts".to_owned()];
         let notes = said(
-            &for_agent(&[Arc::clone(&ts)], dir.path(), &paths, &on, &mine, true).await,
+            &for_agent(
+                &[Arc::clone(&ts)],
+                dir.path(),
+                &paths,
+                &on,
+                &mine,
+                true,
+                &lineup(),
+            )
+            .await,
             Vec::new(),
         );
         assert_eq!(started(&starts).await, 1);
@@ -804,7 +874,16 @@ mod tests {
         assert_eq!(on, ["go"]);
         // A question about a file it doesn't serve starts nothing more.
         let other = said(
-            &for_agent(&[ts], dir.path(), &["a.py".to_owned()], &on, &mine, true).await,
+            &for_agent(
+                &[ts],
+                dir.path(),
+                &["a.py".to_owned()],
+                &on,
+                &mine,
+                true,
+                &lineup(),
+            )
+            .await,
             Vec::new(),
         );
         assert!(other.is_empty(), "{other:?}");
@@ -824,6 +903,7 @@ mod tests {
                 &[],
                 &mine,
                 true,
+                &lineup(),
             )
             .await,
             Vec::new(),
@@ -836,9 +916,22 @@ mod tests {
         assert!(
             note.starts_with("Rust server is installed and off for this repository, so this is nit's own reading. ")
                 && note.contains("rust-analyzer runs Cargo")
-                && note.ends_with("Turn it on in Settings → Languages for exact answers."),
+                && note.ends_with("Turn it on in Settings → Language servers for exact answers."),
             "{note}"
         );
+    }
+
+    /// `my-ts`, running `program`, chosen for TypeScript.
+    fn chosen(program: &str) -> Lineup {
+        let text = format!("[language-servers.my-ts]\ncommand = [\"{program}\"]\nextensions = {{ ts = \"typescript\" }}\n\n[languages.typescript]\nserver = \"my-ts\"\n");
+        Lineup::of(
+            &nit_app::conf::file::read(&text, &nit_app::conf::file::Loaded::default()).config,
+        )
+    }
+
+    /// No language's server chosen: nit's choice for each.
+    fn lineup() -> Lineup {
+        Lineup::of(&nit_app::conf::settings::Config::default())
     }
 
     /// One declared in config.toml for `ts` files, whose program is `program`.
@@ -856,7 +949,16 @@ mod tests {
         let mine = Mutex::new(BTreeSet::new());
         let (paths, server) = (["a.ts".to_owned()], yours(dir.path(), "/bin/cat"));
         let notes = said(
-            &for_agent(&[Arc::clone(&server)], dir.path(), &paths, &[], &mine, true).await,
+            &for_agent(
+                &[Arc::clone(&server)],
+                dir.path(),
+                &paths,
+                &[],
+                &mine,
+                true,
+                &chosen("/bin/cat"),
+            )
+            .await,
             Vec::new(),
         );
         assert!(lock(&mine).is_empty());
@@ -869,15 +971,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_server_that_is_on_and_there_leaves_an_agent_no_other_to_start() {
+    async fn only_the_server_chosen_for_a_language_keeps_an_agent_from_starting_another() {
         let dir = tempfile::tempdir().unwrap();
         let (paths, on) = (["a.ts".to_owned()], ["my-ts".to_owned()]);
-        for (program, others) in [("/bin/cat", 0), ("/no/such/server", 1)] {
+        // Yours on and chosen answers, or (not there) leaves the file to nit's own reading: nit's
+        // TypeScript server isn't the language's, so it isn't started. Not chosen, yours answers
+        // nothing, and nit's is.
+        for (program, lineup, others) in [
+            ("/bin/cat", chosen("/bin/cat"), 0),
+            ("/no/such/server", chosen("/no/such/server"), 0),
+            ("/bin/cat", lineup(), 1),
+        ] {
             let mine = Mutex::new(BTreeSet::new());
             let (ts, starts) = server(&nit_lsp::typescript(), dir.path(), "/bin/cat");
             let servers = [yours(dir.path(), program), ts];
             let notes = said(
-                &for_agent(&servers, dir.path(), &paths, &on, &mine, true).await,
+                &for_agent(&servers, dir.path(), &paths, &on, &mine, true, &lineup).await,
                 Vec::new(),
             );
             assert_eq!(notes.len(), others, "{program}: {notes:?}");
@@ -895,13 +1004,13 @@ mod tests {
         let paths = ["src/a.ts".to_owned()];
         let (ts, starts) = server(&nit_lsp::typescript(), dir.path(), "/bin/cat");
         let notes = said(
-            &for_agent(&[ts], dir.path(), &paths, &[], &mine, false).await,
+            &for_agent(&[ts], dir.path(), &paths, &[], &mine, false, &lineup()).await,
             Vec::new(),
         );
         assert_eq!(started(&starts).await, 0);
         assert_eq!(
             notes,
-            ["TypeScript server is installed and off for this repository, so this is nit's own reading. Turn it on in Settings → Languages, or let agents start it in Settings → MCP, for exact answers."]
+            ["TypeScript server is installed and off for this repository, so this is nit's own reading. Turn it on in Settings → Language servers, or let agents start it in Settings → MCP, for exact answers."]
         );
         let inside = dir.path().join("node_modules/.bin/tsc");
         std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
@@ -910,7 +1019,7 @@ mod tests {
             Box::leak(inside.to_string_lossy().into_owned().into_boxed_str());
         let (ts, starts) = server(&nit_lsp::typescript(), dir.path(), program);
         let notes = said(
-            &for_agent(&[ts], dir.path(), &paths, &[], &mine, true).await,
+            &for_agent(&[ts], dir.path(), &paths, &[], &mine, true, &lineup()).await,
             Vec::new(),
         );
         assert_eq!(started(&starts).await, 0);
@@ -947,6 +1056,175 @@ mod tests {
 }
 
 #[cfg(test)]
+mod answering_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use nit_lsp::{Command, Connect, Connection, Lsp};
+    use serde_json::{json, Value};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    use super::{introduced, ConfigFile};
+    use crate::server::state::for_tests;
+
+    /// A linter that says `message` of the first line of each file it opens, and nothing else.
+    fn linter(message: &'static str) -> Connect {
+        Arc::new(move |_: &Command, _: &Path| {
+            let (client_out, server_in) = tokio::io::duplex(1 << 16);
+            let (mut server_out, client_in) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(server_in);
+                loop {
+                    let mut size = 0;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let line = line.trim();
+                        if line.is_empty() {
+                            break;
+                        }
+                        if let Some(n) = line.strip_prefix("Content-Length: ") {
+                            size = n.parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0; size];
+                    if reader.read_exact(&mut body).await.is_err() {
+                        return;
+                    }
+                    let asked: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let said = match asked["method"].as_str() {
+                        Some("initialize") => {
+                            json!({"id": asked["id"], "result": {"capabilities": {"textDocumentSync": 1}}})
+                        }
+                        Some("textDocument/didOpen") => json!({
+                            "method": "textDocument/publishDiagnostics",
+                            "params": {
+                                "uri": asked["params"]["textDocument"]["uri"],
+                                "version": asked["params"]["textDocument"]["version"],
+                                "diagnostics": [{
+                                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                                    "severity": 1, "message": message, "source": "oxc",
+                                }],
+                            },
+                        }),
+                        Some(_) if asked.get("id").is_some() => {
+                            json!({"id": asked["id"], "result": null})
+                        }
+                        _ => continue,
+                    };
+                    let mut said = said;
+                    said["jsonrpc"] = "2.0".into();
+                    let text = said.to_string();
+                    let frame = format!("Content-Length: {}\r\n\r\n{text}", text.len());
+                    if server_out.write_all(frame.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            Ok(Connection {
+                reader: Box::new(client_in),
+                writer: Box::new(client_out),
+                guard: Box::new(()),
+            })
+        })
+    }
+
+    /// config.toml is the process's own in tests: one of these tests writes it at a time.
+    static CONFIG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// A review of a repository whose `a.ts` changed, with config.toml saying `config` (`{repo}`
+    /// is its key); what config.toml said before is put back once the guard goes.
+    async fn review(dir: &Path, config: &str) -> (crate::server::Shared, impl Drop) {
+        let root = dir.join("repo");
+        std::fs::create_dir(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "t@example.com"],
+            vec!["config", "user.name", "t"],
+        ] {
+            nit_repo::git::run(&root, args).await;
+        }
+        std::fs::write(root.join("a.ts"), "export const a = 1;\n").unwrap();
+        nit_repo::git::run(&root, ["add", "."]).await;
+        nit_repo::git::run(&root, ["commit", "-qm", "a"]).await;
+        std::fs::write(root.join("a.ts"), "export const a = 2;\n").unwrap();
+        let s = for_tests(&root, dir).await;
+        let file = ConfigFile::shared();
+        let before = std::fs::read_to_string(file.path()).unwrap_or_default();
+        let repo = Value::from(s.repo.as_str()).to_string();
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        let text = format!("[ai]\nstart-language-servers = false\n\n{config}");
+        std::fs::write(file.path(), text.replace("{repo}", &repo)).unwrap();
+        file.refresh();
+        (s, PutBack(before))
+    }
+
+    struct PutBack(String);
+
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            let file = ConfigFile::shared();
+            let _ = std::fs::write(file.path(), &self.0);
+            file.refresh();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_linter_runs_beside_the_server_its_problems_show_it_answers_nothing_else_and_off_stops_it(
+    ) {
+        let _one = CONFIG.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _back) = review(dir.path(), "[language-servers.oxc]\ncommand = [\"/bin/cat\"]\nextensions = { ts = \"typescript\" }\n\n[languages.typescript]\nlinters = [\"oxc\"]\n\n[repo.{repo}]\nlanguage-servers = [\"oxc\"]\n").await;
+        let root = s.root.clone();
+        let file = ConfigFile::shared();
+        let declared = file.get().config.declared_servers().remove(0);
+        let oxc = Arc::new(Lsp::with_connect(declared, &root, linter("Unused a.")));
+        s.intel.keep(&oxc);
+
+        assert!(
+            s.server_for("a.ts").await.is_none(),
+            "a linter that is on never answers a definition"
+        );
+        let linters = s.linters_for("a.ts").await;
+        assert_eq!(linters.iter().map(|l| l.id()).collect::<Vec<_>>(), ["oxc"]);
+
+        let found = introduced(&s).await;
+        assert_eq!(
+            found["errors"],
+            json!([{"path": "a.ts", "line": 1, "message": "Unused a.", "code": null, "rule": "changed"}]),
+            "{found}"
+        );
+        assert_eq!(oxc.status().await.phase, nit_lsp::Phase::Ready);
+
+        s.set_intel("oxc", false).await.unwrap();
+        assert_eq!(oxc.status().await.phase, nit_lsp::Phase::Idle, "stopped");
+        assert!(s.linters_for("a.ts").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_server_chosen_for_a_language_answers_instead_of_nits_own_while_both_are_on() {
+        let _one = CONFIG.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let yours = "[language-servers.tsrs]\ncommand = [\"/bin/cat\"]\nextensions = { ts = \"typescript\" }\n\n[repo.{repo}]\nlanguage-servers = [\"typescript\", \"tsrs\"]\n";
+        let (s, _back) = review(dir.path(), yours).await;
+        let answering = async || s.server_for("a.ts").await.map(|l| l.id().to_owned());
+        assert_ne!(answering().await.as_deref(), Some("tsrs"), "nit's choice");
+        let file = ConfigFile::shared();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        std::fs::write(
+            file.path(),
+            format!("{text}\n[languages.typescript]\nserver = \"tsrs\"\n"),
+        )
+        .unwrap();
+        file.refresh();
+        assert_eq!(answering().await.as_deref(), Some("tsrs"));
+        assert!(s.linters_for("a.ts").await.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod status_tests {
     use super::*;
 
@@ -967,6 +1245,7 @@ mod status_tests {
             file: Some(AnsweredFile {
                 path: "a.ts".into(),
                 provider: Some(OWN_READING.into()),
+                language: Some("typescript".into()),
             }),
         };
         assert_eq!(
@@ -979,7 +1258,7 @@ mod status_tests {
                     "install": "npm i -g typescript-language-server", "installFailed": null,
                     "caution": null, "warning": null,
                 }],
-                "file": {"path": "a.ts", "provider": "tree-sitter"},
+                "file": {"path": "a.ts", "provider": "tree-sitter", "language": "typescript"},
             })
         );
         let own = json!(own_reading());

@@ -67,3 +67,7 @@ export const atSettings = (page: SettingsPage) => ({ settingsOpen: true, setting
 
 /** Opens Settings at `page` ("Sign in to GitHub" opens Connections). */
 export const openSettings = (page: SettingsPage) => setState(atSettings(page));
+
+/** Opens Settings at Language servers, with a language's drawer open; the list alone for none. */
+export const openLanguageServers = (language: string | null) =>
+  setState({ settingsOpen: true, settingsPage: "language-servers", settingsLanguage: language });

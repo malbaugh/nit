@@ -19,7 +19,15 @@ import {
 import { IKeybindingService, useCustomKeys } from "~/shared/services/keybinding-service";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
-import { getState, type SettingsPage, setState, settingsPageOf, useStore } from "~/shared/state/state";
+import {
+  getState,
+  type SettingsPage,
+  setState,
+  settingsLanguageOf,
+  settingsPageOf,
+  settingsWord,
+  useStore,
+} from "~/shared/state/state";
 import { IconButton } from "~/ui/Button";
 import { EmptyList } from "~/ui/EmptyState";
 import { Field } from "~/ui/Field";
@@ -51,7 +59,8 @@ import { Kbd, Tooltip } from "~/ui/Tooltip";
 import { authStatus } from "../engine";
 import { Find, useSettingsRepo } from "./controls/layout";
 import { useConfig } from "./controls/Setting";
-import { Languages } from "./Languages";
+import { LanguageDrawer } from "./LanguageDrawer";
+import { LanguageServers } from "./LanguageServers";
 import { Pro } from "./LicenseSettings";
 import { About } from "./pages/About";
 import { Appearance } from "./pages/Appearance";
@@ -75,7 +84,7 @@ const PAGES = Object.entries({
   notifications: { group: "General", title: "Notifications", icon: <Bell />, body: <Notifications /> },
   ai: { group: "Tools", title: "AI", icon: <Sparks />, body: <Ai /> },
   mcp: { group: "Tools", title: "MCP", icon: <PlugTypeA />, body: <Mcp /> },
-  languages: { group: "Tools", title: "Languages", icon: <Code />, body: <Languages /> },
+  "language-servers": { group: "Tools", title: "Language servers", icon: <Code />, body: <LanguageServers /> },
   security: { group: "Tools", title: "Security", icon: <ShieldCheck />, body: <Security /> },
   connections: { group: "Tools", title: "Connections", icon: <Link />, body: <Connections /> },
   commands: { group: "Tools", title: "Commands", icon: <Terminal />, body: <Commands /> },
@@ -277,19 +286,25 @@ export function SettingsDialog({
   // address holds it and the store follows; a link to a page ("nit Pro") sets the store, and the
   // address follows that.
   const page = useStore((s) => s.settingsPage);
+  // A language open in its drawer, over Language servers.
+  const language = useStore((s) => (s.settingsPage === "language-servers" ? s.settingsLanguage : null));
   const goStandalone = standalone?.go;
   const standalonePage = standalone ? settingsPageOf(standalone.page) : null;
-  const setPage = (id: SettingsPage) => (goStandalone ? goStandalone(id) : setState({ settingsPage: id }));
+  const standaloneLanguage = standalone ? settingsLanguageOf(standalone.page) : null;
+  const setPage = (id: SettingsPage) =>
+    goStandalone ? goStandalone(id) : setState({ settingsPage: id, settingsLanguage: null });
   useEffect(() => {
-    if (standalonePage) setState({ settingsPage: standalonePage });
-  }, [standalonePage]);
+    if (standalonePage) setState({ settingsPage: standalonePage, settingsLanguage: standaloneLanguage });
+  }, [standalonePage, standaloneLanguage]);
   const followLink = useEffectEvent(() => {
-    const linked = getState().settingsPage;
-    if (goStandalone && linked !== standalonePage) goStandalone(linked);
+    const { settingsPage, settingsLanguage } = getState();
+    const linked = settingsWord(settingsPage, settingsLanguage);
+    if (goStandalone && standalonePage && linked !== settingsWord(standalonePage, standaloneLanguage))
+      goStandalone(linked);
   });
-  // A link (Settings → Pro from a toast) changes the stored page: the standalone page goes there too.
+  // A link (Settings → Pro from a toast, a language's drawer) changes the stored page: the standalone page goes there too.
   // biome-ignore lint/correctness/useExhaustiveDependencies: run when the stored page changes; what it reads is read then
-  useEffect(() => followLink(), [page]);
+  useEffect(() => followLink(), [page, language]);
   const [filter, setFilter] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const pages = useRef<HTMLElement>(null);
@@ -317,7 +332,7 @@ export function SettingsDialog({
 
   const community = useIsAiLocked();
   const go = (id: SettingsPage) => {
-    if (id !== page) setPage(id);
+    if (id !== page || language) setPage(id);
     show(id);
     setFilter("");
   };
@@ -462,6 +477,7 @@ export function SettingsDialog({
                   </div>
                 ) : null}
               </main>
+              <LanguageDrawer id={language} />
             </div>
           </div>
         </Dialog.Popup>

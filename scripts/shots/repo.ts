@@ -17,8 +17,8 @@ const PULL_6 = `Builds on #5 by @cramt and includes both of their commits as the
 On top of that:
 
 - Open reviews follow \`config.toml\`: a server you add or fix shows up without \`nit stop\`.
-- A server nit knows but you don't have can be installed from Settings → Languages or the outline's popover. The button opens a menu with the command: **Install** runs it, **Copy command** copies it. The row says while it installs, and why when it didn't.
-- nit runs its own command for that server, from your home folder. The page sends only the server's id. Servers you added have no install command, so they get no menu.
+- A server nit knows but you don't have can be installed from Settings → Language servers, which the language's name in the bottom bar opens. The button shows the command: **Run it** runs it, the copy button copies it. The row says while it installs, and why when it didn't.
+- nit runs its own command for that server, from your home folder. The page sends only the server's id. Servers you added have no install command, so they get no install button.
 - clangd is also found where Homebrew keeps llvm, and Phpactor where Composer puts its programs.
 
 Tried on a Mac with a real install of gopls and with sourcekit-lsp added in \`config.toml\`. Finding clangd in Homebrew's folder hasn't been tried.
