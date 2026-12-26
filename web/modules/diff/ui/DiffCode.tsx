@@ -28,6 +28,8 @@ import { ILookupService } from "~/modules/symbols/lookup-service";
 import { openPackage } from "~/modules/symbols/packages";
 import { ITokenLinkService, isLinkModifier } from "~/modules/symbols/token-link-service";
 import { PeekAnnotation } from "~/modules/symbols/ui/Peek";
+import { notesOf } from "~/modules/trivy/trivy-service";
+import { TrivyNote } from "~/modules/trivy/ui/TrivyNote";
 import { onDom } from "~/shared/lib/event";
 import type { At } from "~/shared/server/api";
 import { fileQuery, useOutline } from "~/shared/server/query";
@@ -67,6 +69,7 @@ type Meta =
   | { asking: true }
   | { ask: string }
   | { ci: string }
+  | { trivy: number }
   | { note: number };
 
 // CodeView only updates a controlled item when its version changes.
@@ -310,6 +313,10 @@ function useAnnotations(file: FileDiffMetadata) {
   const threads = useStore((s) => (s.github?.status === "ready" ? s.github.threads : null));
   const otherBase = useStore(otherThanPullRequest);
   const checkNotes = useStore((s) => (s.github?.status === "ready" ? s.github.annotations : null));
+  // The lines Trivy found something on in this file: a key, so a scan of other files redraws nothing.
+  const trivyEnds = useStore((s) =>
+    s.trivy?.state === "done" ? [...notesOf(s.trivy.findings, file.name).keys()].join(",") : "",
+  );
   // What the last co-review said about this file short of a comment, on the lines it was about.
   const report = useStore((s) => s.data?.coreview ?? null);
   const notes = useMemo(() => {
@@ -334,9 +341,11 @@ function useAnnotations(file: FileDiffMetadata) {
       // What CI said about lines of this file (on the PR's head commit, so the new side).
       ...(checkNotes ?? []).filter((a) => a.path === file.name).map((a) => note("additions", a.end, { ci: a.id })),
       ...notes.map((n, i) => note("additions", n.line, { note: i })),
+      // What Trivy found in this file as it stands, so on the new side.
+      ...(trivyEnds ? trivyEnds.split(",").map((end) => note("additions", Number(end), { trivy: Number(end) })) : []),
       ...(peekAt ? [note(peekAt.side, peekAt.line, { peek: true })] : []),
     ];
-  }, [draftsHere, file, peekAt, threads, otherBase, checkNotes, suggesting, asking, asks, notes]);
+  }, [draftsHere, file, peekAt, threads, otherBase, checkNotes, suggesting, asking, asks, notes, trivyEnds]);
 
   const render = ({ metadata: m }: DiffLineAnnotation<Meta>) => {
     if ("asking" in m) return <AskAnnotation />;
@@ -349,6 +358,7 @@ function useAnnotations(file: FileDiffMetadata) {
         </MessageSlot>
       );
     if ("ci" in m) return <CheckAnnotationRow id={m.ci} />;
+    if ("trivy" in m) return <TrivyNote path={file.name} end={m.trivy} />;
     if ("note" in m) return notes[m.note] ? <CoReviewNoteRow note={notes[m.note]} /> : null;
     if ("thread" in m) return <ThreadAnnotation id={m.thread} />;
     return <DraftAnnotation id={m.id} />;

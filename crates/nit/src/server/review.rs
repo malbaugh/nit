@@ -54,6 +54,8 @@ pub(super) fn seen_hash(path: &str, part: &str) -> String {
 pub(super) async fn review(State(s): State<Shared>, Query(query): Q) -> Result<Response, ApiError> {
     // Loaded again after a pull or an edit undone, a file may be the pull request's version now.
     marks::sync(&s, false);
+    // Scanned for the patch the page is about to have; a scan kept for it is shown at once.
+    super::trivy::scan(&s, false);
     // What the reader asked to leave out: whitespace (git's -w), and kinds of noise.
     let hide: BTreeSet<String> = q(&query, "hide")
         .split(',')

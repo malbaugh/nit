@@ -5,7 +5,7 @@ import { Emitter } from "../lib/event";
 import { noop } from "../lib/lifecycle";
 import type { LoadEvent } from "../lib/work";
 import type { EditorThemeFile } from "../services/editor-themes";
-import { isUnreachable, PluginRunStarted, PostResult, Refused, rememberAsked, Unsure } from "./answers";
+import { isUnreachable, PluginRunStarted, PostResult, Refused, rememberAsked, TrivyAnswer, Unsure } from "./answers";
 import { questions } from "./questions";
 import type {
   AgentChoices,
@@ -572,6 +572,8 @@ export const api = {
   /** The page's spans as they end: `nit --debug` prints them. Says whether it's watching. */
   reportSpans: (spans: FinishedSpan[]) => call<{ debug: boolean }>("POST", "/api/plugins/spans", { spans }),
   pluginLog: (name: string) => call<{ lines: PluginLogLine[] }>("GET", `/api/plugins/${encodeURIComponent(name)}/log`),
+  /** The review's Trivy scan, started when its patch has none kept; `again` scans even so. It settles on the live connection. */
+  scanTrivy: (again: boolean) => change("/api/trivy/scan", { again }, TrivyAnswer),
   /** Turns a plugin that failed too often back on. */
   turnPluginOn: (name: string) => call<{ on: boolean }>("POST", `/api/plugins/${encodeURIComponent(name)}/on`, {}),
 

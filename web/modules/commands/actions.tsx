@@ -39,6 +39,7 @@ import { INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf, IReviewService, revertHere } from "~/modules/review/review-service";
 import { hasAdjacentFile, IViewedService } from "~/modules/review/viewed-service";
 import { hasLookupLine, ILookupService } from "~/modules/symbols/lookup-service";
+import { ITrivyService } from "~/modules/trivy/trivy-service";
 import { IUpdateService, knownOffer } from "~/modules/updates/update-service";
 import { scheduleAtNextFrame } from "~/shared/lib/async";
 import { conflictsQuery, queryClient } from "~/shared/server/query";
@@ -85,6 +86,7 @@ import {
   Search,
   Send,
   Settings,
+  ShieldWarning,
   SidebarCollapse,
   SidebarExpand,
   Sparks,
@@ -570,6 +572,24 @@ export const actions: Action[] = [
     when: () => getState().agent?.state !== "running" && getState().drafts.some((d) => !d.replyTo),
     run: (services) => void services.get(IAgentService).apply(),
   }),
+  {
+    id: "trivy-scan",
+    group: "Review",
+    label: "Scan with Trivy",
+    keys: [],
+    icon: <ShieldWarning />,
+    when: () => getState().trivy?.state !== "running",
+    run: (services) => void services.get(ITrivyService).scan(),
+  },
+  {
+    id: "trivy-findings",
+    group: "Review",
+    label: "Show Trivy findings",
+    keys: [],
+    icon: <ShieldWarning />,
+    when: () => getState().trivy !== null,
+    run: (services) => services.get(ITrivyService).show(true),
+  },
   pro({
     id: "coreview",
     group: "Review",

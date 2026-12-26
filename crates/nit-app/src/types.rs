@@ -273,6 +273,10 @@ pub struct Prefs {
     pub poll_seconds: u64,
     /// Files marked viewed are kept the same here and on the pull request.
     pub sync_viewed: bool,
+    /// Trivy scans each review when it's installed.
+    pub trivy: bool,
+    /// The least severe Trivy finding shown: `low`, `medium`, `high` or `critical`.
+    pub trivy_severity: String,
 }
 
 impl Default for Prefs {
@@ -314,6 +318,8 @@ impl Default for Prefs {
             acp_effort: String::new(),
             poll_seconds: 30,
             sync_viewed: true,
+            trivy: true,
+            trivy_severity: "low".into(),
         }
     }
 }
@@ -624,6 +630,68 @@ pub enum LiveEvent {
     Plugin {
         run: PluginRun,
     },
+    /// The review's Trivy scan started, ended, or can't run.
+    Trivy {
+        scan: TrivyScan,
+    },
+}
+
+/// The review's Trivy scan, as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrivyScan {
+    /// Counts each change to the review's scan, from when the server started in ms since 1970:
+    /// news can pass the answer that started it, and the page keeps the later one.
+    pub seq: u64,
+    pub state: TrivyState,
+    /// The patch and settings it was for: a scan for another patch is an old one.
+    pub key: String,
+    /// When it started, in ms since the epoch.
+    pub started_at: i64,
+    /// How long it took, once it ended.
+    pub took_ms: Option<u64>,
+    /// What it found in the changed files (in every file with `[trivy] everything`), worst first.
+    pub findings: Vec<TrivyFinding>,
+    /// Findings in files the change doesn't touch, not listed.
+    pub outside: usize,
+    /// `failed`: Trivy's own words.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrivyState {
+    /// `[trivy] on = false`.
+    Off,
+    /// Trivy isn't on the PATH.
+    Missing,
+    Running,
+    Done,
+    Failed,
+}
+
+/// One thing Trivy found, on the lines it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrivyFinding {
+    pub path: String,
+    pub line: u32,
+    pub end: u32,
+    pub severity: TrivyLevel,
+    /// Its rule: a CVE, a secret's kind, a misconfiguration's id.
+    pub rule: String,
+    pub title: String,
+    /// Where it's explained, when Trivy says.
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrivyLevel {
+    Critical,
+    High,
+    Medium,
+    Low,
 }
 
 /// One run of a plugin's command, as the status bar shows it.

@@ -24,6 +24,7 @@ pub mod servers;
 pub mod settings;
 mod shape;
 mod state;
+mod trivy;
 
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -147,6 +148,7 @@ pub fn router(state: Shared) -> Router {
         .merge(conflicts::routes())
         .merge(people::routes())
         .merge(plugins::routes())
+        .merge(trivy::routes())
         .fallback(get(page::page))
         .layer(middleware::from_fn_with_state(
             state.clone(),

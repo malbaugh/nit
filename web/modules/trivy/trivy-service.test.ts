@@ -1,0 +1,100 @@
+import { expect, test } from "bun:test";
+import { Effect } from "effect";
+import { Refused, type TrivyFinding, type TrivyScan } from "~/shared/server/answers";
+import { Store } from "~/shared/state/service";
+import { countOf, notesOf, type TrivyServer, TrivyService } from "./trivy-service";
+
+const finding = (over: Partial<TrivyFinding> = {}): TrivyFinding => ({
+  path: "package-lock.json",
+  line: 18,
+  end: 22,
+  severity: "high",
+  rule: "CVE-2024-4068",
+  title: "braces: fails to limit the number of characters",
+  url: null,
+  ...over,
+});
+
+const scan = (over: Partial<TrivyScan> = {}): TrivyScan => ({
+  seq: 1,
+  state: "done",
+  key: "k1",
+  startedAt: 1000,
+  tookMs: 400,
+  findings: [],
+  outside: 0,
+  error: null,
+  ...over,
+});
+
+function setUp(
+  answer: Effect.Effect<{ scan: TrivyScan | null }, Refused> = Effect.succeed({ scan: scan({ state: "running" }) }),
+) {
+  const state = new Store<{ trivy: TrivyScan | null; trivyOpen: boolean }>({ trivy: null, trivyOpen: false });
+  const asked: boolean[] = [];
+  const server: TrivyServer = {
+    scanTrivy: (again: boolean) => {
+      asked.push(again);
+      return answer;
+    },
+  };
+  return { trivy: new TrivyService(state, server), asked, state: () => state.get() };
+}
+
+test("loading asks for the review's scan without scanning a kept one again", async () => {
+  const { trivy, asked, state } = setUp();
+  await trivy.load();
+  expect(asked).toEqual([false]);
+  expect(state().trivy?.state).toBe("running");
+  expect(state().trivyOpen).toBe(false);
+});
+
+test("scanning from the palette scans again and opens what it finds", async () => {
+  const { trivy, asked, state } = setUp();
+  await trivy.scan();
+  expect(asked).toEqual([true]);
+  expect(state().trivyOpen).toBe(true);
+});
+
+test("a scan's news from the live connection replaces the page's", async () => {
+  const { trivy, state } = setUp();
+  await trivy.load();
+  trivy.handleEvent(scan({ seq: 2, findings: [finding()] }));
+  expect(state().trivy?.findings).toHaveLength(1);
+});
+
+test("a scan's end that passes the answer starting it stays: the older answer doesn't undo it", async () => {
+  const { trivy, state } = setUp(Effect.succeed({ scan: scan({ seq: 5, state: "running" }) }));
+  trivy.handleEvent(scan({ seq: 6, state: "failed", error: "no database" }));
+  await trivy.scan();
+  expect(state().trivy?.state).toBe("failed");
+});
+
+test("a scan the server refuses shows as failed, in its words, with the way to scan again", async () => {
+  const { trivy, state } = setUp(Effect.fail(new Refused("the review closed", "POST /api/trivy/scan", 503)));
+  await trivy.scan();
+  expect(state().trivy?.state).toBe("failed");
+  expect(state().trivy?.error).toContain("the review closed");
+  expect(state().trivyOpen).toBe(true);
+});
+
+test("the count names each severity found, worst first", () => {
+  expect(countOf([])).toBe("No findings");
+  expect(countOf([finding({ severity: "critical" }), finding(), finding({ rule: "b" })])).toBe(
+    "3 findings: 1 critical, 2 high",
+  );
+  expect(countOf([finding({ severity: "low" })])).toBe("1 finding: 1 low");
+});
+
+test("a file's findings sit under their last line, those on the same lines together", () => {
+  const notes = notesOf(
+    [
+      finding({ path: "package-lock.json", rule: "a", end: 37 }),
+      finding({ path: "package-lock.json", rule: "b", end: 37, severity: "medium" }),
+      finding({ path: "Dockerfile", end: 1 }),
+    ],
+    "package-lock.json",
+  );
+  expect([...notes.keys()]).toEqual([37]);
+  expect(notes.get(37)?.map((f) => f.rule)).toEqual(["a", "b"]);
+});

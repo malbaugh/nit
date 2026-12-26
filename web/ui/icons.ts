@@ -86,6 +86,7 @@ export { QuestionIcon as Help } from "@phosphor-icons/react/dist/csr/Question";
 export { QuotesIcon as Quote } from "@phosphor-icons/react/dist/csr/Quotes";
 export { SealCheckIcon as BadgeCheck } from "@phosphor-icons/react/dist/csr/SealCheck";
 export { ShieldCheckIcon as ShieldCheck } from "@phosphor-icons/react/dist/csr/ShieldCheck";
+export { ShieldWarningIcon as ShieldWarning } from "@phosphor-icons/react/dist/csr/ShieldWarning";
 export { SidebarIcon as SidebarExpand } from "@phosphor-icons/react/dist/csr/Sidebar";
 export { SidebarSimpleIcon as SidebarCollapse } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 export { SparkleIcon as Sparks } from "@phosphor-icons/react/dist/csr/Sparkle";

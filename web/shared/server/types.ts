@@ -1,4 +1,4 @@
-import type { PluginRun } from "./answers";
+import type { PluginRun, TrivyScan } from "./answers";
 
 export type Side = "additions" | "deletions";
 
@@ -549,6 +549,10 @@ export type Prefs = {
   pollSeconds: number;
   /** Files marked viewed are kept the same here and on the pull request. */
   syncViewed: boolean;
+  /** Trivy scans each review when it's installed. */
+  trivy: boolean;
+  /** The least severe Trivy finding shown. */
+  trivySeverity: "low" | "medium" | "high" | "critical";
 };
 
 export const DEFAULT_PREFS: Prefs = {
@@ -588,6 +592,8 @@ export const DEFAULT_PREFS: Prefs = {
   acpEffort: "",
   pollSeconds: 30,
   syncViewed: true,
+  trivy: true,
+  trivySeverity: "low",
 };
 
 /** Your GitHub login for this repo's host: the token saved in nit, else the GitHub CLI's. */
@@ -673,6 +679,7 @@ export type AgentEvent =
   | { type: "run"; run: AgentRun }
   /** A plugin's command started, said what it's doing, or ended. */
   | { type: "plugin"; run: PluginRun }
+  | { type: "trivy"; scan: TrivyScan }
   | { type: "job"; job: Job }
   | { type: "delta"; text: string }
   | { type: "text"; text: string }

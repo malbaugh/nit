@@ -56,6 +56,41 @@ export type PluginRun = typeof PluginRun.Type;
 
 export const PluginRunStarted = Schema.Struct({ run: PluginRun });
 
+export const TrivyLevel = Schema.Literals(["critical", "high", "medium", "low"]);
+export type TrivyLevel = typeof TrivyLevel.Type;
+
+/** One thing Trivy found (`nit_app::types::TrivyFinding`). */
+export const TrivyFinding = Schema.Struct({
+  path: Schema.String,
+  line: Schema.Number,
+  end: Schema.Number,
+  severity: TrivyLevel,
+  /** A CVE, a secret's kind, a misconfiguration's id. */
+  rule: Schema.String,
+  title: Schema.String,
+  url: Schema.NullOr(Schema.String),
+});
+export type TrivyFinding = typeof TrivyFinding.Type;
+
+/** The review's Trivy scan (`nit_app::types::TrivyScan`). */
+export const TrivyScan = Schema.Struct({
+  /** Counts each change to the scan: news can pass the answer that started it, and the later one counts. */
+  seq: Schema.Number,
+  state: Schema.Literals(["off", "missing", "running", "done", "failed"]),
+  /** The patch and settings it was for. */
+  key: Schema.String,
+  startedAt: Schema.Number,
+  tookMs: Schema.NullOr(Schema.Number),
+  /** In the changed files, worst first. */
+  findings: Schema.Array(TrivyFinding),
+  /** Findings in files the change leaves alone. */
+  outside: Schema.Number,
+  error: Schema.NullOr(Schema.String),
+});
+export type TrivyScan = typeof TrivyScan.Type;
+
+export const TrivyAnswer = Schema.Struct({ scan: Schema.NullOr(TrivyScan) });
+
 /** What went wrong, in the error's own words. */
 export const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 

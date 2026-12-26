@@ -10,6 +10,7 @@ import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { RatingButton } from "~/modules/review/ui/RatingView";
 import { fileOrderOf, IViewedService, listedOf } from "~/modules/review/viewed-service";
 import { IntelStatus } from "~/modules/symbols/ui/IntelStatus";
+import { TrivyStatus } from "~/modules/trivy/ui/TrivyStatus";
 import { UpdateBadge } from "~/modules/updates/ui/UpdateBadge";
 import { blameQuery, commitsQuery } from "~/shared/server/query";
 import { INotificationService } from "~/shared/services/notification-service";
@@ -47,6 +48,7 @@ export function StatusBar() {
       </div>
       <div className="flex min-w-0 flex-1 items-center overflow-hidden">{inFile ? <LineHistory /> : null}</div>
       <div className="flex shrink-0 items-center">
+        <TrivyStatus />
         <PluginStatus />
         <Running />
         <CoReviewStatus />

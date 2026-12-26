@@ -21,6 +21,7 @@ import { HoverService, IHoverService } from "~/modules/symbols/hover-service";
 import { ILookupService, LookupService } from "~/modules/symbols/lookup-service";
 import { packageOf } from "~/modules/symbols/packages";
 import { ITokenLinkService, TokenLinkService } from "~/modules/symbols/token-link-service";
+import { ITrivyService, TrivyService } from "~/modules/trivy/trivy-service";
 import { IUpdateService, UpdateService } from "~/modules/updates/update-service";
 import { onceShown } from "~/shared/lib/event";
 import { noop } from "~/shared/lib/lifecycle";
@@ -124,6 +125,7 @@ export function createServices(): ServiceCollection {
   const actionRegistry = services.set(IActionRegistry, new ActionRegistry());
   actionRegistry.registerActions(actions);
   const plugins = services.set(IPluginsService, new PluginsService(store, api, actionRegistry));
+  const trivy = services.set(ITrivyService, new TrivyService(store, api));
   services.set(
     ILiveService,
     new LiveService(
@@ -142,7 +144,9 @@ export function createServices(): ServiceCollection {
         handleEvent: (event) =>
           event.type === "plugin"
             ? plugins.handleEvent(event.run)
-            : (event.type === "job" || event.type === "delta" ? jobs : agent).handleEvent(event),
+            : event.type === "trivy"
+              ? trivy.handleEvent(event.scan)
+              : (event.type === "job" || event.type === "delta" ? jobs : agent).handleEvent(event),
       },
       browserLiveEnvironment(`ws://${location.host}${base}/api/live`),
       viewed,
@@ -177,5 +181,7 @@ export function createServices(): ServiceCollection {
   if (base) keybindings.loadBindings().catch(noop);
   // Plugins run on a review's server too.
   if (base) plugins.load().catch(noop);
+  // Loading starts a scan: a page drawn ahead of a click waits until it's seen.
+  if (base) onceShown(() => void trivy.load().catch(noop));
   return services;
 }

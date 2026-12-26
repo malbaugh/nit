@@ -300,6 +300,26 @@ export const SETTINGS = {
     find: "github mark viewed sync checkbox",
     control: SWITCH,
   }),
+  trivy: pref("trivy", "trivy.on", {
+    label: "Scan with Trivy",
+    doc: "Each review is scanned for vulnerable dependencies, secrets and misconfigurations, when Trivy is installed. Your repository's trivy.yaml and .trivyignore apply.",
+    find: "trivy security scan vulnerabilities cve secrets misconfiguration",
+    control: SWITCH,
+  }),
+  trivySeverity: pref("trivySeverity", "trivy.severity", {
+    label: "Show findings from",
+    doc: "The least severe finding Trivy shows.",
+    find: "trivy severity critical high medium low",
+    control: {
+      type: "select",
+      options: [
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "critical", label: "Critical" },
+      ],
+    },
+  }),
 } satisfies Record<string, Def>;
 
 /** Kinds of change a diff can leave out. `id` names the example drawn for it (SettingsPreview). */

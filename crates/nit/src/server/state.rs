@@ -126,6 +126,8 @@ pub struct AppState {
     pub repo: OnceLock<String>,
     /// Your plugins, shared by every review: set as the review opens.
     pub plugins: OnceLock<Arc<nit_plugins::Plugins>>,
+    /// Trivy's scan of the review (`trivy.rs`).
+    pub trivy: super::trivy::Scans,
     /// Set when nit stops serving (a restart): every live connection closes, so pages reconnect
     /// to whichever nit serves next.
     pub stopping: tokio::sync::watch::Sender<bool>,
@@ -230,6 +232,7 @@ impl AppState {
             port: OnceLock::new(),
             repo: OnceLock::new(),
             plugins: OnceLock::new(),
+            trivy: super::trivy::Scans::default(),
             stopping: tokio::sync::watch::Sender::new(false),
             last_used: Mutex::new(Instant::now()),
             sockets: AtomicUsize::new(0),

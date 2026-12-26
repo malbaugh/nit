@@ -149,6 +149,7 @@ pub struct Config {
     pub updates: Updates,
     pub server: Server,
     pub notifications: Notifications,
+    pub trivy: Trivy,
     /// Your keys for the page's actions, by action id, in nit's notation: "c", "C" for ⇧C,
     /// "Mod+j" (⌘ on a Mac, Ctrl elsewhere), "g d" for one key after another.
     pub keys: BTreeMap<String, Vec<String>>,
@@ -439,6 +440,56 @@ impl Default for Notifications {
             ai: true,
             review_requests: true,
             pull_requests: true,
+        }
+    }
+}
+
+choice!(
+    /// The least severe finding Trivy shows.
+    TrivySeverity {
+        Low,
+        Medium,
+        High,
+        Critical
+    }
+);
+choice!(
+    /// What Trivy looks for.
+    TrivyScanner {
+        Vuln,
+        Secret,
+        Misconfig,
+        License
+    }
+);
+
+/// Trivy, the security scanner: when it's installed, each review is scanned and what it finds is
+/// shown on the changed lines. It reads the repository's own `trivy.yaml` and `.trivyignore`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Trivy {
+    /// Scan each review when Trivy is installed.
+    pub on: bool,
+    /// The least severe finding shown.
+    pub severity: TrivySeverity,
+    /// What to look for: known vulnerabilities in dependencies, secrets, misconfigurations,
+    /// licenses.
+    pub scanners: Vec<TrivyScanner>,
+    /// Show findings in files the change doesn't touch too.
+    pub everything: bool,
+}
+
+impl Default for Trivy {
+    fn default() -> Self {
+        Self {
+            on: true,
+            severity: TrivySeverity::Low,
+            scanners: vec![
+                TrivyScanner::Vuln,
+                TrivyScanner::Secret,
+                TrivyScanner::Misconfig,
+            ],
+            everything: false,
         }
     }
 }
@@ -1387,6 +1438,8 @@ const PREFS: &[(&str, &str)] = &[
     ("acpEffort", "ai.acp.effort"),
     ("pollSeconds", "github.poll-seconds"),
     ("syncViewed", "github.sync-viewed"),
+    ("trivy", "trivy.on"),
+    ("trivySeverity", "trivy.severity"),
 ];
 
 /// Values the page spells differently, per field: (page, file).

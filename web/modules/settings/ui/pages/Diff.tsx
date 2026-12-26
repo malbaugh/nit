@@ -48,6 +48,12 @@ export function Diff() {
           <Setting def={SETTINGS.stickyScroll} />
         </Card>
       </Section>
+      <Section title="Security" about="What Trivy finds in the changed files">
+        <Card>
+          <Setting def={SETTINGS.trivy} />
+          <Setting def={SETTINGS.trivySeverity} />
+        </Card>
+      </Section>
       <Section title="Leave out" about="Changes that alter nothing you need to read">
         <Card>
           {LEAVE_OUT.map(({ id, def }) => (
