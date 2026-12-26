@@ -573,13 +573,70 @@ async fn a_read_only_session_is_put_in_the_agents_plan_mode() {
     assert!(seen.sent(r#""modeId":"plan""#));
 }
 
+/// Issue #9: an agent with no read-only mode proposes a command and asks, as it should. nit
+/// says no, the agent is told, and the turn goes on to its answer: a refusal is not a failure.
 #[tokio::test]
-async fn a_read_only_turn_without_a_plan_mode_fails_when_the_agent_starts_an_edit() {
+async fn a_read_only_turn_goes_on_after_nit_refuses_a_command_the_agent_asked_to_run() {
+    let transcript = read_only_session(
+        r#"{"sessionId": "s-1"}"#,
+        &[
+            r#"{"expect_outbound": {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "s-1", "prompt": [{"type": "text", "text": "Be brief.\n\nReview."}]}}}"#,
+            r#"{"emit_inbound": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "git diff", "kind": "execute", "status": "pending", "rawInput": {"command": "git diff"}}}}}"#,
+            r#"{"emit_inbound": {"jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {"sessionId": "s-1", "toolCall": {"toolCallId": "t1", "title": "git diff", "kind": "execute"}, "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}}}"#,
+            r#"{"expect_outbound": {"jsonrpc": "2.0", "id": 9, "result": {"outcome": {"outcome": "selected", "optionId": "no"}}}}"#,
+            r#"{"emit_inbound": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed"}}}}"#,
+            r#"{"emit_inbound": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Read it with nit's tools instead."}}}}}"#,
+            r#"{"emit_inbound": {"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}}"#,
+        ],
+    );
+    let (spawner, seen) = common::watched(transcript);
+    let command = ["example".to_owned(), "acp".to_owned()];
+    let driver = AcpDriver::with_spawner("acp", "Example", &command, spawner);
+    let mut session = driver
+        .open(config("/scratch/work/acp", Access::ReadOnly))
+        .await
+        .unwrap();
+    session
+        .prompt(Turn {
+            text: "Review.".into(),
+        })
+        .await
+        .unwrap();
+    let (events, outcome) = finish(session.as_mut()).await;
+    assert_eq!(outcome.status, Status::Done, "{outcome:?}");
+    assert_eq!(outcome.failure, None);
+    assert!(
+        !seen.sent("session/cancel"),
+        "a refused command stops nothing"
+    );
+    // The command stays in the agent's activity, where it is, as a step that didn't run.
+    let command = ItemKind::Tool {
+        name: "git diff".into(),
+        target: "git diff".into(),
+    };
+    let steps: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Item(item) if item.id == "t1" => Some((&item.kind, item.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [(&command, Status::Running), (&command, Status::Failed)]
+    );
+}
+
+/// An agent with no read-only mode that runs a change without asking can't be refused, so the
+/// turn is stopped: as soon as the change runs, its kind told only when it was proposed.
+#[tokio::test]
+async fn a_read_only_turn_without_a_plan_mode_fails_when_the_agent_runs_an_edit_without_asking() {
     let transcript = read_only_session(
         r#"{"sessionId": "s-1"}"#,
         &[
             r#"{"expect_outbound": {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "s-1", "prompt": [{"type": "text", "text": "Be brief.\n\nLook."}]}}}"#,
-            r#"{"emit_inbound": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit a.rs", "kind": "edit", "status": "in_progress", "locations": [{"path": "src/a.rs"}]}}}}"#,
+            r#"{"emit_inbound": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit a.rs", "kind": "edit", "status": "pending", "locations": [{"path": "src/a.rs"}]}}}}"#,
+            r#"{"emit_inbound": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress"}}}}"#,
             r#"{"expect_outbound": {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s-1"}}}"#,
             r#"{"emit_inbound": {"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "cancelled"}}}"#,
         ],

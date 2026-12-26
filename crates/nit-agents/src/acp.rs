@@ -247,7 +247,8 @@ impl AgentDriver for AcpDriver {
         let offered = choices_of(&opened);
         self.choose(&agent, &session, &offered).await?;
         let read_only = config.access == Access::ReadOnly;
-        // In the agent's own read-only mode it never tries; without one, a turn that tries fails.
+        // In the agent's own read-only mode it never tries; without one, a turn that runs a
+        // change without asking fails. One it asks about is refused, and the turn goes on.
         let watch = read_only && !read_only_mode(&agent, &session, &opened, &offered).await?;
         let (events_tx, events) = mpsc::channel(256);
         let reader = Reader {
@@ -257,6 +258,7 @@ impl AgentDriver for AcpDriver {
             read_only,
             watch: watch.then(|| session.clone()),
             tried: None,
+            changing: HashMap::new(),
             structured: config.output.is_some(),
             message: None,
             tools: HashMap::new(),
@@ -497,10 +499,13 @@ struct Reader {
     out: mpsc::WeakUnboundedSender<String>,
     events: mpsc::Sender<AgentEvent>,
     read_only: bool,
-    /// The session, when a read-only turn must be stopped as soon as the agent tries a change.
+    /// The session, when a read-only turn must be stopped as soon as the agent runs a change.
     watch: Option<String>,
-    /// The change a read-only turn tried, which fails it.
+    /// The change a read-only turn ran without asking, which fails it.
     tried: Option<String>,
+    /// The turn's tool calls that change the checkout or run a command, their titles by id:
+    /// ACP tells a call's kind once, and that it runs in a later update.
+    changing: HashMap<String, String>,
     structured: bool,
     /// The message being streamed: its item id, whether it is a thought, and its text so far.
     message: Option<(String, bool, String)>,
@@ -606,16 +611,28 @@ impl Reader {
         }
     }
 
-    /// Cancels the turn the first time a read-only session's agent starts a change.
+    /// Cancels the turn the first time a read-only session's agent runs a change. Only one it
+    /// didn't ask about can run: nit refuses every change asked of it in a read-only session
+    /// ([`Self::permission`]), and a change proposed and refused leaves the turn going.
     fn stop_a_change(&mut self, update: &Value) {
         let Some(session) = &self.watch else {
             return;
         };
-        if self.tried.is_some() || !changes(update) {
+        let Some(id) = update["toolCallId"].as_str() else {
+            return;
+        };
+        if changes(update) {
+            let what = update["title"].as_str().unwrap_or("a change");
+            self.changing.insert(id.to_owned(), what.to_owned());
+        }
+        let runs = matches!(update["status"].as_str(), Some("in_progress" | "completed"));
+        if self.tried.is_some() || !runs {
             return;
         }
-        let what = update["title"].as_str().unwrap_or("a change");
-        self.tried = Some(what.to_owned());
+        let Some(what) = self.changing.get(id) else {
+            return;
+        };
+        self.tried = Some(what.clone());
         let cancel = Frames::ACP.notify("session/cancel", json!({"sessionId": session}));
         self.send(&cancel);
     }
@@ -668,6 +685,10 @@ impl Reader {
         // A read-only session never changes the checkout, whatever the agent asks. What it may
         // read is the job's to decide (`nit-ai`'s `confine`).
         if self.read_only && changes(call) {
+            if let Some(each) = call["toolCallId"].as_str() {
+                let what = call["title"].as_str().unwrap_or("a change");
+                self.changing.insert(each.to_owned(), what.to_owned());
+            }
             self.send(&answer_permission(id, &params["options"], Decision::Reject));
             return Vec::new();
         }
@@ -692,6 +713,7 @@ impl Reader {
             state.turn = None;
             state.pending.clear();
         }
+        self.changing.clear();
         let failed = |class, message: String| Outcome {
             cost_usd: self.cost_usd,
             ..Outcome::failed(class, message)
@@ -699,7 +721,7 @@ impl Reader {
         let outcome = if let Some(tried) = self.tried.take() {
             failed(
                 FailureClass::Permission,
-                format!("the agent tried to change the checkout in a read-only session: {tried}"),
+                format!("The agent ran this without asking first, in work that only reads, so nit stopped it: {tried}. Set the agent to ask before it runs commands or edits files, then try again."),
             )
         } else if let Some(error) = answer.get("error") {
             let message = error["message"].as_str().unwrap_or("the turn failed");
@@ -748,6 +770,7 @@ impl Reader {
 
     fn lost(&mut self, why: &str) -> Vec<AgentEvent> {
         self.tried = None;
+        self.changing.clear();
         if lock(&self.state).turn.take().is_none() {
             return Vec::new();
         }

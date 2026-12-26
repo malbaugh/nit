@@ -12,6 +12,7 @@ If you run nit on Linux, update to this one.
 - Fix: a comment on lines could land on another line when the pull request moved and nit couldn't fetch its new commit. Now it isn't sent: it stays pending, saying why, with Fetch and try again. File comments and replies still post.
 - Fix: two nits started at the same moment on a new machine no longer fail with "database is locked".
 - Fix: going through a co-review's comments no longer stops on a file the review doesn't show any more. The comment comes back if its file does.
+- Fix: a co-review with an Agent Client Protocol agent no longer stops when the agent asks to run a command. nit says no, and the agent goes on with the review.
 
 ## 1.19.0
 
