@@ -207,6 +207,69 @@ impl Row {
     pub(crate) fn start(&self) -> Option<(String, Arc<[u8]>)> {
         self.start.clone()
     }
+
+    /// The row as bytes, for keeping it on disk ([`Row::decode`] reads them).
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let field = |out: &mut Vec<u8>, bytes: &[u8]| {
+            out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes());
+            out.extend_from_slice(bytes);
+        };
+        match &self.piece {
+            Some(p) => {
+                out.push(1 | u8::from(p.spacing_only) << 1);
+                out.extend_from_slice(&p.add.to_le_bytes());
+                out.extend_from_slice(&p.del.to_le_bytes());
+                out.extend_from_slice(&(p.size as u64).to_le_bytes());
+                field(&mut out, p.head.as_bytes());
+            }
+            None => out.push(0),
+        }
+        if let Some((path, start)) = &self.start {
+            field(&mut out, path.as_bytes());
+            field(&mut out, start);
+        }
+        out
+    }
+
+    /// The row [`Row::encode`] wrote; `None` for bytes it didn't write.
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut at = bytes;
+        let mut take = |n: usize| -> Option<&[u8]> {
+            let (taken, rest) = at.split_at_checked(n)?;
+            at = rest;
+            Some(taken)
+        };
+        let flags = *take(1)?.first()?;
+        let piece = if flags & 1 == 1 {
+            let add = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            let del = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            let size = usize::try_from(u64::from_le_bytes(take(8)?.try_into().ok()?)).ok()?;
+            let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+            let head = String::from_utf8(take(len)?.to_vec()).ok()?;
+            Some(Arc::new(Piece {
+                head,
+                add,
+                del,
+                spacing_only: flags & 2 == 2,
+                size,
+                entry: None,
+                text: OnceLock::new(),
+            }))
+        } else {
+            None
+        };
+        let start = match take(4) {
+            None => None,
+            Some(len) => {
+                let len = u32::from_le_bytes(len.try_into().ok()?) as usize;
+                let path = String::from_utf8(take(len)?.to_vec()).ok()?;
+                let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+                Some((path, Arc::from(take(len)?)))
+            }
+        };
+        (at.is_empty()).then_some(Row { piece, start })
+    }
 }
 
 /// The rows of the files each repository's last list had, by what each is written from

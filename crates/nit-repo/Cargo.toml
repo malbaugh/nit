@@ -24,6 +24,7 @@ sha1.workspace = true
 gix.workspace = true
 imara-diff.workspace = true
 rayon.workspace = true
+redb.workspace = true
 memchr.workspace = true
 xxhash-rust.workspace = true
 anyhow.workspace = true
@@ -34,6 +35,18 @@ async-trait.workspace = true
 base64 = "0.22"
 notify = "=9.0.0-rc.8"
 ignore = "0.4"
+
+# The OS's record of file events, read back after a restart (`history.rs`): FSEvents, on a Mac
+# only. Each crate with only what is used.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-services = { version = "0.3", default-features = false, features = [
+  "std", "libc", "dispatch2", "FSEvents",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+  "std", "CFArray", "CFString", "CFUUID",
+] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+libc = "0.2"
 
 [dev-dependencies]
 # Tests never read your config.toml or your keychain.

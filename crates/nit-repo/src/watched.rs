@@ -1,7 +1,9 @@
 //! The working tree, watched: the OS's file events for a repository (one watch however many
 //! readers), what of them can change a review ([`Filter`]), and what the checkout changes against
 //! HEAD kept from them ([`checkout`]): a save in a big checkout is one path for git to look at
-//! again, not the whole tree.
+//! again, not the whole tree. Each whole read is kept on disk too, with the moment in the OS's file
+//! events it was read at: after a restart the OS says what changed since, and only that is asked
+//! of git ([`restore`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -181,9 +183,57 @@ struct Checkout {
     /// The commit it was read against.
     head: Option<gix::ObjectId>,
     /// The index's paths it was read with: a file staged or unstaged is tracked or not.
-    tracked: u64,
+    tracked: Tracked,
     changed: BTreeMap<String, Vec<u8>>,
     untracked: BTreeSet<String>,
+}
+
+/// The moments reads began at, and the newest one a checkout was kept on disk with.
+#[derive(Default)]
+struct Marks {
+    began: std::collections::VecDeque<(std::time::Instant, crate::history::Mark)>,
+    kept: Option<u64>,
+}
+
+impl Marks {
+    fn began(&mut self, mark: crate::history::Mark) {
+        if self.began.len() >= 64 {
+            self.began.pop_front();
+        }
+        self.began.push_back((std::time::Instant::now(), mark));
+    }
+
+    /// The newest moment a read began at that is [`SETTLE`] old: every event before it has been
+    /// heard, and read by now.
+    fn settled(&mut self) -> Option<crate::history::Mark> {
+        let mut settled = None;
+        while let Some((at, mark)) = self.began.front() {
+            if at.elapsed() < SETTLE {
+                break;
+            }
+            settled = Some(*mark);
+            self.began.pop_front();
+        }
+        settled
+    }
+
+    /// Whether a checkout as it was at `mark` is newer than the one kept: it is kept from now.
+    fn keep(&mut self, mark: crate::history::Mark) -> bool {
+        if self.kept.is_some_and(|kept| kept >= mark.id) {
+            return false;
+        }
+        self.kept = Some(mark.id);
+        true
+    }
+}
+
+/// Which files are tracked: a fingerprint of the index's paths, and the index file's own checksum
+/// as it was before they were read (an index file with that checksum has those paths: no need to
+/// read 78,000 of them again).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Tracked {
+    paths: u64,
+    file: Option<[u8; 20]>,
 }
 
 /// What file events said since the checkout was last read.
@@ -200,6 +250,15 @@ struct Heard {
 /// Paths past this many are read as the whole checkout: one git run takes them all.
 const MOST_PATHS: usize = 500;
 
+/// The longest the OS's record of file events is read for after a restart, before the checkout
+/// is read whole instead.
+const REPLAY_WAIT: Duration = Duration::from_millis(150);
+
+/// How long after a moment every event before it has been heard: a checkout read since then is
+/// kept on disk with that moment. Events arrive in milliseconds; this leaves room for a busy
+/// machine.
+const SETTLE: Duration = Duration::from_secs(2);
+
 /// The most repositories watched at once; the one used longest ago is let go first.
 const MOST_WATCHED: usize = 8;
 
@@ -211,6 +270,14 @@ pub struct Watched {
     kept: tokio::sync::Mutex<Checkout>,
     /// How many times the whole checkout was read.
     wholes: std::sync::atomic::AtomicUsize,
+    /// Read back from disk after a restart, and not kept again since: the next [`read_ahead`]
+    /// keeps it with a moment of this run, so the next restart reads back less.
+    restored: std::sync::atomic::AtomicBool,
+    /// The moments reads began at, oldest first, for keeping a read with ([`Watched::settled`]),
+    /// and the last one kept.
+    marks: Mutex<Marks>,
+    /// Reading it back was tried: once a watch.
+    restoring: std::sync::atomic::AtomicBool,
     events: tokio::sync::broadcast::Sender<PathBuf>,
     /// Dropped, the OS stops reporting.
     _watcher: notify::RecommendedWatcher,
@@ -292,6 +359,10 @@ impl Watched {
 /// read: later reads look only at what changed since.
 pub async fn read_ahead(root: &Path) {
     if let Some(w) = watch(root).await {
+        if w.restored.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            // Then the read it was restored by is settled: kept with its moment.
+            tokio::time::sleep(SETTLE).await;
+        }
         let _ = read(&w).await;
     }
 }
@@ -394,6 +465,9 @@ fn start(
         heard: Mutex::default(),
         kept: tokio::sync::Mutex::default(),
         wholes: std::sync::atomic::AtomicUsize::new(0),
+        restored: std::sync::atomic::AtomicBool::new(false),
+        marks: Mutex::default(),
+        restoring: std::sync::atomic::AtomicBool::new(false),
         events,
         _watcher: watcher,
     });
@@ -407,10 +481,63 @@ fn start(
 /// isn't watched, isn't read yet, or git fails: the caller asks git about the whole checkout.
 /// Not read here when it isn't yet: git's two listings asked apart let the patch start on the
 /// sooner one, where a whole read waits for both ([`read_ahead`] reads it after the first open).
+/// One kept on disk is read back, and what changed since read again.
 pub(crate) async fn checkout(root: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
-    let w = watched(root)?;
-    w.kept.lock().await.head?;
+    let w = if let Some(w) = watched(root) {
+        w
+    } else {
+        // Not watched yet: watched now if a checkout of it is kept.
+        let r = root.to_owned();
+        tokio::task::spawn_blocking(move || crate::kept::checkout(&r))
+            .await
+            .ok()
+            .flatten()?;
+        watch(root).await?
+    };
+    {
+        let mut kept = w.kept.lock().await;
+        if kept.head.is_none() {
+            if w.restoring.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            *kept = restore(&w).await?;
+        }
+    }
     read(&w).await
+}
+
+/// The checkout as it was last read whole before a restart, with each path the OS says changed
+/// since then heard of, for [`read`] to look at again. `None` when there is none kept, HEAD or
+/// what is tracked is another now, or the OS can't say what changed.
+async fn restore(w: &Watched) -> Option<Checkout> {
+    let (r, index) = (w.root.clone(), w.filter.git.own.join("index"));
+    let (was, head, tracked, changed) = tokio::task::spawn_blocking(move || {
+        // The OS names each path as it is on disk: a folder reached through a link would hear
+        // nothing of its own.
+        if std::fs::canonicalize(&r).ok()? != r {
+            return None;
+        }
+        let (mark, was) = Checkout::decode(&crate::kept::checkout(&r)?)?;
+        // Ignored paths count here too (a build's output): room for those.
+        let changed = crate::history::since(&r, mark, REPLAY_WAIT, MOST_PATHS * 4);
+        let same_file = index_checksum(&index).is_some_and(|sum| Some(sum) == was.tracked.file);
+        let tracked = if same_file {
+            Some(was.tracked.paths)
+        } else {
+            tracked_paths(&r, &index).map(|t| t.paths)
+        };
+        Some((was, head_of(&r), tracked, changed))
+    })
+    .await
+    .ok()??;
+    if head? != was.head? || tracked? != was.tracked.paths {
+        return None;
+    }
+    for path in changed? {
+        w.hear(&path, false);
+    }
+    w.restored.store(true, std::sync::atomic::Ordering::SeqCst);
+    Some(was)
 }
 
 /// nit wrote to the tree itself: the next read looks at the whole checkout, not waiting for the
@@ -423,29 +550,49 @@ pub fn forget(root: &Path) {
 
 async fn read(w: &Watched) -> Option<(Vec<u8>, Vec<u8>)> {
     let mut kept = w.kept.lock().await;
+    // Taken before what was heard is: an event after it is heard again after a restart.
+    let mark = crate::history::now(&w.root);
     let heard = std::mem::take(&mut *lock(&w.heard));
     let read_again = async {
-        let (r, index) = (w.root.clone(), heard.index);
-        let (commit, tracked) =
-            tokio::task::spawn_blocking(move || (head_of(&r), index.then(|| tracked_paths(&r))))
-                .await
-                .ok()?;
+        let (r, file, index) = (w.root.clone(), w.filter.git.own.join("index"), heard.index);
+        let (commit, tracked) = tokio::task::spawn_blocking(move || {
+            (head_of(&r), index.then(|| tracked_paths(&r, &file)))
+        })
+        .await
+        .ok()?;
         let whole = kept.head.is_none()
             || heard.all
             || commit != kept.head
-            || tracked.is_some_and(|t| t != Some(kept.tracked))
+            || tracked.is_some_and(|t| t.map(|t| t.paths) != Some(kept.tracked.paths))
             || heard.paths.len() > MOST_PATHS;
+        if let Some(Some(tracked)) = tracked {
+            // The same paths, in an index written again (`git status` does): its checksum now.
+            kept.tracked = tracked;
+        }
         if whole {
             *kept = read_whole(w).await?;
         } else if !heard.paths.is_empty() {
             read_paths(&w.root, &mut kept, &heard.paths).await?;
         }
-        Some(())
+        Some(whole)
     };
-    if read_again.await.is_none() {
+    let Some(whole) = read_again.await else {
         // Read whole next time.
         *kept = Checkout::default();
         return None;
+    };
+    // Read whole, it is as it was at `mark`: git read every file after it. Read by paths, as it
+    // was at a moment whose events have all been heard, and read since.
+    let keep = if whole {
+        mark
+    } else {
+        lock(&w.marks).settled()
+    };
+    if let Some(keep) = keep.filter(|keep| lock(&w.marks).keep(*keep)) {
+        crate::kept::keep_checkout(&w.root, kept.encode(keep));
+    }
+    if let Some(mark) = mark {
+        lock(&w.marks).began(mark);
     }
     let mut own = Vec::new();
     for record in kept.changed.values() {
@@ -458,6 +605,82 @@ async fn read(w: &Watched) -> Option<(Vec<u8>, Vec<u8>)> {
     }
     Some((own, untracked))
 }
+
+impl Checkout {
+    /// The checkout as bytes, with the moment it was read at, for keeping on disk.
+    fn encode(&self, mark: crate::history::Mark) -> Vec<u8> {
+        let mut out = vec![CHECKOUT_FORMAT];
+        out.extend_from_slice(&mark.id.to_le_bytes());
+        out.extend_from_slice(&mark.record);
+        out.extend_from_slice(&self.tracked.paths.to_le_bytes());
+        out.extend_from_slice(&self.tracked.file.unwrap_or_default());
+        let mut field = |bytes: &[u8]| {
+            out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes());
+            out.extend_from_slice(bytes);
+        };
+        field(
+            self.head
+                .map_or_else(String::new, |h| h.to_hex().to_string())
+                .as_bytes(),
+        );
+        field(
+            &self
+                .changed
+                .values()
+                .flatten()
+                .copied()
+                .collect::<Vec<u8>>(),
+        );
+        let mut untracked = Vec::new();
+        for name in &self.untracked {
+            untracked.extend_from_slice(name.as_bytes());
+            untracked.push(0);
+        }
+        field(&untracked);
+        out
+    }
+
+    /// What [`Self::encode`] wrote; `None` for anything else.
+    fn decode(bytes: &[u8]) -> Option<(crate::history::Mark, Self)> {
+        let (&format, mut rest) = bytes.split_first()?;
+        if format != CHECKOUT_FORMAT {
+            return None;
+        }
+        let mut take = |n: usize| -> Option<&[u8]> {
+            let (taken, left) = rest.split_at_checked(n)?;
+            rest = left;
+            Some(taken)
+        };
+        let id = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        let record = take(16)?.try_into().ok()?;
+        let paths = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        let file: [u8; 20] = take(20)?.try_into().ok()?;
+        let tracked = Tracked {
+            paths,
+            file: (file != [0; 20]).then_some(file),
+        };
+        let mut field = || {
+            let n = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            take(usize::try_from(n).ok()?)
+        };
+        let head = gix::ObjectId::from_hex(field()?).ok()?;
+        let changed = records(field()?)?.into_iter().collect();
+        let untracked = names(field()?)?;
+        if !rest.is_empty() {
+            return None;
+        }
+        let checkout = Self {
+            head: Some(head),
+            tracked,
+            changed,
+            untracked,
+        };
+        Some((crate::history::Mark { id, record }, checkout))
+    }
+}
+
+/// The layout of a checkout kept on disk: another is read whole again.
+const CHECKOUT_FORMAT: u8 = 1;
 
 /// The commit HEAD is at.
 fn head_of(root: &Path) -> Option<gix::ObjectId> {
@@ -474,9 +697,12 @@ fn tracked(root: &Path, path: &str) -> bool {
     .is_some()
 }
 
-/// A fingerprint of the index's paths: which files are tracked.
-fn tracked_paths(root: &Path) -> Option<u64> {
-    crate::git::with_repo(root, |r| {
+/// Which files are tracked, from the index at `index` (the repository at `root`'s).
+fn tracked_paths(root: &Path, index: &Path) -> Option<Tracked> {
+    // Before the paths: an index written again between the two has another checksum, and is read
+    // again next time.
+    let file = index_checksum(index);
+    let paths = crate::git::with_repo(root, |r| {
         let index = r.index_or_empty().ok()?;
         let mut hash = xxhash_rust::xxh3::Xxh3::new();
         for entry in index.entries() {
@@ -484,15 +710,27 @@ fn tracked_paths(root: &Path) -> Option<u64> {
             hash.update(b"\0");
         }
         Some(hash.digest())
-    })
+    })?;
+    Some(Tracked { paths, file })
+}
+
+/// The checksum git ends the index file with: `None` when there is none (`index.skipHash`
+/// writes zeros) or the file can't be read.
+fn index_checksum(index: &Path) -> Option<[u8; 20]> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(index).ok()?;
+    file.seek(SeekFrom::End(-20)).ok()?;
+    let mut sum = [0; 20];
+    file.read_exact(&mut sum).ok()?;
+    (sum != [0; 20]).then_some(sum)
 }
 
 /// The whole checkout, read by git.
 async fn read_whole(w: &Watched) -> Option<Checkout> {
     w.wholes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let root = &w.root;
-    let r = root.clone();
-    let facts = tokio::task::spawn_blocking(move || (head_of(&r), tracked_paths(&r)));
+    let (r, index) = (root.clone(), w.filter.git.own.join("index"));
+    let facts = tokio::task::spawn_blocking(move || (head_of(&r), tracked_paths(&r, &index)));
     let changed = crate::git::run(
         root,
         [
@@ -824,6 +1062,124 @@ mod tests {
         read_ahead(&root).await;
         assert_eq!(checkout(&root).await, Some(gits(&root)));
         assert!(!gits(&root).0.is_empty() && !gits(&root).1.is_empty());
+    }
+
+    /// Stops watching `root` and forgets what was read of it, as a restart does.
+    fn stop(root: &Path) {
+        lock(&WATCHED).remove(root);
+    }
+
+    fn whole_reads(root: &Path) -> usize {
+        watched(root)
+            .unwrap()
+            .wholes
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// After a restart the checkout is read back from disk, and only what the OS says changed
+    /// while nit was stopped is asked of git again: edits, new files, deletions, a new folder.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn after_a_restart_only_what_changed_meanwhile_is_read_again() {
+        let store = tempfile::tempdir().unwrap();
+        crate::kept::keep_now(&store.path().join("parts.redb"));
+        let dir = repo();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("a.rs"), "fn a() { 1 }\n").unwrap();
+        std::fs::write(root.join("new.rs"), "fn new() {}\n").unwrap();
+        read_ahead(&root).await;
+        reads_as_git(&root).await;
+        crate::kept::flush();
+
+        stop(&root);
+        std::fs::write(root.join("a.rs"), "fn a() { 2 }\n").unwrap();
+        std::fs::remove_file(root.join("new.rs")).unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(root.join("lib/b.rs"), "fn b() {}\n").unwrap();
+        assert_eq!(checkout(&root).await, Some(gits(&root)));
+        assert_eq!(whole_reads(&root), 0, "read back, not read whole");
+
+        // Kept again after the first screen, with a moment of this run, not read whole: the
+        // next restart reads back from there.
+        let before = kept_mark(&root);
+        read_ahead(&root).await;
+        crate::kept::flush();
+        assert_eq!(whole_reads(&root), 0);
+        assert!(kept_mark(&root) > before);
+        stop(&root);
+        std::fs::write(root.join("a.rs"), "fn a() { 3 }\n").unwrap();
+        assert_eq!(checkout(&root).await, Some(gits(&root)));
+        assert_eq!(whole_reads(&root), 0);
+    }
+
+    fn kept_mark(root: &Path) -> u64 {
+        Checkout::decode(&crate::kept::checkout(root).unwrap())
+            .unwrap()
+            .0
+            .id
+    }
+
+    /// A commit made while nit was stopped moves HEAD: what was kept is another commit's, and the
+    /// review asks git, as on a first open.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn after_a_restart_on_another_commit_git_is_asked() {
+        let store = tempfile::tempdir().unwrap();
+        crate::kept::keep_now(&store.path().join("parts.redb"));
+        let dir = repo();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("a.rs"), "fn a() { 1 }\n").unwrap();
+        read_ahead(&root).await;
+        reads_as_git(&root).await;
+        crate::kept::flush();
+
+        stop(&root);
+        git(&root, &["commit", "-qam", "more"]);
+        assert_eq!(checkout(&root).await, None);
+        assert_eq!(checkout(&root).await, None, "tried once");
+        read_ahead(&root).await;
+        reads_as_git(&root).await;
+    }
+
+    #[test]
+    fn a_kept_checkout_reads_back_as_it_was_written() {
+        let checkout = Checkout {
+            head: gix::ObjectId::from_hex(b"0123456789012345678901234567890123456789").ok(),
+            tracked: Tracked {
+                paths: 7,
+                file: Some([9; 20]),
+            },
+            changed: records(
+                b":100644 100644 aa bb M\0a.rs\0:100644 100644 cc dd R087\0old\0new\0",
+            )
+            .unwrap()
+            .into_iter()
+            .collect(),
+            untracked: names(b"x.rs\0dir/y.rs\0").unwrap(),
+        };
+        let mark = crate::history::Mark {
+            id: 42,
+            record: [3; 16],
+        };
+        let bytes = checkout.encode(mark);
+        let (again_mark, again) = Checkout::decode(&bytes).unwrap();
+        assert_eq!(again_mark, mark);
+        assert_eq!(
+            (again.head, again.tracked, &again.changed, &again.untracked),
+            (
+                checkout.head,
+                checkout.tracked,
+                &checkout.changed,
+                &checkout.untracked
+            )
+        );
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(Checkout::decode(&longer).is_none());
+        assert!(Checkout::decode(&bytes[..bytes.len() - 1]).is_none());
+        let mut other = bytes;
+        other[0] = CHECKOUT_FORMAT + 1;
+        assert!(Checkout::decode(&other).is_none());
     }
 
     /// Edits, new files, deletions and whole folders are each read again by their own path; a

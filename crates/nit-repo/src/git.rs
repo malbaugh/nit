@@ -687,7 +687,10 @@ fn rows_of(
         .iter()
         .map(|e| crate::review_patch::row_key(how, e, drivers))
         .collect();
-    let kept = crate::review_patch::kept_rows(root);
+    let mut kept = crate::review_patch::kept_rows(root);
+    // After a restart, or for a list this run hasn't had: the rows kept on disk.
+    let on_disk = crate::kept::rows(keys.iter().filter(|key| !kept.contains_key(*key)));
+    kept.extend(on_disk);
     let fresh = crate::patch::write_each(
         root,
         how,
@@ -696,14 +699,22 @@ fn rows_of(
         |part| ReviewPatch::listed(&part),
         |i| !kept.contains_key(&keys[i]),
     );
+    let mut written = Vec::new();
     let rows: Vec<Option<Row>> = keys
         .iter()
         .zip(fresh)
-        .map(|(key, fresh)| match kept.get(key) {
-            Some(row) => Some(row.clone()),
-            None => fresh.map(|(piece, start)| Row::new(piece, start)),
+        .map(|(key, fresh)| {
+            if let Some(row) = kept.get(key) {
+                return Some(row.clone());
+            }
+            let row = fresh.map(|(piece, start)| Row::new(piece, start));
+            written.extend(row.as_ref().map(|row| (key, row.clone())));
+            row
         })
         .collect();
+    #[cfg(test)]
+    tests::count_written(root, written.len());
+    crate::kept::keep_rows(written.iter().map(|(key, row)| (*key, row)));
     crate::patch::keep_heads(root, rows.iter().flatten().filter_map(Row::start).collect());
     crate::review_patch::keep_rows(
         root,
@@ -1750,6 +1761,30 @@ fn blamed(porcelain: &str) -> Blame {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The rows each repository's lists wrote, not kept.
+    static WRITTEN: LazyLock<std::sync::Mutex<HashMap<PathBuf, usize>>> =
+        LazyLock::new(Default::default);
+
+    pub(crate) fn count_written(root: &Path, rows: usize) {
+        *WRITTEN.lock().unwrap().entry(root.to_owned()).or_default() += rows;
+    }
+
+    /// The rows `root`'s lists wrote.
+    pub(crate) fn written(root: &Path) -> usize {
+        WRITTEN
+            .lock()
+            .unwrap()
+            .get(root)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Forgets what this run kept of `root`'s lists in memory, as a restart does.
+    pub(crate) fn restart(root: &Path) {
+        crate::review_patch::kept_rows(root);
+        COMMITTED.lock().unwrap().remove(root);
+    }
 
     #[tokio::test]
     async fn a_merge_names_both_the_commits_it_joins_and_a_commit_the_names_on_it() {

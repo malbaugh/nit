@@ -1835,6 +1835,59 @@ mod tests {
         ),
     ];
 
+    /// After a restart a review's files are listed from the rows kept on disk: the same patch,
+    /// byte for byte, with no file written again.
+    #[tokio::test]
+    async fn after_a_restart_the_list_is_read_from_disk_not_written_again() {
+        let kept = tempfile::tempdir().unwrap();
+        crate::kept::keep_now(&kept.path().join("parts.redb"));
+        let dir = repo();
+        let root = dir.path();
+        let files: Vec<(String, String)> = (0..40)
+            .map(|i| (format!("f{i}.txt"), numbered(20, &format!("f{i}"))))
+            .collect();
+        let as_bytes = |files: &[(String, String)]| -> Vec<(String, Vec<u8>)> {
+            files
+                .iter()
+                .map(|(p, t)| (p.clone(), t.clone().into_bytes()))
+                .collect()
+        };
+        for (path, text) in as_bytes(&files) {
+            write_all(root, &[(&path, &text)]);
+        }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-q", "-m", "base"]);
+        git(root, &["checkout", "-q", "-b", "work"]);
+        for (path, text) in &files {
+            write_all(
+                root,
+                &[(path, text.replace(" line 7\n", " line seven\n").as_bytes())],
+            );
+        }
+        git(root, &["commit", "-qam", "work"]);
+        let mut args: Vec<&str> = PATCH.to_vec();
+        args.extend(["-M", "main"]);
+        let gits = String::from_utf8(run(root, &args).await.unwrap().stdout).unwrap();
+
+        let first = crate::git::review_patch(root, "main", false).await;
+        assert_eq!(first.whole().await.as_str(), gits);
+        assert_eq!(crate::git::tests::written(root), 40);
+        crate::kept::flush();
+
+        crate::git::tests::restart(root);
+        let again = crate::git::review_patch(root, "main", false).await;
+        assert_eq!(crate::git::tests::written(root), 40);
+        assert_eq!(again.rev(), first.rev());
+        assert_eq!(again.whole().await.as_str(), gits);
+        for (part, nit) in crate::review_patch::parts_of(&gits)
+            .iter()
+            .zip(again.files())
+        {
+            assert_eq!(nit.head(), &gits[part.at.start..part.head]);
+            assert_eq!((nit.add(), nit.del()), (part.add, part.del));
+        }
+    }
+
     /// A driver's settings are part of the way parts are written: rows and fingerprints kept
     /// from before a change to its patterns or to `binary` aren't used after it.
     #[test]

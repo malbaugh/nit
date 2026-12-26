@@ -720,6 +720,7 @@ pub async fn run(service: bool, takeover: bool) -> anyhow::Result<()> {
         }
     }
     nit_code::kept::keep(&data_dir().join("facts.redb"), &build());
+    nit_repo::kept::keep(&data_dir().join("parts.redb"), &build());
     if let Some(dir) = f.socket.parent() {
         private_dir(dir, owner()?)?;
     }
@@ -844,6 +845,8 @@ pub async fn run(service: bool, takeover: bool) -> anyhow::Result<()> {
     d.close_all().await;
     let _ = std::fs::remove_file(&f.socket);
     term::log(&term::color::dim("○ Stopped"), &[]);
+    // The next server opens it as soon as it has the lock, while this process still exits.
+    nit_repo::kept::close();
     drop(held);
     result.map_err(Into::into)
 }

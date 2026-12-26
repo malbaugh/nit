@@ -8,6 +8,8 @@ pub mod copies;
 mod fetch;
 pub mod git;
 pub mod github;
+mod history;
+pub mod kept;
 pub mod merge;
 pub mod packages;
 mod patch;
