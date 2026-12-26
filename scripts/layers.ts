@@ -153,6 +153,7 @@ const PART_RANK: Record<string, number> = {
   "app/forge_link": 0,
   "app/help": 0,
   opener: 0,
+  resume: 0,
   this_nit: 1,
   "app/release": 2,
   notes: 3,

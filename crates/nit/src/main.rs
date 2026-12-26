@@ -11,6 +11,7 @@ mod login_service;
 mod menubar;
 mod notes;
 mod opener;
+mod resume;
 mod server;
 mod this_nit;
 #[cfg(test)]
@@ -30,6 +31,8 @@ fn needs_avx2() {
 }
 
 fn main() {
+    // First, while nit has one thread: nothing nit starts gets the terminal's resume token.
+    resume::take_token();
     #[cfg(target_arch = "x86_64")]
     needs_avx2();
     // nit's app, started by macOS for a click on one of its notifications: no arguments, and

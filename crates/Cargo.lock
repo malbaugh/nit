@@ -3711,6 +3711,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "block2",
  "clap",
  "clap_complete",

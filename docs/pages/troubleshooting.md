@@ -10,6 +10,8 @@ If nit stopped, run `nit` in a terminal. The tab loads again by itself once nit 
 
 `nit logs` shows what the server logged, and `nit logs -f` keeps following it. `nit --attach` opens the review and keeps the terminal: you see the log, and `o` opens the tab and `r` restarts the server.
 
+A terminal that supports the Program Resume Protocol can open `nit --attach` again on the same review after it restarts, crashes or updates, once you trust nit in that terminal. Leave with `q` or Ctrl-C and it won't.
+
 ## Start again
 
 `nit stop` stops the server and every agent and language server it runs. The next `nit` starts it again. Your reviews, drafts and settings are kept.

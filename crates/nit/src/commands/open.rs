@@ -11,6 +11,7 @@ use crate::link::{
     self, answered, connect_or_start, keep_shell_path, stop_and_wait, About, Opened, Request,
 };
 use crate::opener::{open_url, Opened as Browser};
+use crate::resume;
 use crate::this_nit::{files, VERSION};
 use nit_app::error::explained;
 use nit_app::term::{self, color as c};
@@ -141,6 +142,7 @@ async fn open(cwd: &Path, target: Option<&str>) -> anyhow::Result<Opened> {
 /// to restart the daemon (the tab reconnects), `q` to leave it running. With `debug` the daemon
 /// says more while this terminal watches (`nit --debug`), and stops when it leaves.
 async fn attach_to(cwd: &Path, target: Option<String>, debug: bool) -> anyhow::Result<()> {
+    resume::report(&resume_argv(cwd, target.as_deref(), debug), cwd);
     let (keys, mut pressed) = tokio::sync::mpsc::unbounded_channel::<char>();
     let key = |key: char, label: &'static str| {
         let keys = keys.clone();
@@ -194,12 +196,24 @@ async fn set_debug(on: bool) {
 /// Whether this terminal turned the daemon's debug output on.
 static DEBUGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Leaves the daemon running, quiet again if this terminal made it talk.
+/// Leaves the daemon running, quiet again if this terminal made it talk. You left, so the
+/// terminal no longer reopens the review when it restarts.
 async fn leave(debug: bool) -> ! {
+    resume::clear();
     if debug {
         set_debug(false).await;
     }
     term::exit(0)
+}
+
+/// What reopens this review in this terminal after it restarts: this nit, the same target, and
+/// `--debug` or `--attach`. Nothing else nit takes changes the review.
+fn resume_argv(cwd: &Path, target: Option<&str>, debug: bool) -> Vec<String> {
+    let typed = std::env::args().next();
+    let mut argv = vec![resume::program(typed.as_deref(), cwd)];
+    argv.extend(target.map(str::to_owned));
+    argv.push(if debug { "--debug" } else { "--attach" }.to_owned());
+    argv
 }
 
 /// Prints the log as it grows; from its end when `from_end`, else all of it first.

@@ -29,6 +29,8 @@ reqwest.workspace = true
 rust-embed.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+# The command a terminal reopens a review with (`resume.rs`): nit-repo's version.
+base64 = "0.22"
 xxhash-rust.workspace = true
 memchr.workspace = true
 # The working tree's file events (`watch.rs`): the versions fff-search and ast-grep already
