@@ -27,16 +27,6 @@ pub fn identity() -> (&'static str, &'static str) {
     }
 }
 
-/// The scheme the app opens at. A build of your own answers to one of its own.
-#[must_use]
-pub fn scheme() -> &'static str {
-    if cfg!(debug_assertions) {
-        "nit-dev"
-    } else {
-        "nit"
-    }
-}
-
 /// nit's own icon, as macOS shows it beside a notification and in System Settings.
 const ICON: &[u8] = include_bytes!("../nit.icns");
 /// The settings a copy started by macOS (a click on a notification, with no server running)
@@ -44,13 +34,6 @@ const ICON: &[u8] = include_bytes!("../nit.icns");
 const LAUNCH: &str = "launch.json";
 /// Which nit the bundle was made from: it is made again when that changes.
 const MADE_FROM: &str = "build.txt";
-const KEPT_ENV: [&str; 5] = [
-    "NIT_DATA_DIR",
-    "NIT_PORT",
-    "NIT_KEYCHAIN_DIR",
-    "XDG_CONFIG_HOME",
-    "NIT_RELEASES_URL",
-];
 
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -99,7 +82,7 @@ pub fn info_plist(id: &str, name: &str, version: &str) -> String {
         xml(version),
         xml(version),
         xml(id),
-        scheme(),
+        super::scheme(),
         hosts
     )
 }
@@ -108,7 +91,7 @@ pub fn info_plist(id: &str, name: &str, version: &str) -> String {
 /// `env` that keep it apart from another nit.
 #[must_use]
 pub fn launch(exe: &Path, env: impl Fn(&str) -> Option<String>) -> serde_json::Value {
-    let kept: serde_json::Map<String, serde_json::Value> = KEPT_ENV
+    let kept: serde_json::Map<String, serde_json::Value> = super::KEPT_ENV
         .iter()
         .filter_map(|k| env(k).map(|v| ((*k).to_owned(), json!(v))))
         .collect();

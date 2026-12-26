@@ -126,6 +126,7 @@ async fn run(asked: cli::Cli) -> anyhow::Result<()> {
         cli::Cli::Service { install: true } => return client::service_install().await,
         cli::Cli::Service { install: false } => return client::service_uninstall().await,
         cli::Cli::Daemon { service, takeover } => return daemon::run(service, takeover).await,
+        cli::Cli::OpenLink(link) => return daemon::desktop_entry::open(&link).await,
         // Run from `main`, before there was a runtime.
         #[cfg(target_os = "macos")]
         cli::Cli::MenuBar { .. } => return Ok(()),

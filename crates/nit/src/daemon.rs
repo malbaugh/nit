@@ -15,6 +15,7 @@
 
 #[cfg(target_os = "macos")]
 pub mod app_bundle;
+pub mod desktop_entry;
 mod launchpad;
 mod license;
 mod links;
@@ -189,14 +190,35 @@ pub fn idle(last_used: Instant, pages: usize, busy: bool, now: Instant, after: D
     pages == 0 && !busy && now.saturating_duration_since(last_used) >= after
 }
 
-/// The scheme nit's Mac app opens at (`nit://start`), where that app is: a page starts nit with it
-/// once nit has stopped.
+/// The scheme nit's links are at (`nit://github.com/acme/shop/pull/7`). A build of your own
+/// answers to one of its own.
+#[must_use]
+pub fn scheme() -> &'static str {
+    if cfg!(debug_assertions) {
+        "nit-dev"
+    } else {
+        "nit"
+    }
+}
+
+/// The variables a nit started for a link (by nit's Mac app, or its desktop entry on Linux) is
+/// given, to reach the nit that made it and not another.
+pub(crate) const KEPT_ENV: [&str; 5] = [
+    "NIT_DATA_DIR",
+    "NIT_PORT",
+    "NIT_KEYCHAIN_DIR",
+    "XDG_CONFIG_HOME",
+    "NIT_RELEASES_URL",
+];
+
+/// The scheme nit's links open at (`nit://start`), where something opens them: nit's Mac app, or
+/// its desktop entry on Linux. A page starts nit with it once nit has stopped.
 #[must_use]
 pub fn app_scheme() -> Option<&'static str> {
     #[cfg(target_os = "macos")]
-    return app_bundle::installed().then(app_bundle::scheme);
+    return app_bundle::installed().then(scheme);
     #[cfg(not(target_os = "macos"))]
-    None
+    desktop_entry::installed().then(scheme)
 }
 
 /// Whether the daemon may exit: no review open and nothing asked for `after`, and not one that
@@ -731,6 +753,18 @@ pub async fn run(service: bool, takeover: bool) -> anyhow::Result<()> {
     notify::desktop(&d);
     tokio::spawn(license::check_license(Arc::clone(&d.license)));
     tokio::task::spawn_blocking(links::tidy);
+    // The handler of nit's links on Linux, as nit's app is on a Mac: only for the nit you use,
+    // not one with a data folder of its own (a test's, or an agent's).
+    #[cfg(not(target_os = "macos"))]
+    if std::env::var_os("NIT_DATA_DIR").is_none() {
+        if let Ok(exe) = std::env::current_exe() {
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = desktop_entry::ensure(&exe) {
+                    term::warn(&format!("nit's links won't open nit: {e}"));
+                }
+            });
+        }
+    }
     // One icon in the menu bar, and one sender of notifications: a nit with a data folder of its
     // own (a second copy, as a test or an agent runs) puts up neither beside yours, unless told to
     // (`NIT_MENU_BAR=1`, to try them).

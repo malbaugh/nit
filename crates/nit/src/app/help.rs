@@ -35,6 +35,7 @@ pub const COMMANDS: &[&str] = &[
     "uninstall",
     "completions",
     "daemon",
+    "open-link",
     #[cfg(target_os = "macos")]
     "menubar",
 ];
@@ -366,6 +367,23 @@ fn page(command: &str) -> Option<(&'static str, &'static [L])> {
                     "--takeover",
                     "wait for the running server to stop, then replace it",
                 ),
+            ],
+        ),
+        "open-link" => (
+            "nit open-link <link>",
+            &[
+                P(
+                    "Opens what a link at nit's scheme names, starting nit's server when it isn't \
+                     running. Your desktop runs it for a nit:// link, so you never type this: \
+                     put nit:// in place of https:// on a page of a repository to open it in nit.",
+                ),
+                H("Links", ""),
+                Row("nit://github.com/acme/shop", "the repository's default branch"),
+                Row(
+                    "nit://github.com/acme/shop/pull/7",
+                    "a pull request's review",
+                ),
+                Row("nit://start", "only starts nit"),
             ],
         ),
         #[cfg(target_os = "macos")]

@@ -27,7 +27,7 @@ Pull requests that ask for your review are listed too. nit asks GitHub for them 
 
 ## Open a page of GitHub in nit
 
-On a Mac, put `nit://` in place of `https://` in the address of a repository's page to open it in nit:
+Put `nit://` in place of `https://` in the address of a repository's page to open it in nit:
 
 | Link | Opens |
 | --- | --- |
@@ -38,7 +38,7 @@ On a Mac, put `nit://` in place of `https://` in the address of a repository's p
 | `nit://github.com/acme/shop/compare/main...feat` | What a branch changes |
 | `nit://github.com/acme/shop/pull/7` | A pull request's review |
 
-The Open in nit bookmark, in Settings → Connections, does this from the page you're on.
+The Open in nit bookmark, in Settings → Connections, does this from the page you're on. On a Mac, nit's app opens these links. On Linux, nit's server adds nit to your applications and makes it what opens them, so they work once nit has run once. `nit uninstall` takes that away again. Windows doesn't open them yet.
 
 A pull request opens in the folder you last reviewed its repository in. Everything else, and a pull request of a repository you haven't reviewed on this computer, opens in nit's own copy of the repository: a clone that downloads only the files you read, kept in nit's data folder and brought up to date each time a link opens it. Your own folders aren't touched. A copy is for reading, so changes such as reverting a hunk or applying a suggestion are turned off there. nit removes a copy no link has opened for 30 days.
 

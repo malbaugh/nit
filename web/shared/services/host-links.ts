@@ -77,7 +77,10 @@ export function changeLink(host: HostWeb) {
   return `${host.url}/${tree}/${branch}`;
 }
 
-/** The scheme nit's Mac app opens links at (`nit`; `nit-dev` for a build of your own): none off a Mac. */
+/**
+ * The scheme nit's links open at (`nit`; `nit-dev` for a build of your own), where something opens
+ * them: nit's Mac app, or its desktop entry on Linux. None elsewhere.
+ */
 export const appScheme = (): string | null => (window as { nitApp?: string | null }).nitApp ?? null;
 
 const PULL = /^https?:\/\/([^/?#]+\/[^/?#]+\/[^/?#]+\/pull\/\d+)(?=$|[/?#])/;

@@ -79,8 +79,9 @@ function GitHub() {
 }
 
 /**
- * A bookmark that opens the GitHub page you're on in nit, through nit's Mac app
- * (`nit://github.com/…`): where there is no app, there is no row.
+ * A bookmark that opens the GitHub page you're on in nit, through what opens nit's links
+ * (`nit://github.com/…`): nit's Mac app, or its desktop entry on Linux. Where neither is, there
+ * is no row.
  */
 function OpenFromGitHub() {
   const scheme = appScheme();

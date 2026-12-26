@@ -534,19 +534,8 @@ pub fn notify_send_args(note: &Note, icon: &std::path::Path, clicks: bool) -> Ve
     args
 }
 
-/// nit's icon beside a Linux notification, written into nit's data folder once.
 #[cfg(not(target_os = "macos"))]
-const ICON: &[u8] = include_bytes!("../nit.png");
-
-/// Where `program` is on the PATH, if anywhere.
-#[cfg(not(target_os = "macos"))]
-fn on_path(program: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(program))
-            .find(|p| p.is_file())
-    })
-}
+use super::desktop_entry::on_path;
 
 /// Whether there is a session bus for the desktop's notification service to be on. Without one
 /// `notify-send` doesn't fail: it waits.
@@ -570,10 +559,7 @@ pub fn desktop(d: &std::sync::Arc<super::Daemon>) {
     let Some(send) = on_path("notify-send").filter(|_| session_bus()) else {
         return;
     };
-    let icon = nit_app::store::data_dir().join("nit.png");
-    if !icon.exists() {
-        let _ = std::fs::write(&icon, ICON);
-    }
+    let icon = super::desktop_entry::icon();
     let clicks = std::process::Command::new(&send)
         .arg("--help")
         .output()

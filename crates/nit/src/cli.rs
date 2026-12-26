@@ -101,6 +101,10 @@ enum Sub {
         #[arg(long)]
         takeover: bool,
     },
+    /// A link at nit's scheme (`nit://github.com/acme/shop/pull/7`), opened: what nit's desktop
+    /// entry runs on Linux for one.
+    #[command(name = "open-link", hide = true)]
+    OpenLink { link: String },
     /// The menu bar icon, which the server starts beside itself on a Mac.
     #[cfg(target_os = "macos")]
     #[command(hide = true)]
@@ -150,6 +154,8 @@ pub enum Cli {
         service: bool,
         takeover: bool,
     },
+    /// `nit open-link <link>`: start nit if it isn't running, and open what the link names.
+    OpenLink(String),
     #[cfg(target_os = "macos")]
     MenuBar {
         icon: bool,
@@ -243,6 +249,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, NitError> {
             install: action == "install",
         },
         Some(Sub::Daemon { service, takeover }) => Cli::Daemon { service, takeover },
+        Some(Sub::OpenLink { link }) => Cli::OpenLink(link),
         #[cfg(target_os = "macos")]
         Some(Sub::Menubar { no_icon }) => Cli::MenuBar { icon: !no_icon },
         Some(Sub::Uninstall { purge, yes }) => Cli::Uninstall { purge, yes },
@@ -398,6 +405,10 @@ mod tests {
         assert_eq!(cli(&["stop"]), Ok(Cli::Stop));
         assert_eq!(cli(&["license"]), Ok(Cli::License(License::Status)));
         assert_eq!(cli(&["notices"]), Ok(Cli::Notices));
+        assert_eq!(
+            cli(&["open-link", "nit://github.com/acme/shop"]),
+            Ok(Cli::OpenLink("nit://github.com/acme/shop".into()))
+        );
         assert_eq!(cli(&["hosts"]), Ok(Cli::Hosts { remove: false }));
         assert_eq!(cli(&["hosts", "--remove"]), Ok(Cli::Hosts { remove: true }));
         assert_eq!(cli(&["mcp"]), Ok(Cli::Mcp { repo: None }));

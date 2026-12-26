@@ -1078,6 +1078,12 @@ fn say_what_goes(i: &Install, previous: Option<&Path>, purge: bool, data: &Path,
     if crate::daemon::app_bundle::installed() {
         say(&format!("    {minus} nit's app"));
     }
+    #[cfg(not(target_os = "macos"))]
+    if crate::daemon::desktop_entry::installed() {
+        say(&format!(
+            "    {minus} nit's desktop entry, which opens nit's links"
+        ));
+    }
     if purge {
         if data.exists() {
             let what = c::dim(&format!(
@@ -1154,6 +1160,8 @@ pub async fn uninstall(flags: &[String]) -> anyhow::Result<()> {
     let _ = crate::client::remove_service().await;
     #[cfg(target_os = "macos")]
     crate::daemon::app_bundle::remove();
+    #[cfg(not(target_os = "macos"))]
+    crate::daemon::desktop_entry::remove();
     if i.kind == Kind::Brew {
         if !interactive("brew", &["uninstall", "nit"]).await {
             return Err(explained(
