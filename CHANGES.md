@@ -22,6 +22,7 @@ If you run nit on Linux, update to this one.
 - On the home page, a review's repository links to its page, and its size shows as bars.
 - Fix: the home page showed "Migration out of order" once per migration. It shows it once, with how many.
 - Fix: after Show the whole file, the name of the code you'd scrolled into could stay drawn over the file's first line.
+- Settings sections are divided by a hairline and more room, each with its line under its title.
 - Fix: a security scanner that failed showed only the last line it printed, often not why, and offered to install it. It shows its last few lines, and no Install.
 - `nit --attach` comes back after your terminal restarts, in a terminal that supports the Program Resume Protocol, once you trust nit there. Leave with q and it doesn't.
 - Fix: on Ubuntu 24.04, stopping an AI agent or a language server could close every program you had open, or leave the agent running. It now stops only what nit started.

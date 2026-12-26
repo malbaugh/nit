@@ -57,7 +57,9 @@ export function Page({
 
 /**
  * Cards under one heading. The heading is a label, the size of a row's name and a weight heavier,
- * so the page's title is the only large type on the page. Hidden when a search leaves it no row.
+ * so the page's title is the only large type on the page; its line goes under it, so it doesn't
+ * read as one more row. A hairline across the column starts every section but a page's first.
+ * Hidden when a search leaves it no row.
  */
 export function Section({
   title,
@@ -72,12 +74,12 @@ export function Section({
 }) {
   const where = use(Where);
   return (
-    <section className="mt-6 [&:not(:has([data-row]))]:hidden">
+    <section className="mt-6 not-first-of-type:mt-5 not-first-of-type:border-t not-first-of-type:border-line-soft not-first-of-type:pt-5 [&:not(:has([data-row]))]:hidden">
       {title || about ? (
-        <header className="flex min-h-9 items-center gap-3 pb-1">
-          <div className="flex min-w-0 flex-1 items-baseline gap-2">
-            {title ? <h3 className="shrink-0 text-body font-medium text-ink">{title}</h3> : null}
-            {about ? <p className="truncate text-caption text-ink-3">{about}</p> : null}
+        <header className="flex min-h-9 items-center gap-3 pb-2">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            {title ? <h3 className="text-body font-semibold text-ink">{title}</h3> : null}
+            {about ? <p className="text-caption text-pretty text-ink-3">{about}</p> : null}
           </div>
           {action}
         </header>
