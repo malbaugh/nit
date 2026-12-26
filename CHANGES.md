@@ -7,6 +7,7 @@ What each release brings, newest first. nit shows it after it updates, and befor
 If you run nit on Linux, update to this one.
 
 - `nit mcp` no longer has the old `code` tool, which took an `op` and did everything. Its own tools do the same, one job each: `review` to choose a review, `impact` for what a change can break, `diff` for what changed, `read` for a file, `symbol` for a name's definition, uses and callers, `search` for text or code by its shape, `checks` for CI and `source` for a dependency's code. Use those instead.
+- Fix: after Show the whole file, the name of the code you'd scrolled into could stay drawn over the file's first line.
 - Fix: on Ubuntu 24.04, stopping an AI agent or a language server could close every program you had open, or leave the agent running. It now stops only what nit started.
 - Fix: on Linux, nit could keep a processor busy for as long as a review was open.
 - Fix: a comment on lines could land on another line when the pull request moved and nit couldn't fetch its new commit. Now it isn't sent: it stays pending, saying why, with Fetch and try again. File comments and replies still post.

@@ -248,3 +248,20 @@ test("Settings puts the minimap and sticky scroll away, and the diff gets its sc
   await expect(pinned).toHaveCount(0);
   expect(await scrollbar()).not.toBe("none");
 });
+
+test("showing the whole file takes away the name pinned over the folded lines above the change", async ({
+  shop,
+  page,
+}) => {
+  const pay = (last: string) => `export function pay() {\n${lines(400)}  return ${last};\n}\n`;
+  await shop.review(shop.repo({ "pay.ts": pay("1") }, { "pay.ts": pay("2") }));
+  await page.goto(`${await page.evaluate(() => location.origin + location.pathname)}?file=pay.ts`);
+  const named = page.getByTitle("Go to pay");
+  await expect(named).toBeVisible();
+
+  await page.getByRole("button", { name: "More for this file" }).click();
+  await page.getByRole("menuitem", { name: /Show the whole file/ }).click();
+  await expect(newLine(page, 1)).toBeVisible();
+  // Nothing is folded above line 1, and nothing is pinned at the top of the file.
+  await expect(named).toHaveCount(0);
+});

@@ -102,9 +102,19 @@ export function StickyScope({
     const paints = new Map<number, Paint>();
     // One measurement a frame, however many scrolls and resizes ask for it.
     const measuring = new MutableDisposable();
+    const resize = new ResizeObserver(() => schedule());
+    let watched: Element | null = null;
     const measure = () => {
       measuring.clear();
-      const root = scroller.querySelector("diffs-container")?.shadowRoot;
+      const container = scroller.querySelector("diffs-container");
+      // The code itself grows when lines are expanded (one gap, or the whole file) while the
+      // scroller stays the size it was: watched too, or what was pinned stays where it was.
+      if (container && container !== watched) {
+        if (watched) resize.unobserve(watched);
+        resize.observe(container);
+        watched = container;
+      }
+      const root = container?.shadowRoot;
       const rows = root?.querySelectorAll<HTMLElement>(LINES);
       const top = scroller.getBoundingClientRect();
       const first = rows && lineAt(rows, top.top, 0);
@@ -168,7 +178,6 @@ export function StickyScope({
       if (!measuring.value) measuring.value = scheduleAtNextFrame(measure);
     };
     const scrolling = onDom(scroller, "scroll", schedule, { passive: true });
-    const resize = new ResizeObserver(schedule);
     resize.observe(scroller);
     // Lines are drawn a moment after the file is: look again once they're in.
     const settling = disposableTimeout(schedule, SETTLE_MS);
