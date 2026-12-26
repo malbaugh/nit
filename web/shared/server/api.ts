@@ -17,6 +17,7 @@ import type {
   Blame,
   CommandSettings,
   Commit,
+  CommitSize,
   ConflictChecks,
   ConflictFile,
   Conflicts,
@@ -487,13 +488,7 @@ export const api = {
   review: (hide: string[], have?: string) =>
     call<ReviewData>("GET", `/api/review?${q({ hide: hide.join(",") || undefined, have })}`),
   reviewSteps,
-  /** The review's whole patch by its fingerprint, when it was too big to come with the file list. */
-  reviewPatch: async (rev: string) => {
-    const res = await fetch(`${base}/api/review/patch?${q({ rev })}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.text();
-  },
-  /** The parts of that patch for the files at these places in its list. */
+  /** The parts of the review's patch, by its fingerprint, for the files at these places in its list: a patch too big to come with the list comes a few files at a time. */
   reviewParts: (rev: string, at: number[]) =>
     ask<(string | null)[]>(`/api/review/parts?${q({ rev, at: at.join(",") })}`),
   file: (path: string, prev?: string) =>
@@ -535,6 +530,7 @@ export const api = {
   allFiles: () => ask<string[]>("/api/files/all"),
   /** `own`: the review's commits; false when it has none and these are the branch's latest. */
   commits: () => ask<{ own: boolean; commits: Commit[] }>("/api/commits"),
+  commitSizes: () => ask<Record<string, CommitSize>>("/api/commits/sizes"),
   commitPatch: (sha: string) => ask<string>(`/api/commits/patch?${q({ sha })}`),
   blame: (path: string) => ask<Blame>(`/api/blame?${q({ path })}`),
   files: (query: string) => ask<string[]>(`/api/files?${q({ q: query })}`),

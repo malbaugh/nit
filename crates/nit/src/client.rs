@@ -146,8 +146,8 @@ async fn connect_or_start_as(service: bool) -> anyhow::Result<(Value, bool)> {
         None => {}
     }
     start(&std::env::current_exe()?, daemon_args(service))?;
-    for _ in 0..300 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..1500 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
         if let Some(h) = hello().await {
             if h["build"] == mine.as_str() {
                 return Ok((h, true));
@@ -233,15 +233,33 @@ pub async fn review(target: Option<String>, attach: bool) -> anyhow::Result<()> 
     })
     .await?;
     let _ = started;
-    let reply = open(&cwd, target.as_deref()).await?;
+    let opening = async {
+        let reply = open(&cwd, target.as_deref()).await?;
+        let r = &reply["review"];
+        // A tab that already shows this review is kept: running nit again in the same repository
+        // doesn't pile up tabs. `nit --attach` and `o` open one all the same.
+        let showing = r["showing"].as_bool().unwrap_or(false);
+        let link = r["link"].as_str().unwrap_or_default();
+        // The page loads while the diff is read and counted for the terminal.
+        let browser = async { showing || open_browser(link).await };
+        let about = json!({"cmd": "about", "id": r["id"], "behind": reply["behind"]});
+        let (opened, about) = tokio::join!(browser, answered(&about));
+        Ok::<_, anyhow::Error>((reply, about?, showing, opened))
+    };
+    let (reply, about, showing, opened) =
+        term::try_task("Opening the review", opening, |(reply, about, ..)| {
+            let base = reply["review"]["base"].as_str().unwrap_or_default();
+            match about["files"].as_u64() {
+                None | Some(0) => format!("No changes against {base} yet"),
+                Some(1) => format!("1 file changed against {base}"),
+                Some(n) => format!("{n} files changed against {base}"),
+            }
+        })
+        .await?;
     let r = &reply["review"];
     let text = |k: &str| r[k].as_str().unwrap_or_default().to_owned();
-    let count = |k: &str| usize::try_from(r[k].as_u64().unwrap_or(0)).unwrap_or(0);
+    let count = |k: &str| usize::try_from(about[k].as_u64().unwrap_or(0)).unwrap_or(0);
     let root = PathBuf::from(text("root"));
-    // A tab that already shows this review is kept: running nit again in the same repository
-    // doesn't pile up tabs. `nit --attach` and `o` open one all the same.
-    let showing = r["showing"].as_bool().unwrap_or(false);
-    let opened = showing || open_browser(&text("link")).await;
     term::banner(&term::Banner {
         title: r["title"].as_str(),
         pr: r["pr"].as_u64(),
@@ -261,7 +279,7 @@ pub async fn review(target: Option<String>, attach: bool) -> anyhow::Result<()> 
             &[],
         );
     }
-    for n in reply["notices"].as_array().into_iter().flatten() {
+    for n in about["notices"].as_array().into_iter().flatten() {
         let detail: Vec<String> = n[1]
             .as_array()
             .into_iter()
@@ -885,8 +903,18 @@ async fn post(
 }
 
 /// Asks the daemon to open the review `nit [target]` in `cwd` means.
+/// `open`, said in the terminal as it goes.
+async fn again(cwd: &Path, target: Option<&str>) -> anyhow::Result<Value> {
+    let opening = open(cwd, target);
+    term::try_task("Opening the review", opening, |_| {
+        "Opened the review".into()
+    })
+    .await
+}
+
+/// The review `target` names, opened in the daemon.
 async fn open(cwd: &Path, target: Option<&str>) -> anyhow::Result<Value> {
-    let request = json!({
+    answered(&json!({
         "cmd": "open",
         "cwd": cwd,
         "arg": target,
@@ -894,23 +922,13 @@ async fn open(cwd: &Path, target: Option<&str>) -> anyhow::Result<Value> {
         // This run's own checkout command: the server checks out, and its environment is the
         // one it was started in, not this one.
         "checkout": std::env::var("NIT_COMMANDS_CHECKOUT").ok(),
-    });
-    let reply = term::try_task("Opening the review", ask(&request), |reply| {
-        let r = &reply["review"];
-        match r["files"].as_u64() {
-            None => "Opened".into(),
-            Some(0) => format!(
-                "No changes against {} yet",
-                r["base"].as_str().unwrap_or_default()
-            ),
-            Some(n) => format!(
-                "{n} {} changed against {}",
-                if n == 1 { "file" } else { "files" },
-                r["base"].as_str().unwrap_or_default()
-            ),
-        }
-    })
-    .await?;
+    }))
+    .await
+}
+
+/// What the daemon answers, or the error it explains.
+async fn answered(request: &Value) -> anyhow::Result<Value> {
+    let reply = ask(request).await?;
     if let Some(e) = reply.get("error") {
         let s = |k: &str| e[k].as_str().map(str::to_owned);
         return Err(NitError::new(s("title").unwrap_or_default(), s("detail"), s("hint")).into());
@@ -946,7 +964,7 @@ async fn attach_to(cwd: &Path, target: Option<String>) -> anyhow::Result<()> {
         tokio::select! {
             Some(k) = pressed.recv() => match k {
                 'o' => {
-                    let to = open(cwd, target.as_deref()).await?;
+                    let to = again(cwd, target.as_deref()).await?;
                     let link = to["review"]["link"].as_str().unwrap_or_default();
                     if !open_browser(link).await {
                         print_link(link);
@@ -955,7 +973,7 @@ async fn attach_to(cwd: &Path, target: Option<String>) -> anyhow::Result<()> {
                 'r' => {
                     restart().await?;
                     // Open again, so the tab's next request finds it ready.
-                    open(cwd, target.as_deref()).await?;
+                    again(cwd, target.as_deref()).await?;
                 }
                 _ => {}
             },

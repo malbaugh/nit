@@ -9,7 +9,7 @@ import { INavigationService } from "~/modules/review/navigation-service";
 import { dayAndTime, isoOf } from "~/shared/lib/date";
 import { reasonOf } from "~/shared/server/answers";
 import { commitPatchQuery } from "~/shared/server/query";
-import type { Commit, CommitFile } from "~/shared/server/types";
+import type { CommitFile, SizedCommit } from "~/shared/server/types";
 import { IClipboardService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
@@ -31,8 +31,8 @@ export function CommitDetail({
   isOpening,
   onOpen,
 }: {
-  commit: Commit;
-  commits: readonly Commit[];
+  commit: SizedCommit;
+  commits: readonly SizedCommit[];
   isOpening: boolean;
   onOpen: () => void;
 }) {
@@ -138,9 +138,9 @@ function Files({
   later,
   scroller,
 }: {
-  commit: Commit;
+  commit: SizedCommit;
   /** Made after it: they may have changed its files again. */
-  later: readonly Commit[];
+  later: readonly SizedCommit[];
   /** The box the whole commit scrolls in: only the files in its view are drawn. */
   scroller: HTMLElement | null;
 }) {

@@ -36,11 +36,12 @@ pub(super) fn lines(file: &FileDiff) -> Lines {
                     for i in 0..c.deletions {
                         let text = file.deletion_lines.get(c.deletion_index + i as usize);
                         out.removed
-                            .push((old + i, text.cloned().unwrap_or_default()));
+                            .push((old + i, text.unwrap_or_default().to_owned()));
                     }
                     for i in 0..c.additions {
                         let text = file.addition_lines.get(c.addition_index + i as usize);
-                        out.added.push((new + i, text.cloned().unwrap_or_default()));
+                        out.added
+                            .push((new + i, text.unwrap_or_default().to_owned()));
                     }
                     old += c.deletions;
                     new += c.additions;

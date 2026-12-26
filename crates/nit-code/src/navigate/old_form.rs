@@ -55,12 +55,12 @@ pub(super) fn replacements(files: &[FileDiff]) -> Vec<Replacement> {
         for hunk in &file.hunks {
             for part in &hunk.parts {
                 let Part::Change(c) = *part else { continue };
-                let side = |lines: &[String], at: usize, n: u32| -> BTreeSet<String> {
+                let side = |lines: &crate::patch::Lines, at: usize, n: u32| -> BTreeSet<String> {
                     lines
                         .iter()
                         .skip(at)
                         .take(n as usize)
-                        .flat_map(|l| calls(l))
+                        .flat_map(calls)
                         .collect()
                 };
                 let was = side(&file.deletion_lines, c.deletion_index, c.deletions);

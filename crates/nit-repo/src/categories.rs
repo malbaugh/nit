@@ -115,12 +115,16 @@ pub fn is_source(path: &str, yours: &Yours) -> bool {
         .is_none()
 }
 
-/// Each path's attributes that .gitattributes sets, from `git check-attr -z --stdin`.
-async fn check_attr(root: &Path, paths: &[String]) -> HashMap<String, HashMap<String, String>> {
+/// Each path's attributes of `asked` that .gitattributes sets, from `git check-attr -z --stdin`.
+pub(crate) async fn check_attr(
+    root: &Path,
+    paths: &[String],
+    asked: &[&str],
+) -> HashMap<String, HashMap<String, String>> {
     let mut attrs: HashMap<String, HashMap<String, String>> = HashMap::new();
     let Ok(mut child) = crate::git::command(root)
         .args(["check-attr", "-z", "--stdin"])
-        .args(ATTRS)
+        .args(asked)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -174,6 +178,7 @@ fn generated_headers<'a>(
 ) -> Vec<&'a str> {
     let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
     let share = paths.len().div_ceil(cores).max(64);
+    let kept = crate::patch::heads(root);
     let found = |part: &[&'a str]| -> Vec<&'a str> {
         let head_of = |p: &str| match committed.get(p) {
             Some(id) => crate::git::blob_by_id(root, id).map(|mut b| {
@@ -185,7 +190,14 @@ fn generated_headers<'a>(
         part.iter()
             .copied()
             .filter(|p| {
-                GENERATED_HEADER.is_match(&head_of(p).unwrap_or_else(|| head(&root.join(p))))
+                let start = kept
+                    .as_ref()
+                    .and_then(|k| k.get(*p))
+                    .map(|b| String::from_utf8_lossy(b).into_owned());
+                let start = start
+                    .or_else(|| head_of(p))
+                    .unwrap_or_else(|| head(&root.join(p)));
+                GENERATED_HEADER.is_match(&start)
             })
             .collect()
     };
@@ -248,8 +260,13 @@ pub async fn categorize(
     }
     // A big change's heads come from git's objects (`as_committed`), worked out while git reads
     // the attributes.
-    let (attrs, committed) = tokio::join!(check_attr(root, paths), async {
-        if paths.len() < FROM_OBJECTS {
+    // Not for the files the patch just read the start of.
+    let kept = crate::patch::heads(root);
+    let unread = kept.as_ref().map_or(paths.len(), |k| {
+        paths.iter().filter(|p| !k.contains_key(p.as_str())).count()
+    });
+    let (attrs, committed) = tokio::join!(check_attr(root, paths, &ATTRS), async {
+        if unread < FROM_OBJECTS {
             HashMap::new()
         } else {
             as_committed(root).await

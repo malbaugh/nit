@@ -49,13 +49,14 @@ pub async fn rated(s: &AppState) -> Rating {
 pub(super) async fn rate_now(s: &AppState, anew: bool) -> Rating {
     // One at a time: the page and the warm-up on opening ask together.
     let _one = s.rating.lock().await;
-    let text = s.patch(false).await;
-    let rev = crate::watch::patch_hash(&text);
+    // Kept by the files' fingerprint: a rating kept for them needs no patch written.
+    let files = s.files(false).await;
+    let rev = files.rev().to_owned();
     let key = rating_key(&s.review);
     let saved = s.store.setting(&key);
     let measured = match serde_json::from_value::<Rating>(saved["measured"].clone()) {
         Ok(kept) if !anew && saved["rev"] == rev.as_str() => kept,
-        _ => work_out(s, &text).await,
+        _ => work_out(s, &files.whole().await).await,
     };
     let mut rating = measured.clone();
     rating
@@ -261,7 +262,8 @@ fn at_risk(
 }
 
 async fn work_out(s: &AppState, text: &str) -> Rating {
-    let files = patch::parse(text);
+    // The navigator's reading of the patch, shared: the impact below reads the same one.
+    let files = s.nav.diff_files(text);
     let paths = changed_paths(text);
     let categories = super::review::categorized(&s.root, &paths).await;
     let added: Vec<String> = files

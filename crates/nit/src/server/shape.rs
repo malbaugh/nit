@@ -7,10 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::review::{seen_hash, Part};
 use super::state::AppState;
-use nit_ai::coreview::FileDiffs;
-use nit_ai::guidelines::changed_paths;
 use nit_app::store::{Store, Viewed};
 use nit_app::types::FileCategory;
 
@@ -42,56 +39,57 @@ fn key(review: &str) -> String {
     format!("shape:{review}")
 }
 
-/// `shown` is the patch as the page has it and `text` the whole of it, `rev` their fingerprint.
+/// One of the largest files, as [`keep`] is given it: its path, its added and removed lines, and
+/// what a mark made on it as it is now holds.
+pub(super) struct Sized {
+    pub(super) path: String,
+    pub(super) add: u32,
+    pub(super) del: u32,
+    pub(super) seen: Vec<String>,
+}
+
+/// The places of the largest files, of each file's added and removed lines: the ones a shape keeps.
+pub(super) fn largest(sizes: &[(u32, u32)]) -> Vec<usize> {
+    let mut at: Vec<usize> = (0..sizes.len()).collect();
+    at.sort_by_key(|&i| std::cmp::Reverse(sizes[i].0 + sizes[i].1));
+    at.truncate(MOST);
+    at
+}
+
 fn shape_of(
-    shown: &str,
-    parts: &[Part],
-    text: &str,
+    files: Vec<Sized>,
+    total: usize,
     categories: &BTreeMap<String, FileCategory>,
     rev: String,
 ) -> Shape {
-    let mut largest: Vec<&Part> = parts.iter().collect();
-    largest.sort_by_key(|p| std::cmp::Reverse(p.add + p.del));
-    largest.truncate(MOST);
-    let whole = FileDiffs::new(text);
-    let files = largest
+    let files = files
         .into_iter()
-        .filter_map(|p| {
-            let part = &shown[p.at.clone()];
-            let path = changed_paths(part).into_iter().next()?;
-            let mut seen = vec![seen_hash(&path, whole.of(&path)), seen_hash(&path, part)];
-            seen.dedup();
-            Some(File {
-                add: p.add,
-                del: p.del,
-                category: categories.get(&path).copied(),
-                seen,
-                path,
-            })
+        .map(|f| File {
+            category: categories.get(&f.path).copied(),
+            add: f.add,
+            del: f.del,
+            seen: f.seen,
+            path: f.path,
         })
         .collect();
-    Shape {
-        rev,
-        total: parts.len(),
-        files,
-    }
+    Shape { rev, total, files }
 }
 
-/// Keeps the shape of the change a page was just sent, when it is not the one kept already.
+/// Whether the shape kept is of the change with this fingerprint already.
+pub(super) fn is_kept(s: &AppState, rev: &str) -> bool {
+    s.store.setting(&key(&s.review))["rev"] == rev
+}
+
+/// Keeps the shape of the change a page was just sent: its largest files ([`largest`]) of `total`.
 pub(super) fn keep(
     s: &AppState,
-    shown: &str,
-    parts: &[Part],
-    text: &str,
+    files: Vec<Sized>,
+    total: usize,
     categories: &BTreeMap<String, FileCategory>,
     rev: String,
 ) {
-    let key = key(&s.review);
-    if s.store.setting(&key)["rev"] == rev.as_str() {
-        return;
-    }
-    let shape = shape_of(shown, parts, text, categories, rev);
-    let _ = s.store.set_setting(&key, &json!(shape));
+    let shape = shape_of(files, total, categories, rev);
+    let _ = s.store.set_setting(&key(&s.review), &json!(shape));
 }
 
 /// A review's change as it was last loaded, or `None` for one not opened since nit keeps it.
@@ -155,13 +153,30 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
-    use crate::server::review::parts_of;
+    use crate::server::review::seen_hash;
+    use nit_ai::guidelines::changed_paths;
+    use nit_repo::review_patch::parts_of;
 
     const PATCH: &str = "diff --git a/a.ts b/a.ts\nindex 1..2 100644\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n\
         diff --git a/b.ts b/b.ts\nindex 3..4 100644\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1,3 @@\n-a\n+b\n+c\n+d\n";
 
     fn shape(patch: &str) -> Shape {
-        shape_of(patch, &parts_of(patch), patch, &BTreeMap::new(), "r".into())
+        let parts = parts_of(patch);
+        let sizes: Vec<(u32, u32)> = parts.iter().map(|p| (p.add, p.del)).collect();
+        let files = largest(&sizes)
+            .into_iter()
+            .map(|i| {
+                let text = &patch[parts[i].at.clone()];
+                let name = changed_paths(text).remove(0);
+                Sized {
+                    seen: vec![seen_hash(&name, text)],
+                    add: parts[i].add,
+                    del: parts[i].del,
+                    path: name,
+                }
+            })
+            .collect();
+        shape_of(files, parts.len(), &BTreeMap::new(), "r".into())
     }
 
     fn mark(path: &str, hash: Option<&str>) -> Viewed {

@@ -5,8 +5,8 @@ import { baseName } from "~/modules/review/base-service";
 import { useHeld } from "~/modules/symbols/ui/Outline";
 import { isoOf, shortWhen } from "~/shared/lib/date";
 import { reasonOf } from "~/shared/server/answers";
-import { commitPatchQuery, commitsQuery } from "~/shared/server/query";
-import type { Commit } from "~/shared/server/types";
+import { commitPatchQuery, commitSizesQuery, commitsQuery } from "~/shared/server/query";
+import type { CommitSize, SizedCommit } from "~/shared/server/types";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
@@ -15,6 +15,9 @@ import { Spinner } from "~/ui/marks";
 import { commitGraph, type GraphRow } from "../commit-graph";
 import { ChangeSize, CommitDetail } from "./CommitDetail";
 import { GraphBase, GraphCell, RefLabels } from "./GraphCell";
+
+/** A commit listed after the sizes were read: they are on their way. */
+const UNSIZED: CommitSize = { add: 0, del: 0, files: [] };
 
 /** How long the commit read before stays while the one picked comes in. */
 const HELD_MS = 200;
@@ -28,22 +31,28 @@ export function Commits() {
   const rev = useStore((s) => s.rev);
   const base = baseName(useStore((s) => s.data?.base ?? ""));
   const picked = useStore((s) => s.pickedCommit);
-  const { data, error } = useQuery(commitsQuery(rev));
+  const listed = useQuery(commitsQuery(rev));
+  const sizes = useQuery(commitSizesQuery(rev));
+  // Drawn with what each changed, so no row fills in after it shows.
+  const data = sizes.data && listed.data;
+  const error = listed.error ?? sizes.error;
   const notifications = useService(INotificationService);
   const { opening, open } = useOpenOther((why, sha, again) =>
     notifications.error(`${sha.slice(0, 7)} didn't open`, { why, again }),
   );
   const list = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLElement>(null);
-  const commits = data?.commits ?? [];
+  const commits: SizedCommit[] = data?.commits.map((c) => ({ ...UNSIZED, ...c, ...sizes.data?.[c.sha] })) ?? [];
   const most = Math.max(1, ...commits.map((c) => c.add + c.del));
   const graph = commitGraph(commits);
   const hasAuthors = new Set(commits.map((c) => c.author)).size > 1;
   const current = commits.find((c) => c.sha === picked) ?? commits[0];
   // The last one read stays until the one you picked can be drawn with its files: they come in as one.
   const patch = useQuery({ ...commitPatchQuery(current?.sha ?? ""), enabled: !!current });
-  const read = useHeld(patch.isPending ? null : (current ?? null), HELD_MS) ?? current;
+  // Its id is held, not the commit: that is a new object each time the list is put together.
   const shown = current?.sha;
+  const held = useHeld(patch.isPending ? null : (shown ?? null), HELD_MS);
+  const read = commits.find((c) => c.sha === held) ?? current;
 
   // Picked from elsewhere (a line's history, a parent), its row can be out of sight.
   useEffect(() => {
@@ -145,7 +154,7 @@ function Row({
   onPick,
   onOpen,
 }: {
-  commit: Commit;
+  commit: SizedCommit;
   graph: GraphRow;
   lanes: number;
   most: number;

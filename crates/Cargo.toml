@@ -79,7 +79,7 @@ toml = "0.9"
 toml_edit = "0.25"
 # Reading repositories in-process (HEAD, refs, ancestry, merge bases); the git program still does
 # everything that talks to a remote or changes a checkout. MIT OR Apache-2.0; only what is used.
-gix = { version = "0.90", default-features = false, features = ["revision", "sha1", "pack-cache-lru-dynamic"] }
+gix = { version = "0.90", default-features = false, features = ["revision", "sha1", "pack-cache-lru-dynamic", "parallel"] }
 rust-embed = { version = "8", features = ["include-exclude"] }
 sha1 = "0.10"
 sha2 = "0.10"

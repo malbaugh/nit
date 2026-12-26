@@ -243,7 +243,8 @@ async fn pass(s: &Shared, known: &mut Known, afresh: bool) -> Result<(), MarksEr
     if marks.merge_base.as_deref() != Some(&*s.merge_base()) {
         return Ok(());
     }
-    let patch = s.patch(false).await;
+    let files = s.files(false).await;
+    let patch = files.whole().await;
     // The pull request's commit isn't here yet: nothing here is its version.
     let Some(unlike) = git::unlike(&s.root, &marks.head).await else {
         return Ok(());
@@ -252,7 +253,7 @@ async fn pass(s: &Shared, known: &mut Known, afresh: bool) -> Result<(), MarksEr
     // As the page last showed it, when that was this patch.
     let shown = lock(&s.sorted)
         .as_ref()
-        .and_then(|k| k.shown_of(&patch))
+        .and_then(|k| k.shown_of(&files, &patch))
         .unwrap_or_else(|| Arc::clone(&patch));
     let mut agreed = Agreed::load(s, marks);
     let before = agreed.clone();

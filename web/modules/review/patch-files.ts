@@ -62,10 +62,10 @@ export function patchParts(patch: string): (PatchFile & { text: string })[] {
 /**
  * A review's files, as Pierre's `parsePatchFiles` reads them, from the server's list of their parts:
  * each file's header is read up front and its hunks the first time something reads them (the whole
- * patch of a 100,000-file review took 1.5 s to parse). A small patch comes with the list. A big
- * one's parts come apart (`add`, `addWhole`): the file shown first, then the whole patch. A file
- * read before its part came reads as its header alone, and is made again once it is in (`arrived`),
- * so what drew it draws it again.
+ * patch of a 100,000-file review took 1.5 s to parse). A small patch comes with the list (`addWhole`).
+ * A big one's parts come a few at a time (`add`), as their files are about to be shown. A file read
+ * before its part came reads as its header alone, and is made again once it is in (`arrived`), so
+ * what drew it draws it again.
  */
 export class PatchParts {
   /** The files, in the patch's order. */

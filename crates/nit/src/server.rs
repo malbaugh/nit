@@ -63,7 +63,6 @@ pub async fn timed<T>(path: &str, answer: impl Future<Output = T>) -> T {
 pub fn router(state: Shared) -> Router {
     Router::new()
         .route("/api/review", get(review::review))
-        .route("/api/review/patch", get(review::patch))
         .route("/api/review/parts", get(review::patch_parts))
         .route("/api/viewed-text", get(review::viewed_text))
         .route("/api/file", get(review::file))
@@ -83,6 +82,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/files", get(code::files))
         .route("/api/files/all", get(code::all_files))
         .route("/api/commits", get(code::commits))
+        .route("/api/commits/sizes", get(code::commit_sizes))
         .route("/api/commits/patch", get(code::commit_patch))
         .route("/api/blame", get(code::blame))
         .route("/api/token-diff", get(code::token_diff))

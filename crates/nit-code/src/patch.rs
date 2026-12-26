@@ -1,7 +1,7 @@
 //! The review's patch read the way the page reads it (`parsePatchFiles` in `@pierre/diffs`), so
 //! hunk and change indexes here are the page's: the page asks for noise by those indexes.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
@@ -22,8 +22,58 @@ pub struct FileDiff {
     pub kind: Kind,
     pub hunks: Vec<Hunk>,
     /// The lines the hunks show of each side, in order, without line ends.
-    pub addition_lines: Vec<String>,
-    pub deletion_lines: Vec<String>,
+    pub addition_lines: Lines,
+    pub deletion_lines: Lines,
+}
+
+/// One side's lines of a file's hunks, kept as places in the patch they were read from: a 50 MB
+/// patch is two million lines, and a copy of each was ten times the patch.
+#[derive(Debug, Clone, Default)]
+pub struct Lines {
+    text: Option<Arc<String>>,
+    /// Where the file's part starts in `text`: the spans count from it.
+    base: usize,
+    spans: Vec<(u32, u32)>,
+}
+
+impl Lines {
+    #[must_use]
+    pub fn get(&self, i: usize) -> Option<&str> {
+        let (start, end) = *self.spans.get(i)?;
+        let text = self.text.as_deref()?;
+        text.get(self.base + start as usize..self.base + end as usize)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        (0..self.spans.len()).map(|i| self.get(i).unwrap_or_default())
+    }
+
+    fn in_part(text: &Arc<String>, base: usize) -> Self {
+        Self {
+            text: Some(Arc::clone(text)),
+            base,
+            spans: Vec::new(),
+        }
+    }
+
+    /// Adds the line at `start..end` of the part.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a file's part is under 4 GB"
+    )]
+    fn push(&mut self, start: usize, end: usize) {
+        self.spans.push((start as u32, end as u32));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -63,15 +113,27 @@ pub fn split_before<'a>(text: &'a str, prefix: &str) -> Vec<&'a str> {
 
 /// The files of a git patch. Plain unified diffs (no `diff --git`) read as none: nit's patch is
 /// always git's.
+#[must_use]
 pub fn parse(patch: &str) -> Vec<FileDiff> {
+    parse_shared(&Arc::new(patch.to_owned()))
+}
+
+/// [`parse`], the files' lines kept as places in `patch` rather than copies of them.
+#[must_use]
+pub fn parse_shared(patch: &Arc<String>) -> Vec<FileDiff> {
     if !(patch.starts_with("diff --git") || patch.contains("\ndiff --git")) {
         return Vec::new();
     }
     split_before(patch, "diff --git")
         .into_iter()
         .filter(|part| part.starts_with("diff --git"))
-        .filter_map(file)
+        .filter_map(|part| file(patch, part))
         .collect()
+}
+
+/// Where `inner`, a slice of `outer`, starts in it.
+fn offset_in(outer: &str, inner: &str) -> usize {
+    inner.as_ptr() as usize - outer.as_ptr() as usize
 }
 
 /// Line numbers changed on each side: added lines (new side) and removed lines (old side).
@@ -104,7 +166,8 @@ static GIT_HEADER: LazyLock<Option<Regex>> = LazyLock::new(|| {
 static FILENAME_HEADER: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^(---|\+\+\+)\s+([^\t\r\n]+)").ok());
 
-fn file(part: &str) -> Option<FileDiff> {
+fn file(patch: &Arc<String>, part: &str) -> Option<FileDiff> {
+    let base = offset_in(patch, part);
     let mut file: Option<FileDiff> = None;
     // A patch has only the hunks' lines, so indexes run on across hunks.
     let (mut deletion_index, mut addition_index) = (0, 0);
@@ -113,7 +176,10 @@ fn file(part: &str) -> Option<FileDiff> {
         let header = lines.first().and_then(|l| hunk_header(l));
         let Some(h) = header.filter(|_| file.is_some()) else {
             if file.is_none() {
-                file = Some(header_of(&lines));
+                let mut f = header_of(&lines);
+                f.addition_lines = Lines::in_part(patch, base);
+                f.deletion_lines = Lines::in_part(patch, base);
+                file = Some(f);
             }
             continue;
         };
@@ -139,13 +205,14 @@ fn file(part: &str) -> Option<FileDiff> {
             {
                 break;
             }
-            let line = || raw[1..].trim_end_matches('\n').to_owned();
+            let start = offset_in(part, raw) + 1;
+            let end = start + raw[1..].trim_end_matches('\n').len();
             match raw.as_bytes().first() {
                 Some(b'+') => {
                     change(&mut hunk.parts, deletion_index, addition_index, |c| {
                         c.additions += 1;
                     });
-                    f.addition_lines.push(line());
+                    f.addition_lines.push(start, end);
                     addition_index += 1;
                     added += 1;
                 }
@@ -153,7 +220,7 @@ fn file(part: &str) -> Option<FileDiff> {
                     change(&mut hunk.parts, deletion_index, addition_index, |c| {
                         c.deletions += 1;
                     });
-                    f.deletion_lines.push(line());
+                    f.deletion_lines.push(start, end);
                     deletion_index += 1;
                     deleted += 1;
                 }
@@ -163,8 +230,8 @@ fn file(part: &str) -> Option<FileDiff> {
                     } else {
                         hunk.parts.push(Part::Context(1));
                     }
-                    f.addition_lines.push(line());
-                    f.deletion_lines.push(line());
+                    f.addition_lines.push(start, end);
+                    f.deletion_lines.push(start, end);
                     addition_index += 1;
                     deletion_index += 1;
                     added += 1;
@@ -225,8 +292,8 @@ fn header_of(lines: &[&str]) -> FileDiff {
         prev_name: None,
         kind: Kind::Change,
         hunks: Vec::new(),
-        addition_lines: Vec::new(),
-        deletion_lines: Vec::new(),
+        addition_lines: Lines::default(),
+        deletion_lines: Lines::default(),
     };
     for line in lines {
         if line.starts_with("diff --git") {
@@ -385,12 +452,12 @@ fn realign_block(file: &FileDiff, c: Change) -> Option<Vec<Change>> {
     if pairs == 0 || surplus == 0 || pairs * (surplus + 1) > 4096 {
         return None;
     }
-    let stripped = |lines: &[String], from: usize, n: usize| -> Vec<Vec<u16>> {
+    let stripped = |lines: &Lines, from: usize, n: usize| -> Vec<Vec<u16>> {
         (from..from + n)
             .map(|i| {
                 lines
                     .get(i)
-                    .map_or("", String::as_str)
+                    .unwrap_or_default()
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .collect::<String>()

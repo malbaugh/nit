@@ -33,8 +33,6 @@ memchr.workspace = true
 # The working tree's file events (`watch.rs`): the versions fff-search and ast-grep already
 # build into nit, so nothing new is compiled in. Before rc.6 starting a watch could hang on
 # macOS; from rc.9 on fff-search doesn't build.
-notify = "=9.0.0-rc.8"
-ignore = "0.4"
 gix.workspace = true
 anyhow.workspace = true
 futures-util.workspace = true

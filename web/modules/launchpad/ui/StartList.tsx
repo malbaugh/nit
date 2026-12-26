@@ -5,7 +5,7 @@ import { baseName, UNCOMMITTED } from "~/modules/review/base-service";
 import { IReviewService } from "~/modules/review/review-service";
 import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
-import { basesQuery, commitsQuery, waitingQuery } from "~/shared/server/query";
+import { basesQuery, commitSizesQuery, commitsQuery, waitingQuery } from "~/shared/server/query";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
@@ -37,6 +37,7 @@ export function StartList() {
   const stale = useStore((s) => s.stale);
   const bases = useQuery(basesQuery);
   const commits = useQuery(commitsQuery(rev));
+  const sizes = useQuery(commitSizesQuery(rev));
   const waiting = useQuery(waitingQuery);
   const [typed, setTyped] = useState("");
   const [at, setAt] = useState(0);
@@ -51,10 +52,10 @@ export function StartList() {
     if (stale) void review.refreshFromCode();
   }, [stale, review]);
 
-  // Both are read from this clone: drawn together, so no group pushes another down.
-  const isRead = !bases.isPending && !commits.isPending;
+  // All read from this clone: drawn together, so no group pushes another down.
+  const isRead = !bases.isPending && !commits.isPending && !sizes.isPending;
   const here = (waiting.data?.pullRequests ?? []).filter((pr) => repo?.endsWith(`/${pr.repo}`));
-  const all = isRead && bases.data ? startChoices(bases.data, commits.data?.commits ?? [], here) : [];
+  const all = isRead && bases.data ? startChoices(bases.data, commits.data?.commits ?? [], sizes.data ?? {}, here) : [];
   const { list, marks } = findChoices(all, typed);
   const { opening, open } = useOpenOther((why, target, again) => {
     const row = all.find((c) => c.target === target);

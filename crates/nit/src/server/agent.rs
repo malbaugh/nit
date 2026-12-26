@@ -256,9 +256,10 @@ pub(super) async fn apply(State(s): State<Arc<AppState>>, Json(body): Json<Value
         }
     }
     let guidelines = load_guidelines(&s.root, &s.base, &paths).await;
-    let patch = s.patch(false).await;
+    let files = s.files(false).await;
+    let patch = files.whole().await;
     // What the pass leaves is nit's own change, once it is over (`watch.rs`).
-    *lock(&s.pass_from) = Some(crate::watch::patch_hash(&patch));
+    *lock(&s.pass_from) = Some(files.rev().to_owned());
     let tools = Toolset {
         patch: Some(patch),
         guidelines: Some(guidelines.clone()),
@@ -632,7 +633,7 @@ pub(super) async fn ask(State(s): State<Arc<AppState>>, Json(b): Json<Value>) ->
         Side::Additions => git::read_working(&s.root, path).await,
         Side::Deletions => {
             // A renamed file's removed lines are at its old path.
-            let files = nit_code::patch::parse(&whole);
+            let files = s.nav.diff_files(&whole);
             let old = files
                 .iter()
                 .find(|f| f.name == path)

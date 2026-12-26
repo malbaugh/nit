@@ -60,7 +60,7 @@ pub(super) async fn intel_status(State(s): State<Shared>, Query(query): Q) -> Ap
     // Settings lists every server nit has (`all=1`); the outline's popover, this repository's.
     let all = q(&query, "all") == "1";
     let own = own_extensions(&s.root).await;
-    let changed = changed_paths(&s.patch(false).await);
+    let changed = s.changed_paths().await;
     let problem = packages::problem(&s.root, &changed);
     for server in &s.intel.now() {
         let enabled = on.iter().any(|id| id == server.id());
@@ -221,12 +221,12 @@ const TYPESCRIPT: &str = "typescript";
 /// or the main clone's while the review changes them), when that server answers for `path`.
 pub(super) async fn packages_for(s: &AppState, path: &str) -> Option<Problem> {
     s.server_for(path).await.filter(|l| l.id() == TYPESCRIPT)?;
-    packages::problem(&s.root, &changed_paths(&s.patch(false).await))
+    packages::problem(&s.root, &s.changed_paths().await)
 }
 
 /// Installs the checkout's own packages, then restarts the TypeScript server to read them.
 pub(super) async fn install_packages(State(s): State<Shared>) -> ApiResult {
-    let Some(problem) = packages::problem(&s.root, &changed_paths(&s.patch(false).await)) else {
+    let Some(problem) = packages::problem(&s.root, &s.changed_paths().await) else {
         return ok(json!({"installed": true}));
     };
     packages::install(&s.root, &problem.install)
@@ -323,7 +323,7 @@ pub(super) async fn introduced_route(State(s): State<Shared>) -> ApiResult {
 /// aren't installed, or most errors are unresolved imports); `notes` for servers loading or off.
 pub(crate) async fn introduced(s: &AppState) -> Value {
     let patch = s.patch(false).await;
-    let files = nit_code::patch::parse(&patch);
+    let files = s.nav.diff_files(&patch);
     let changed = changed_paths(&patch);
     // Judged first, before anything starts: without its packages a checkout's errors are the
     // setup's, and an answer from them would blame the author.

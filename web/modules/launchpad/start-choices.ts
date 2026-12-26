@@ -1,6 +1,6 @@
 import { msOf } from "~/shared/lib/date";
 import type { WaitingPullRequest } from "~/shared/server/api";
-import type { Bases, Commit } from "~/shared/server/types";
+import type { Bases, Commit, CommitSize } from "~/shared/server/types";
 import { fuzzyMatch } from "~/ui/fuzzy-match";
 
 /** Something to review from here. `target` is what nit opens it by: a branch, a commit or a number. */
@@ -11,7 +11,7 @@ export type Choice = {
   /** What it says of itself: a branch's last commit, a commit's or a pull request's title. */
   title: string;
   at: number;
-  change?: { add: number; del: number };
+  change?: Pick<CommitSize, "add" | "del">;
 };
 
 /** How many of each group show before anything is typed: every group stays in view. */
@@ -26,7 +26,12 @@ function branchesOf(bases: Bases) {
 }
 
 /** Everything there is to review in this repository, by group. */
-export function startChoices(bases: Bases, commits: readonly Commit[], waiting: readonly WaitingPullRequest[]) {
+export function startChoices(
+  bases: Bases,
+  commits: readonly Commit[],
+  sizes: Readonly<Record<string, CommitSize>>,
+  waiting: readonly WaitingPullRequest[],
+) {
   return [
     ...branchesOf(bases).map(
       (b): Choice => ({ target: b.name, group: "Branches", name: b.name, title: b.subject, at: b.at }),
@@ -38,7 +43,7 @@ export function startChoices(bases: Bases, commits: readonly Commit[], waiting: 
         name: c.sha.slice(0, 7),
         title: c.subject,
         at: c.at,
-        change: { add: c.add, del: c.del },
+        change: sizes[c.sha],
       }),
     ),
     ...waiting.map(

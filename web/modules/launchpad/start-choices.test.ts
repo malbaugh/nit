@@ -19,11 +19,9 @@ const commits = Array.from({ length: 9 }, (_, i) => ({
   sha: `${i}`.repeat(40),
   subject: i === 8 ? "Round the total" : `Step ${i}`,
   at: i,
-  add: 1,
-  del: 0,
 })) as unknown as Commit[];
 const waiting = [{ number: 12, title: "Refunds", updatedAt: "2026-12-25T00:00:00Z" }] as WaitingPullRequest[];
-const all = startChoices(bases, commits, waiting);
+const all = startChoices(bases, commits, { [commits[0].sha]: { add: 1, del: 0, files: [] } }, waiting);
 
 test("a branch is listed once, and one with nothing to review not at all", () => {
   expect(all.filter((c) => c.group === "Branches").map((c) => c.name)).toEqual(["fix/tax", "origin/spike"]);
@@ -36,6 +34,11 @@ test("nothing typed lists the first few of every group", () => {
     ...["0000000", "1111111", "2222222", "3333333", "4444444"],
     "#12",
   ]);
+});
+
+test("a commit says how much it changed once that is read", () => {
+  const latest = all.filter((c) => c.group === "Latest commits");
+  expect(latest.slice(0, 2).map((c) => c.change)).toMatchObject([{ add: 1, del: 0 }, undefined]);
 });
 
 test("typing finds past the first few, by name or by what it says", () => {

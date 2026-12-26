@@ -1,12 +1,16 @@
-//! git: read in-process with gix where a read is frequent (a file at a commit, the origin, HEAD),
-//! and run as a child process for everything else: the patch, which must be exactly git's, and
-//! anything that changes the checkout or talks to a remote.
+//! git: read in-process with gix where a read is frequent (a file at a commit, the origin, HEAD,
+//! the review's patch, see [`crate::patch`]), and run as a child process for everything else:
+//! the list of changed files and their renames, anything that changes the checkout or talks to a
+//! remote.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+
+use crate::patch::Owned;
+use crate::review_patch::{Piece, ReviewPatch, Row, Writer};
 
 use futures_util::StreamExt;
 use sha1::{Digest, Sha1};
@@ -80,7 +84,7 @@ where
 /// 10 ms or more to start git.
 // Opened per read: keeping it open needs gix's "parallel" feature (its handle isn't
 // Send without it), worth it only if these reads show up in a profile.
-fn repo(root: &Path) -> Option<gix::Repository> {
+pub(crate) fn repo(root: &Path) -> Option<gix::Repository> {
     gix::open(root).ok()
 }
 
@@ -484,8 +488,9 @@ const UNTRACKED_AT_ONCE: usize = 16;
 /// settings are for the diffs you read. A patch nit parses always names its files `a/` and
 /// `b/`, keeps a blank context line's space, shows a submodule as its commit, and holds the
 /// file's own lines (no external program, no text conversion), so a line in it is a line of
-/// the file. A name is written as it is, not quoted for its letters outside ASCII.
-pub(crate) const PATCH: [&str; 20] = [
+/// the file. A name is written as it is, not quoted for its letters outside ASCII. Lines are
+/// matched by the histogram algorithm, as nit's own patches are ([`crate::patch`]).
+pub(crate) const PATCH: [&str; 21] = [
     "-c",
     "core.quotePath=false",
     "-c",
@@ -506,6 +511,7 @@ pub(crate) const PATCH: [&str; 20] = [
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
+    "--histogram",
 ];
 
 /// An untracked file as a patch: one that adds it, or, when the commits under review deleted a
@@ -531,12 +537,352 @@ async fn added_file(
     .await
 }
 
-/// `git diff <args>` for the tracked files, `args` ending with the base. When the checkout holds
-/// nothing HEAD doesn't, that is HEAD's tree against the base's: git compares two trees in time
-/// linear in the files, where its working-tree diff slows faster than the files grow (8 s
-/// against 2.4 s for 100,000 changed files), and a big one is split by folder across runs on
-/// every core (0.3 s). A checkout with changes of its own is read as before.
-async fn tracked_patch(root: &Path, args: &[&str]) -> Vec<u8> {
+/// Each untracked file with its part as git writes it against nothing, written here on every
+/// core ([`crate::patch::write_added`]), or `None` for git to write.
+async fn added_files(root: &Path, files: Vec<String>) -> Vec<(String, Option<Vec<u8>>)> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let mut attributes =
+        crate::categories::check_attr(root, &files, &crate::patch::ADDED_ATTRIBUTES).await;
+    let asked: Vec<(String, HashMap<String, String>)> = files
+        .into_iter()
+        .map(|f| {
+            let a = attributes.remove(&f).unwrap_or_default();
+            (f, a)
+        })
+        .collect();
+    let names: Vec<String> = asked.iter().map(|(f, _)| f.clone()).collect();
+    let at = root.to_owned();
+    let parts = tokio::task::spawn_blocking(move || {
+        crate::patch::how(&at).map(|how| crate::patch::write_added(&at, &how, &asked))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| vec![None; names.len()]);
+    names.into_iter().zip(parts).collect()
+}
+
+/// The patch of the tracked files, `args` ending with the base: git lists the files and pairs
+/// renames, and nit writes each file's part from git's objects on every core ([`crate::patch`]).
+/// git writes what nit can't, in two runs for all of those files; and the whole patch when that
+/// is most of it, or when whitespace is left out (`-w`).
+#[cfg(test)]
+pub(crate) async fn tracked_patch(root: &Path, args: &[&str]) -> Vec<u8> {
+    let (pieces, writer) = tracked_files(root, args, own_by_git(root)).await;
+    let files = Arc::new(ReviewPatch::new(pieces, writer));
+    files.whole().await.as_bytes().to_vec()
+}
+
+/// The tracked files' parts as [`tracked_patch`] writes them, each of nit's left to be written
+/// when asked for ([`ReviewPatch`]), with how to write them.
+async fn tracked_files(
+    root: &Path,
+    args: &[&str],
+    own: impl std::future::Future<Output = Option<Vec<u8>>>,
+) -> (Vec<Piece>, Option<Writer>) {
+    let whole = |text: Vec<u8>| {
+        (
+            ReviewPatch::of_text(&String::from_utf8_lossy(&text)).into_pieces(),
+            None,
+        )
+    };
+    if args.contains(&"-w") {
+        return whole(by_git(root, args).await);
+    }
+    let base = args.last().copied().unwrap_or_default();
+    let Some((full, short)) = listings(root, base, own).await else {
+        return whole(by_git(root, args).await);
+    };
+    let (raw, short) = (Arc::new(full), Arc::new(short));
+    let Some(paths) = crate::patch::listed(&raw).map(|entries| {
+        let mut paths: Vec<String> = entries
+            .iter()
+            .flat_map(|e| [e.from.to_owned(), e.to.to_owned()])
+            .collect();
+        paths.dedup();
+        paths
+    }) else {
+        return whole(by_git(root, args).await);
+    };
+    let drivers: Arc<crate::patch::Drivers> = Arc::new(
+        crate::categories::check_attr(root, &paths, &["diff"])
+            .await
+            .into_iter()
+            .filter_map(|(path, mut attrs)| Some((path, attrs.remove("diff")?)))
+            .collect(),
+    );
+    let (written, abbrev, from, with) = (
+        Arc::clone(&raw),
+        Arc::clone(&short),
+        root.to_owned(),
+        Arc::clone(&drivers),
+    );
+    // Each part the last list didn't have written on every core and let go: what the list shows
+    // of it is kept, for this list and the next.
+    let Ok(Some((how, owned, listed))) = tokio::task::spawn_blocking(move || {
+        let mut entries = crate::patch::listed(&written)?;
+        crate::patch::abbreviated(&mut entries, &abbrev)?;
+        let how = crate::patch::how(&from)?;
+        let listed: Vec<_> = rows_of(&from, &how, &entries, &with)
+            .into_iter()
+            .map(|row| row.map(|row| row.piece()))
+            .collect();
+        let owned: Vec<Owned> = entries.iter().map(Owned::of).collect();
+        Some((how, owned, listed))
+    })
+    .await
+    else {
+        return whole(by_git(root, args).await);
+    };
+    let Some(entries) = crate::patch::listed(&raw) else {
+        return whole(by_git(root, args).await);
+    };
+    let left: Vec<&crate::patch::Entry<'_>> = entries
+        .iter()
+        .zip(&listed)
+        .filter(|(_, p)| p.as_ref().is_none_or(Option::is_none))
+        .map(|(e, _)| e)
+        .collect();
+    if left.len() > GIT_WRITES {
+        return whole(by_git(root, args).await);
+    }
+    let Some(mut by_header) = written_by_git(root, args, &left).await else {
+        return whole(by_git(root, args).await);
+    };
+    let mut pieces = Vec::with_capacity(entries.len());
+    for ((entry, owned), listed) in entries.iter().zip(owned).zip(listed) {
+        if let Some(Some(listed)) = listed {
+            pieces.push(ReviewPatch::lazy(owned, listed));
+        } else {
+            // Nothing for a file only touched: git lists it, and finds no change in it.
+            let header = format!("diff --git a/{} b/{}", entry.from, entry.to);
+            if let Some(part) = by_header.remove(header.as_bytes()) {
+                pieces.extend(Piece::written(&String::from_utf8_lossy(&part)));
+            }
+        }
+    }
+    let writer = Writer {
+        root: root.to_owned(),
+        how,
+        drivers,
+    };
+    (pieces, Some(writer))
+}
+
+/// The range's files against the working tree, `--raw -z -M` with whole ids and with git's
+/// abbreviations, or `None` when git fails.
+/// The row of each entry, from the rows `root`'s last list kept where an entry is
+/// written from the same objects, ways and drivers, and written on every core where it isn't:
+/// `None` for an entry git must write. Keeps these rows, and the starts of their files, for the
+/// next list.
+fn rows_of(
+    root: &Path,
+    how: &crate::patch::How,
+    entries: &[crate::patch::Entry<'_>],
+    drivers: &crate::patch::Drivers,
+) -> Vec<Option<Row>> {
+    let keys: Vec<String> = entries
+        .iter()
+        .map(|e| crate::review_patch::row_key(how, e, drivers))
+        .collect();
+    let kept = crate::review_patch::kept_rows(root);
+    let fresh = crate::patch::write_each(
+        root,
+        how,
+        entries,
+        drivers,
+        |part| ReviewPatch::listed(&part),
+        |i| !kept.contains_key(&keys[i]),
+    );
+    let rows: Vec<Option<Row>> = keys
+        .iter()
+        .zip(fresh)
+        .map(|(key, fresh)| match kept.get(key) {
+            Some(row) => Some(row.clone()),
+            None => fresh.map(|(piece, start)| Row::new(piece, start)),
+        })
+        .collect();
+    crate::patch::keep_heads(root, rows.iter().flatten().filter_map(Row::start).collect());
+    crate::review_patch::keep_rows(
+        root,
+        keys.into_iter()
+            .zip(&rows)
+            .filter_map(|(key, row)| Some((key, row.clone()?)))
+            .collect(),
+    );
+    rows
+}
+
+/// The range's listings against the working tree, with `own`: what the checkout changes against
+/// HEAD ([`own_by_git`]), read meanwhile.
+async fn listings(
+    root: &Path,
+    base: &str,
+    own: impl std::future::Future<Output = Option<Vec<u8>>>,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    // HEAD's tree against the base's, read from git's objects, and what the checkout changes:
+    // together, the range against the working tree, where a file the checkout changed is listed
+    // without an id, for git to write. Each listing twice, with whole ids to read and with git's
+    // abbreviations.
+    let listing = |compared: &[&str], whole: bool| {
+        let mut asked = vec!["diff", "--no-ext-diff", "--raw", "-z", "-M"];
+        if whole {
+            asked.push("--no-abbrev");
+        }
+        asked.extend(compared);
+        let asked: Vec<String> = asked.into_iter().map(str::to_owned).collect();
+        async move {
+            run(root, asked)
+                .await
+                .filter(|o| o.status.success())
+                .map(|o| o.stdout)
+        }
+    };
+    let committed = async {
+        // Two commits' trees list the same each time: kept until HEAD or the base moves.
+        let (r, b) = (root.to_owned(), base.to_owned());
+        let key = tokio::task::spawn_blocking(move || {
+            with_repo(&r, |r| {
+                let head = r.head_id().ok()?.detach();
+                let base = r.rev_parse_single(b.as_str()).ok()?.detach();
+                Some(format!("{base} {head}"))
+            })
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(kept) = key.as_deref().and_then(|key| committed_listing(root, key)) {
+            return (Some(kept.0), Some(kept.1));
+        }
+        let (full, short) = tokio::join!(
+            listing(&[base, "HEAD"], true),
+            listing(&[base, "HEAD"], false)
+        );
+        if let (Some(key), Some(full), Some(short)) = (key, &full, &short) {
+            keep_committed_listing(root, key, full, short);
+        }
+        (full, short)
+    };
+    let (own, (full, short)) = tokio::join!(own, committed);
+    let own = own?;
+    let joined = match (&full, &short) {
+        (Some(full), Some(short)) if !own.is_empty() => {
+            crate::patch::with_checkout(full, short, &own)
+        }
+        _ => None,
+    };
+    let (full, short) = match joined {
+        Some((full, short)) => (Some(full), Some(short)),
+        None if own.is_empty() => (full, short),
+        // The checkout adds, deletes or renames: git lists the range against it.
+        None => tokio::join!(listing(&[base], true), listing(&[base], false)),
+    };
+    Some((full?, short?))
+}
+
+/// What the checkout changes against HEAD, as git lists it: `diff --raw -z --no-abbrev HEAD`.
+async fn own_by_git(root: &Path) -> Option<Vec<u8>> {
+    run(
+        root,
+        [
+            "diff",
+            "--no-ext-diff",
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "HEAD",
+        ],
+    )
+    .await
+    .filter(|o| o.status.success())
+    .map(|o| o.stdout)
+}
+
+/// Each repository's last listings of two commits' trees (whole ids, then git's abbreviations),
+/// by the two commits.
+type Committed = (String, Vec<u8>, Vec<u8>);
+static COMMITTED: LazyLock<std::sync::Mutex<HashMap<PathBuf, Committed>>> =
+    LazyLock::new(Default::default);
+
+fn committed_listing(root: &Path, key: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let kept = COMMITTED.lock().ok()?;
+    let (at, full, short) = kept.get(root)?;
+    (at == key).then(|| (full.clone(), short.clone()))
+}
+
+fn keep_committed_listing(root: &Path, key: String, full: &[u8], short: &[u8]) {
+    if let Ok(mut kept) = COMMITTED.lock() {
+        kept.insert(root.to_owned(), (key, full.to_vec(), short.to_vec()));
+    }
+}
+
+/// The most files git writes for nit in runs given their names: beyond, it writes the patch.
+const GIT_WRITES: usize = 2_000;
+
+/// git's parts for `left`, by each part's first line: renames in a run of their own, so git pairs
+/// them as the listing did, and the rest with renames off. `None` when git fails, or writes a
+/// part under a first line the listing has no file for (a name it quotes).
+async fn written_by_git(
+    root: &Path,
+    args: &[&str],
+    left: &[&crate::patch::Entry<'_>],
+) -> Option<HashMap<Vec<u8>, Vec<u8>>> {
+    let (pairs, singles): (Vec<_>, Vec<_>) = left.iter().partition(|e| e.status == b'R');
+    let run_for = |extra: &'static str, paths: Vec<&str>| {
+        let mut asked: Vec<&str> = args.iter().copied().filter(|a| *a != "-M").collect();
+        let at = asked.len().saturating_sub(1);
+        asked.insert(at, extra);
+        asked.push("--");
+        asked.extend(paths);
+        let asked: Vec<String> = asked.into_iter().map(str::to_owned).collect();
+        async move {
+            if asked.last().is_some_and(|a| a == "--") {
+                return Some(Vec::new());
+            }
+            run(root, asked)
+                .await
+                .filter(|o| o.status.success())
+                .map(|o| o.stdout)
+        }
+    };
+    let paired = run_for(
+        "-M",
+        pairs
+            .iter()
+            .flat_map(|e: &&&crate::patch::Entry<'_>| [e.from, e.to])
+            .collect(),
+    );
+    let single = run_for("--no-renames", singles.iter().map(|e| e.from).collect());
+    let (paired, single) = tokio::join!(paired, single);
+    let known: HashSet<String> = left
+        .iter()
+        .map(|e| format!("diff --git a/{} b/{}", e.from, e.to))
+        .collect();
+    let starts = ENTRY.as_ref()?;
+    let mut by_header = HashMap::new();
+    for out in [paired?, single?] {
+        let mut at: Vec<usize> = starts.find_iter(&out).map(|m| m.start()).collect();
+        at.push(out.len());
+        for w in at.windows(2) {
+            let part = &out[w[0]..w[1]];
+            let header = part.split(|&b| b == b'\n').next().unwrap_or_default();
+            if !std::str::from_utf8(header).is_ok_and(|h| known.contains(h)) {
+                return None;
+            }
+            by_header.insert(header.to_vec(), part.to_vec());
+        }
+    }
+    Some(by_header)
+}
+
+/// `git diff <args>` for the tracked files, written by git, `args` ending with the base. When the
+/// checkout holds nothing HEAD doesn't, that is HEAD's tree against the base's: git compares two
+/// trees in time linear in the files, where its working-tree diff slows faster than the files
+/// grow (8 s against 2.4 s for 100,000 changed files), and a big one is split by folder across
+/// runs on every core (0.3 s). A checkout with changes of its own is read as before.
+pub(crate) async fn by_git(root: &Path, args: &[&str]) -> Vec<u8> {
     let base = args.last().copied().unwrap_or_default();
     let committed: Vec<String> = args
         .iter()
@@ -815,54 +1161,95 @@ fn deletions(patch: &str) -> Vec<(&str, std::ops::Range<usize>)> {
 /// The review's patch against `base`: committed, staged, unstaged and untracked changes.
 /// `ignore_space` leaves out whitespace changes (-w); a file where only whitespace changed drops out.
 pub async fn diff(root: &Path, base: &str, ignore_space: bool) -> String {
+    let files = review_patch(root, base, ignore_space).await;
+    let whole = files.whole().await;
+    drop(files);
+    Arc::try_unwrap(whole).unwrap_or_else(|whole| whole.as_str().to_owned())
+}
+
+/// The review's files against `base`, as [`diff`] has them, each file's part written when asked
+/// for.
+pub async fn review_patch(root: &Path, base: &str, ignore_space: bool) -> Arc<ReviewPatch> {
     let mut args = PATCH.to_vec();
     args.push("-M");
     if ignore_space {
         args.push("-w");
     }
     args.push(base);
-    let tracked = tracked_patch(root, &args).await;
+    // What the checkout changes and adds, read while the commits' listings are: from the watch
+    // of it, or asked of git, each on its own, when the repository isn't watched.
+    let kept = futures_util::FutureExt::shared(Box::pin(async {
+        crate::watched::checkout(root).await.map(Arc::new)
+    }));
+    let own = {
+        let kept = kept.clone();
+        async move {
+            match kept.await {
+                Some(kept) => Some(kept.0.clone()),
+                None => own_by_git(root).await,
+            }
+        }
+    };
     // NUL between names (-z): a line each would come quoted for any letter outside ASCII, and
-    // a quoted name is not the file's.
-    let untracked = run(root, ["ls-files", "-z", "--others", "--exclude-standard"])
-        .await
-        .map_or_default(|o| o.stdout);
-    let untracked = String::from_utf8_lossy(&untracked);
-    // One git process per untracked file (git has no way to ask for several); a few
-    // at a time, in order, so hundreds of new files don't start hundreds of processes at once.
-    let files: Vec<String> = untracked
-        .split('\0')
-        .filter(|f| !f.is_empty())
-        .map(str::to_owned)
-        .collect();
-    let mut text = String::from_utf8_lossy(&tracked).into_owned();
+    // a quoted name is not the file's. Each new file's part is written here, while the commits'
+    // listings are read.
+    let untracked = async {
+        let listed = match kept.await {
+            Some(kept) => kept.1.clone(),
+            None => run(root, ["ls-files", "-z", "--others", "--exclude-standard"])
+                .await
+                .map_or_default(|o| o.stdout),
+        };
+        let files: Vec<String> = String::from_utf8_lossy(&listed)
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned)
+            .collect();
+        added_files(root, files).await
+    };
+    let ((mut pieces, writer), added) =
+        tokio::join!(Box::pin(tracked_files(root, &args, own)), untracked);
     // A file the commits deleted that is back on disk, untracked: its one entry is what it is
     // now against the base's, so the deletion's own entry goes.
-    let untracked: std::collections::HashSet<&str> = files.iter().map(String::as_str).collect();
-    let back: Vec<(String, std::ops::Range<usize>)> = if untracked.is_empty() {
-        Vec::new()
+    let back: HashSet<String> = if added.is_empty() {
+        HashSet::new()
     } else {
-        deletions(&text)
+        let untracked: HashSet<&str> = added.iter().map(|(f, _)| f.as_str()).collect();
+        ReviewPatch::drop_deleted(&mut pieces, &untracked)
             .into_iter()
-            .filter(|(name, _)| untracked.contains(name))
-            .map(|(name, at)| (name.to_owned(), at))
             .collect()
     };
-    for (_, at) in back.iter().rev() {
-        text.replace_range(at.clone(), "");
+    // What nit couldn't write, git does: one process per file (git has no way to ask for
+    // several), a few at a time, in order, so hundreds of them don't start at once.
+    let written: Vec<Option<Vec<u8>>> =
+        futures_util::stream::iter(added.into_iter().map(|(file, part)| {
+            let deleted = back.contains(&file);
+            async move {
+                match part {
+                    Some(part) if !deleted => Some(part),
+                    _ => added_file(root, base, ignore_space, file, deleted)
+                        .await
+                        .map(|o| o.stdout),
+                }
+            }
+        }))
+        .buffered(UNTRACKED_AT_ONCE)
+        .collect()
+        .await;
+    for part in written.into_iter().flatten() {
+        let text = String::from_utf8_lossy(&part);
+        pieces.extend(
+            crate::review_patch::parts_of(&text)
+                .into_iter()
+                .filter_map(|p| Piece::written(&text[p.at])),
+        );
     }
-    let back: std::collections::HashSet<String> = back.into_iter().map(|(name, _)| name).collect();
-    let added: Vec<Option<Output>> = futures_util::stream::iter(files.into_iter().map(|file| {
-        let deleted = back.contains(&file);
-        added_file(root, base, ignore_space, file, deleted)
-    }))
-    .buffered(UNTRACKED_AT_ONCE)
-    .collect()
-    .await;
-    for o in added.into_iter().flatten() {
-        text.push_str(&String::from_utf8_lossy(&o.stdout));
-    }
-    text
+    Arc::new(ReviewPatch::new(pieces, writer))
+}
+
+/// The file a part of a patch deletes, from its header: `None` for any other part.
+pub(crate) fn deleted_by(head: &str) -> Option<&str> {
+    deletions(head).first().map(|(name, _)| *name)
 }
 
 /// `path` resolved against `root` without touching the disk, as Node's `path.resolve` does.
@@ -1018,16 +1405,35 @@ pub fn blob_by_id(root: &Path, id: &str) -> Option<Vec<u8>> {
 /// thread; a source file's bases are a few KiB, and each reading thread has its own.
 const DELTA_BASES: usize = 8 * 1024 * 1024;
 
-/// `read` with the repository at `root`. A thread keeps the one it opened: opening one loads
-/// its pack indexes again, and a review reads a file of the base for each of thousands of files.
-/// gix looks for new packs when an object isn't in the ones it has.
-fn with_repo<T>(root: &Path, read: impl FnOnce(&gix::Repository) -> Option<T>) -> Option<T> {
+/// The repository at `root`, opened once for every thread: they share its packs, which a large
+/// repository maps by the gigabyte, and the indexes loaded of them.
+fn shared_repo(root: &Path) -> Option<gix::Repository> {
+    static OPENED: LazyLock<std::sync::Mutex<HashMap<PathBuf, gix::ThreadSafeRepository>>> =
+        LazyLock::new(Default::default);
+    let mut opened = OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(r) = opened.get(root) {
+        return Some(r.to_thread_local());
+    }
+    let r = repo(root)?;
+    opened.insert(root.to_owned(), r.clone().into_sync());
+    Some(r)
+}
+
+/// `read` with the repository at `root`. A thread keeps the one it opened, on packs all threads
+/// share ([`shared_repo`]); its own cache of delta bases is the thread's. gix looks for new
+/// packs when an object isn't in the ones it has.
+pub(crate) fn with_repo<T>(
+    root: &Path,
+    read: impl FnOnce(&gix::Repository) -> Option<T>,
+) -> Option<T> {
     thread_local! {
         static OPEN: std::cell::RefCell<Option<(PathBuf, gix::Repository)>> = const { std::cell::RefCell::new(None) };
     }
     OPEN.with_borrow_mut(|open| {
         if open.as_ref().is_none_or(|(at, _)| at != root) {
-            let mut r = repo(root)?;
+            let mut r = shared_repo(root)?;
             // The bases of delta chains, as git keeps them: without them every file read
             // inflates its chain from the start (most of 4 s for 100,000 files).
             r.objects.set_pack_cache(|| {
@@ -1114,10 +1520,13 @@ pub struct Commit {
     pub refs: Vec<Ref>,
     /// What its message says after the subject.
     pub body: String,
-    /// Lines it added and removed; none for a merge.
+}
+
+/// What a commit changed: its files, and the lines added and removed in all; none for a merge.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CommitSize {
     pub add: u32,
     pub del: u32,
-    /// The files it changed, by path; none for a merge.
     pub files: Vec<CommitFile>,
 }
 
@@ -1169,15 +1578,14 @@ pub struct CommitFile {
 }
 
 /// The newest `limit` commits of `range` (`main..HEAD`, `HEAD`), newest first, and none before a
-/// commit made on it.
+/// commit made on it. What each changed is asked apart ([`commit_sizes`]): git diffs every commit
+/// for it, 1.1 s for 50 of a large repository's against 0.05 s for the list.
 pub async fn commits(root: &Path, range: &str, limit: usize) -> Vec<Commit> {
     let limit = format!("--max-count={limit}");
     let log = [
         "log",
         "--date-order",
         "--decorate=full",
-        "--numstat",
-        "-z",
         "--format=%x1e%H%x1f%s%x1f%an%x1f%ae%x1f%P%x1f%D%x1f%ct%x1f%b%x1f",
         &limit,
         range,
@@ -1192,7 +1600,6 @@ pub async fn commits(root: &Path, range: &str, limit: usize) -> Vec<Commit> {
             let (email, parents, decoration) = (parts.next()?, parts.next()?, parts.next()?);
             let at = parts.next()?.trim().parse::<i64>().ok()? * 1000;
             let body = parts.next()?.trim().to_owned();
-            let files = commit_files(parts.next().unwrap_or_default());
             Some(Commit {
                 sha: sha.to_owned(),
                 subject: subject.to_owned(),
@@ -1202,10 +1609,42 @@ pub async fn commits(root: &Path, range: &str, limit: usize) -> Vec<Commit> {
                 parents: parents.split_whitespace().map(str::to_owned).collect(),
                 refs: refs(decoration),
                 body,
+            })
+        })
+        .collect()
+}
+
+/// The commits one run of git is given to diff, at least: starting git costs 10 ms.
+const SIZED_AT_ONCE: usize = 4;
+
+/// What each of these commits changed, by its id. They are dealt out to a git per core.
+pub async fn commit_sizes(root: &Path, shas: &[String]) -> HashMap<String, CommitSize> {
+    let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let runs = shas.len().div_ceil(SIZED_AT_ONCE).min(cores);
+    let hands = (0..runs).map(|hand| {
+        let dealt = shas.iter().skip(hand).step_by(runs).map(String::as_str);
+        let log = ["log", "--no-walk=unsorted", "--numstat", "-z"];
+        let args: Vec<&str> = log
+            .into_iter()
+            .chain(["--format=%x1e%H%x1f"])
+            .chain(dealt)
+            .chain(["--"])
+            .collect();
+        async move { out(root, args).await }
+    });
+    futures_util::future::join_all(hands)
+        .await
+        .iter()
+        .flat_map(|said| said.split('\u{1e}'))
+        .filter_map(|commit| {
+            let (sha, stat) = commit.split_once('\u{1f}')?;
+            let files = commit_files(stat);
+            let size = CommitSize {
                 add: files.iter().map(|f| f.add).sum(),
                 del: files.iter().map(|f| f.del).sum(),
                 files,
-            })
+            };
+            Some((sha.to_owned(), size))
         })
         .collect()
 }
@@ -1388,10 +1827,12 @@ pub(crate) mod tests {
         std::fs::write(d.join("f.txt"), "a\nc\nd\n").unwrap();
         git(d, &["commit", "-qam", "one changed, one new"]);
         git(d, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
-        let said: Vec<_> = commits(d, "HEAD", 3)
-            .await
+        let listed = commits(d, "HEAD", 3).await;
+        let shas: Vec<_> = listed.iter().map(|c| c.sha.clone()).collect();
+        let sizes = commit_sizes(d, &shas).await;
+        let said: Vec<_> = listed
             .into_iter()
-            .map(|c| (c.subject, c.add, c.del))
+            .map(|c| (c.subject, sizes[&c.sha].add, sizes[&c.sha].del))
             .collect();
         assert_eq!(
             said,
@@ -1423,9 +1864,11 @@ pub(crate) mod tests {
             del,
         };
         let said = commits(d, "HEAD", 2).await;
-        assert_eq!(said[0].files, [file("c.txt", 1, 0)]);
+        let sizes = commit_sizes(d, &[said[0].sha.clone(), said[1].sha.clone()]).await;
+        let files = |i: usize| &sizes[&said[i].sha].files;
+        assert_eq!(*files(0), [file("c.txt", 1, 0)]);
         assert_eq!(said[0].body, "");
-        assert_eq!(said[1].files, [file("a b.txt", 5, 0), file("bin", 0, 0)]);
+        assert_eq!(*files(1), [file("a b.txt", 5, 0), file("bin", 0, 0)]);
         assert_eq!(said[1].body, "Why.\n\n- one");
     }
 

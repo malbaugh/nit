@@ -1,5 +1,6 @@
 //! What every request about one review reads: where it is, its store, its patch and its pages.
 
+use nit_repo::review_patch::ReviewPatch;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -29,7 +30,7 @@ const UNCHANGED: Duration = Duration::from_secs(30);
 struct Kept {
     at: Instant,
     change: u64,
-    text: Arc<String>,
+    files: Arc<nit_repo::review_patch::ReviewPatch>,
 }
 
 /// Whether a patch read `age` ago is still the patch; `unchanged` when a watcher has seen nothing
@@ -167,6 +168,8 @@ pub struct AppState {
     pub tree: Arc<Tree>,
     /// The patch as last read, with and without whitespace changes: `[plain, ignore_space]`.
     patches: [KeptPatch; 2],
+    /// What each commit listed changed, by its id.
+    pub commit_sizes: tokio::sync::Mutex<HashMap<String, git::CommitSize>>,
     /// The last review's sorted files, for the next load of the same patch.
     pub sorted: Mutex<Option<Arc<super::review::Sorted>>>,
     sent_settings: Mutex<String>,
@@ -174,6 +177,9 @@ pub struct AppState {
     pub marks: super::marks::Sync,
     /// Held while the review's rating is worked out (`rating.rs`): one at a time.
     pub rating: tokio::sync::Mutex<()>,
+    /// Told once a page has the review's file list: work that can wait for the first screen
+    /// waits for this.
+    pub shown: tokio::sync::Notify,
 }
 
 /// The first of `servers` that would answer, else the first.
@@ -238,10 +244,12 @@ impl AppState {
             nudge: Arc::new(tokio::sync::Notify::new()),
             tree: Arc::default(),
             patches: [tokio::sync::Mutex::new(None), tokio::sync::Mutex::new(None)],
+            commit_sizes: tokio::sync::Mutex::default(),
             sorted: Mutex::new(None),
             sent_settings: Mutex::new(String::new()),
             marks: super::marks::Sync::default(),
             rating: tokio::sync::Mutex::new(()),
+            shown: tokio::sync::Notify::new(),
         };
         *lock(&state.sent_settings) = state.settings_now().to_string();
         state
@@ -252,16 +260,40 @@ impl AppState {
     /// (for two seconds where there is no watcher). Requests that arrive while it is being read
     /// wait for that read instead of starting git again.
     pub async fn patch(&self, ignore_space: bool) -> Arc<String> {
-        self.read_patch(ignore_space, false).await
+        let patch = self.files(ignore_space).await.whole().await;
+        // What the navigator is asked about: it reads this one rather than copying it.
+        if !ignore_space {
+            self.nav.offer(&patch);
+        }
+        patch
     }
 
-    /// The plain patch read from git now, whatever is kept: for the watcher, whose change may be
-    /// a moment old. The next request is served this read.
-    pub async fn patch_now(&self) -> Arc<String> {
-        self.read_patch(false, true).await
+    /// The review's files, each one's part of [`Self::patch`] written when asked for: kept as the
+    /// patch is. The page reads a few files of a big change, and the whole patch isn't written
+    /// until something reads all of it.
+    pub async fn files(&self, ignore_space: bool) -> Arc<ReviewPatch> {
+        self.read_files(ignore_space, false).await
     }
 
-    async fn read_patch(&self, ignore_space: bool, now: bool) -> Arc<String> {
+    /// The paths the review changes, each once, from its file list: none of the patch is written
+    /// for them.
+    pub async fn changed_paths(&self) -> Vec<String> {
+        let files = self.files(false).await;
+        let mut seen = std::collections::HashSet::new();
+        files
+            .files()
+            .iter()
+            .flat_map(|f| nit_ai::guidelines::changed_paths(f.head()))
+            .filter(|p| seen.insert(p.clone()))
+            .collect()
+    }
+
+    /// The review's files read now, whatever is kept ([`Self::patch_now`]).
+    pub async fn files_now(&self) -> Arc<ReviewPatch> {
+        self.read_files(false, true).await
+    }
+
+    async fn read_files(&self, ignore_space: bool, now: bool) -> Arc<ReviewPatch> {
         self.tree.settled().await;
         let mut kept = self.patches[usize::from(ignore_space)].lock().await;
         // Counted before git runs: a change during the read makes the next request read again.
@@ -269,16 +301,16 @@ impl AppState {
         if let Some(k) = kept.as_ref().filter(|_| !now) {
             let watched = self.tree.watched.load(Ordering::SeqCst);
             if serves(k.at.elapsed(), watched && k.change == change) {
-                return Arc::clone(&k.text);
+                return Arc::clone(&k.files);
             }
         }
-        let text = Arc::new(git::diff(&self.root, &self.merge_base(), ignore_space).await);
+        let files = git::review_patch(&self.root, &self.merge_base(), ignore_space).await;
         *kept = Some(Kept {
             at: Instant::now(),
             change,
-            text: Arc::clone(&text),
+            files: Arc::clone(&files),
         });
-        text
+        files
     }
 
     /// The commit the review is read against: its base's merge base with HEAD, as of the last load.
@@ -315,23 +347,28 @@ impl AppState {
         self.tree.changes.load(Ordering::SeqCst)
     }
 
-    /// The page has the patch with this fingerprint ([`crate::watch::patch_hash`]) now: changes
+    /// The page has the patch with this fingerprint ([`ReviewPatch::rev`]) now: changes
     /// in the working tree are counted from here.
     pub fn loaded(&self, fingerprint: String) {
         *lock(&self.served) = Some(fingerprint);
         *lock(&self.told) = None;
+        // A permit: the warm-up may start waiting after this.
+        self.shown.notify_one();
     }
 
     /// Runs a write of nit's own to the working tree (a resolve, an applied suggestion, an undo):
     /// its file events raise no marker, and the patch it leaves counts as the page's when the
     /// page had the one before it. Only a change nit didn't make marks the review out of date.
     pub async fn own_write<T>(&self, write: impl std::future::Future<Output = T>) -> T {
-        let before = crate::watch::patch_hash(&self.patch_now().await);
+        // The kept patch, unless a change since was heard: the one the page may have.
+        let before = self.files(false).await.rev().to_owned();
         *lock(&self.own_write) = Some(Instant::now());
         let out = write.await;
         // Again from its end: the watcher must not look before what it left is recorded.
         *lock(&self.own_write) = Some(Instant::now());
-        let after = crate::watch::patch_hash(&self.patch_now().await);
+        // Read whole: the OS may not have reported what nit just wrote yet.
+        nit_repo::watched::forget(&self.root);
+        let after = self.files_now().await.rev().to_owned();
         crate::watch::seen_own_write(&mut lock(&self.served), &before, &after);
         out
     }

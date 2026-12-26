@@ -2126,6 +2126,7 @@ checksum = "e2ef461798b1e6cb652192c69dfc9658dfc1bab457ef812dd1ab85d75104cbef"
 dependencies = [
  "clru",
  "crc32fast",
+ "crossbeam-deque",
  "gix-chunk",
  "gix-error",
  "gix-hash",
@@ -3649,7 +3650,6 @@ dependencies = [
  "clap_complete",
  "futures-util",
  "gix",
- "ignore",
  "memchr",
  "mime_guess",
  "nit-agents",
@@ -3659,7 +3659,6 @@ dependencies = [
  "nit-core",
  "nit-lsp",
  "nit-repo",
- "notify",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -3771,6 +3770,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "xxhash-rust",
  "zune-jpeg",
 ]
 
@@ -3850,10 +3850,15 @@ dependencies = [
  "gix",
  "globset",
  "icu_collator",
+ "ignore",
+ "imara-diff",
+ "memchr",
  "moka",
  "nit-app",
  "nit-core",
  "nit-providers",
+ "notify",
+ "rayon",
  "regex",
  "reqwest",
  "serde",
@@ -3864,6 +3869,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+ "xxhash-rust",
 ]
 
 [[package]]

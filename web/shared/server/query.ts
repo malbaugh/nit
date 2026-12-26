@@ -108,6 +108,10 @@ export const basesQuery = queryOptions({ queryKey: ["bases"], queryFn: () => api
 export const commitsQuery = (rev: string) =>
   queryOptions({ queryKey: ["commits", rev], queryFn: () => api.commits(), ...LIVE });
 
+/** What each of those changed, by its id. Apart from the list: git diffs every commit for it. */
+export const commitSizesQuery = (rev: string) =>
+  queryOptions({ queryKey: ["commits", rev, "sizes"], queryFn: () => api.commitSizes(), ...LIVE });
+
 /** What one commit changed, as a patch. A commit never changes. */
 export const commitPatchQuery = (sha: string) =>
   queryOptions({ queryKey: ["commit-patch", sha], queryFn: () => api.commitPatch(sha), ...FIXED });
@@ -433,17 +437,29 @@ export function useImpact(path: string | undefined): Map<string, ImpactSymbol> |
   }, [q.data, path]);
 }
 
-/** What the review's window shows beside its files, which comes in an answer of its own each. */
-export const besideTheFiles = (rev: string, drafts: readonly Draft[]) => [
-  ratingQuery(rev, proposalsKey(drafts)),
-  mergeQuery(rev),
-  commitsQuery(rev),
-];
+/** The rating of the review as it is answered with. */
+export const ratingOf = (rev: string, drafts: readonly Draft[]) => ratingQuery(rev, proposalsKey(drafts));
 
-/** The commits page as it opens: the commits, and what the newest one changed. */
+/** The commits page as it opens: the commits, what each changed, and the newest one's patch. */
 export const askForCommits = async (client: QueryClient, rev: string) => {
+  const sizes = client.query(commitSizesQuery(rev));
   const [newest] = (await client.query(commitsQuery(rev))).commits;
-  if (newest) await client.query(commitPatchQuery(newest.sha));
+  await Promise.all([sizes, newest && client.query(commitPatchQuery(newest.sha))]);
+};
+
+/** The most lines a commit changes for its patch to be asked for before the commits page opens. */
+const WARM_LINES = 20_000;
+
+/**
+ * The commits page asked for while the page is idle, before you open it: the commits and what each
+ * changed, and the newest one's patch when it is small. A big one's (a merge of a release can be
+ * 50 MB) is asked for when the page opens, not held for a page you may not open.
+ */
+export const warmCommits = async (client: QueryClient, rev: string) => {
+  const sizes = client.query(commitSizesQuery(rev));
+  const [newest] = (await client.query(commitsQuery(rev))).commits;
+  const size = newest && (await sizes)[newest.sha];
+  if (size && size.add + size.del <= WARM_LINES) await client.query(commitPatchQuery(newest.sha));
 };
 
 /**

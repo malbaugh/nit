@@ -2,7 +2,7 @@ import { Menu } from "@base-ui/react/menu";
 import { IJobService } from "~/modules/ai/job-service";
 import { useIsAiLocked } from "~/modules/ai/license-service";
 import { useProGate } from "~/modules/ai/ui/CoReviewButton";
-import { useRating } from "~/shared/server/query";
+import { useRatingAnswer } from "~/shared/server/query";
 import type { Rating, RatingRisk } from "~/shared/server/types";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
@@ -195,10 +195,10 @@ const usesElsewhere = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? "use
 
 /** The level as four bars that rise, as many filled as it takes. */
 const HEIGHTS = ["h-1", "h-1.5", "h-2", "h-2.5"];
-const Bars = ({ level }: { level: Rating["level"] }) => (
+const Bars = ({ level }: { level?: Rating["level"] }) => (
   <span aria-hidden className="flex shrink-0 items-end gap-0.5">
     {HEIGHTS.map((height, i) => (
-      <span key={height} className={`w-0.5 ${height} ${i < BARS[level] ? "bg-ink-2" : "bg-line-strong"}`} />
+      <span key={height} className={`w-0.5 ${height} ${level && i < BARS[level] ? "bg-ink-2" : "bg-line-strong"}`} />
     ))}
   </span>
 );
@@ -218,6 +218,22 @@ function Changed() {
   return <LineCounts add={add} del={del} />;
 }
 
+/** Where the level comes in, as wide as the commonest one: what is beside it stays where it is. */
+const RatingPlace = () => (
+  <span className={statusItem("text-ink-3 hover:bg-transparent")}>
+    <Bars />
+    <span className="grid shrink-0">
+      <span className="col-start-1 row-start-1">Rating…</span>
+      <span aria-hidden className="invisible col-start-1 row-start-1">
+        {LEVEL.light} review
+      </span>
+    </span>
+    <span className="ml-1 @max-4xl/status:hidden">
+      <Changed />
+    </span>
+  </span>
+);
+
 /**
  * The level in the review's header. It opens the breakdown, whose risks open where they are;
  * the arrow keys move between them. `wide` says the level and the risks in words, on a row of
@@ -225,10 +241,11 @@ function Changed() {
  */
 export function RatingButton() {
   const navigation = useService(INavigationService);
-  const rating = useRating();
+  const rating = useRatingAnswer();
   const look = useLookForRisks();
   const isEmpty = useStore((s) => s.files.length === 0);
-  if (!rating || isEmpty) return null;
+  if (isEmpty || rating === null) return null;
+  if (!rating) return <RatingPlace />;
   const said = rating.risks.map((r) => (r.kind === "callers" ? usesElsewhere(r.uses) : riskChip(r))).join(", ");
   const trigger = (
     <Tooltip label={levelLabel(rating)} side="top">

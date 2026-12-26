@@ -376,26 +376,42 @@ pub struct Finder {
 }
 
 impl Finder {
-    /// Starts indexing `root` in the background.
+    /// The index of `root`, not started: until [`Self::start`] a search fails with
+    /// [`EngineError::Closed`].
+    #[must_use]
+    pub fn new(root: &str) -> Self {
+        Self {
+            picker: SharedFilePicker::default(),
+            root: PathBuf::from(root),
+        }
+    }
+
+    /// Starts indexing in the background, on every core. Called once.
     ///
     /// # Errors
     /// When the directory can't be indexed.
-    pub fn open(root: &str) -> Result<Self, EngineError> {
-        let picker = SharedFilePicker::default();
+    pub fn start(&self) -> Result<(), EngineError> {
         FilePicker::new_with_shared_state(
-            picker.clone(),
+            self.picker.clone(),
             SharedFrecency::default(),
             FilePickerOptions {
-                base_path: root.to_owned(),
+                base_path: self.root.to_string_lossy().into_owned(),
                 enable_mmap_cache: true,
                 enable_content_indexing: true,
                 ..FilePickerOptions::default()
             },
         )?;
-        Ok(Self {
-            picker,
-            root: PathBuf::from(root),
-        })
+        Ok(())
+    }
+
+    /// Starts indexing `root` in the background.
+    ///
+    /// # Errors
+    /// When the directory can't be indexed.
+    pub fn open(root: &str) -> Result<Self, EngineError> {
+        let finder = Self::new(root);
+        finder.start()?;
+        Ok(finder)
     }
 
     /// Waits until the files are listed and their contents indexed; false if that is still

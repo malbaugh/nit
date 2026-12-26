@@ -320,6 +320,9 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     made.write_all(text.as_bytes())
 }
 
+/// How long the warm-up on opening waits for a page's first screen before it starts anyway.
+const WARM_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Daemon {
     /// # Errors
     /// When the data folder or the database can't be opened.
@@ -452,6 +455,10 @@ impl Daemon {
         }
         let was = spec.branch.clone();
         let (state, _) = self.read(spec).await?;
+        // Watched from now, without waiting: opening it later finds its checkout read, and reads
+        // only what changed.
+        let root = state.root.clone();
+        tokio::spawn(async move { nit_repo::watched::read_ahead(&root).await });
         if !was.is_empty() && state.branch != was {
             return Ok(false);
         }
@@ -472,12 +479,20 @@ impl Daemon {
         ));
         state.migrate_intel();
         // The page asks what the change can break as soon as it shows a file, and an agent
-        // asks first of all: worked out now, the answer is there (or under way) when they do.
+        // asks first of all: worked out early, the answer is there (or under way) when they do.
+        // Not before the first screen: reading the whole patch then slows the page it is for.
+        // An agent opens no page: after a few seconds the warm-up starts anyway.
         let warm = Arc::clone(&state);
         tokio::spawn(async move {
+            let _ = tokio::time::timeout(WARM_AFTER, warm.shown.notified()).await;
             let patch = warm.patch(false).await;
-            // With its rating, kept for the Launchpad: a kept one asks for neither.
-            tokio::join!(warm.nav.impact(&patch), server::rated(&warm));
+            // With its rating, kept for the Launchpad: a kept one asks for neither. The
+            // checkout's watch reads it once now, so a save is read again by its path.
+            tokio::join!(
+                warm.nav.impact(&patch),
+                server::rated(&warm),
+                nit_repo::watched::read_ahead(&warm.root)
+            );
         });
         spec.key.clone_from(&state.review);
         spec.branch.clone_from(&state.branch);

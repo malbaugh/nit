@@ -25,7 +25,7 @@ import { disposableInterval, runWhenIdle } from "~/shared/lib/async";
 import { onceShown } from "~/shared/lib/event";
 import { MutableDisposable } from "~/shared/lib/lifecycle";
 import { pageReview } from "~/shared/server/api";
-import { allFilesQuery, askForCommits, askForSettings, queryClient } from "~/shared/server/query";
+import { allFilesQuery, askForSettings, queryClient, warmCommits } from "~/shared/server/query";
 import { IConnectionService } from "~/shared/services/connection-service";
 import { isFilesPanelShown } from "~/shared/services/layout-service";
 import { isRightPaneShown, pageOf } from "~/shared/sheets";
@@ -131,8 +131,8 @@ function useUpToDate() {
 
 /**
  * What a click away from the code needs, asked for once the page has nothing better to do: every
- * file's list, the newest commit's changes, a merge's conflicts and Settings then open drawn, not empty
- * for a moment.
+ * file's list, the newest commit's changes (when small), a merge's conflicts and Settings then open
+ * drawn, not empty for a moment.
  */
 function useWithinReach() {
   const rev = useStore((s) => s.rev);
@@ -143,7 +143,7 @@ function useWithinReach() {
         AllFiles.preload?.(),
         ConflictsPane.preload?.(),
         queryClient.query(allFilesQuery(rev)),
-        askForCommits(queryClient, rev),
+        warmCommits(queryClient, rev),
         loadSettings(),
         askForSettings(pageReview),
       ]);

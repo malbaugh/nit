@@ -274,10 +274,13 @@ export type Commit = {
   parents: string[];
   /** The branches and tags that point at it. */
   refs: CommitRef[];
-  add: number;
-  del: number;
-  files: CommitFile[];
 };
+
+/** What a commit changed: none for a merge. */
+export type CommitSize = { add: number; del: number; files: CommitFile[] };
+
+/** A commit with what it changed, as the commits page shows it. */
+export type SizedCommit = Commit & CommitSize;
 
 export type PullRequest = {
   number: number;

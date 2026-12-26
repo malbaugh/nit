@@ -165,11 +165,11 @@ impl ChangeLines<'_> {
 }
 
 fn changes_of(file: &FileDiff) -> Vec<ChangeLines<'_>> {
-    fn lines(list: &[String], from: usize, n: u32) -> Vec<&str> {
+    fn lines(list: &crate::patch::Lines, from: usize, n: u32) -> Vec<&str> {
         list.iter()
             .skip(from)
             .take(n as usize)
-            .map(|l| l.trim())
+            .map(str::trim)
             .collect()
     }
     let mut out = Vec::new();

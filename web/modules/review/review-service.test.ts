@@ -36,7 +36,7 @@ diff --git a/b.ts b/b.ts
 const draft = (id: string, updatedAt: number, body = id): Draft =>
   ({ id, path: "a.ts", side: "additions", start: 2, end: 2, body, updatedAt, suggestion: null }) as unknown as Draft;
 
-/** Each patch a review was answered with, by fingerprint: what its parts and whole are fetched by. */
+/** Each patch a review was answered with, by fingerprint: what its parts are fetched by. */
 const patches = new Map<string, string>();
 
 /** The review with this patch: sent with the file list, or (`big`) fetched apart. */
@@ -95,7 +95,7 @@ function emptyState(): ReviewSlice {
   };
 }
 
-function setUp(answers: { review: () => Promise<ReviewData>; whole?: (patch: string) => Promise<string> }) {
+function setUp(answers: { review: () => Promise<ReviewData> }) {
   const store = new Store<ReviewSlice>(emptyState());
   const hiddenChanges = new Emitter<void>();
   const preferences = { onDidChangeHiddenChanges: hiddenChanges.event } as unknown as IPreferencesService;
@@ -116,11 +116,6 @@ function setUp(answers: { review: () => Promise<ReviewData>; whole?: (patch: str
       asked.push(`parts ${at}`);
       const parts = patchParts(patches.get(rev) ?? "");
       return at.map((i) => parts[i]?.text ?? null);
-    },
-    reviewPatch: async (rev: string) => {
-      asked.push("patch");
-      const patch = patches.get(rev) ?? "";
-      return answers.whole ? answers.whole(patch) : patch;
     },
     refresh: async () => ({}),
     deleteAsk: async () => ({}),
@@ -380,7 +375,7 @@ test("a reload no one asked for fails quietly, marks the review out of date, and
   review.dispose();
 });
 
-test("a big patch shows its first file from its part, opens another once its part is in, and takes the rest after", async () => {
+test("a big patch shows its first file from its part, opens another once its part is in, and asks for no other", async () => {
   const big = `${PATCH}diff --git a/c.ts b/c.ts
 --- a/c.ts
 +++ b/c.ts
@@ -389,14 +384,10 @@ test("a big patch shows its first file from its part, opens another once its par
 -six
 +SIX
 `;
-  let sendWhole = (_: string) => {};
-  const whole = new Promise<string>((resolve) => {
-    sendWhole = resolve;
-  });
-  const { review, store, asked } = setUp({ review: async () => reviewData(big, [], true), whole: () => whole });
+  const { review, store, asked } = setUp({ review: async () => reviewData(big, [], true) });
   await review.loadReview();
-  // The first file and the next, from their parts; the whole patch is asked for after.
-  expect(asked).toEqual(["steps", "parts 0,1", "patch"]);
+  // The first file and the next, from their parts; the rest isn't asked for.
+  expect(asked).toEqual(["steps", "parts 0,1"]);
   expect(store.get().cursor).toEqual({ side: "deletions", line: 2 });
   review.openFile(2);
   // The first stays while its part is on its way: the pane is never empty between the two.
@@ -406,9 +397,7 @@ test("a big patch shows its first file from its part, opens another once its par
   expect(store.get().current).toBe(2);
   expect(store.get().cursor).toEqual({ side: "deletions", line: 6 });
   expect(store.get().files[2].hunks).toHaveLength(1);
-  sendWhole(big);
-  await wait();
-  expect(store.get().files.map((f) => f.hunks.length)).toEqual([1, 1, 1]);
+  expect(asked.filter((a) => a.startsWith("parts"))).toEqual(["parts 0,1", "parts 2"]);
 });
 
 test("p from a big patch's first change goes round to the last file, though its part isn't in yet", async () => {
@@ -422,7 +411,6 @@ test("p from a big patch's first change goes round to the last file, though its 
 `;
   const { review, store } = setUp({
     review: async () => reviewData(big, [], true),
-    whole: () => new Promise(noop),
   });
   await review.loadReview();
   expect(store.get().files[2].hunks).toHaveLength(0); // only its header so far
@@ -443,7 +431,6 @@ test("a file still on its way doesn't open over the one you went to meanwhile", 
 `;
   const { review, store } = setUp({
     review: async () => reviewData(big, [], true),
-    whole: () => new Promise(noop),
   });
   await review.loadReview();
   review.openFile(2); // its part is on its way
@@ -528,7 +515,6 @@ test("a file clicked while a reload waits for the open one's part stays open", a
   let word = "SIX";
   const { review, store } = setUp({
     review: async () => reviewData(big(word), [], true),
-    whole: () => new Promise(noop),
   });
   await review.loadReview();
   word = "SEVEN";

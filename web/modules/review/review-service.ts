@@ -7,9 +7,11 @@ import { type LoadEvent, stepped } from "~/shared/lib/work";
 import type { api } from "~/shared/server/api";
 import {
   askForCommits,
-  besideTheFiles,
+  commitsQuery,
   fileQuery,
   intelStatusQuery,
+  mergeQuery,
+  ratingOf,
   symbolsQuery,
   tokenDiffQuery,
 } from "~/shared/server/query";
@@ -150,15 +152,20 @@ export const IReviewService = createServiceId<IReviewService>("reviewService");
 /** What the review asks of nit's server. */
 export type ReviewApi = Pick<
   typeof api,
-  "review" | "reviewSteps" | "reviewPatch" | "reviewParts" | "refresh" | "deleteAsk" | "revertChange"
+  "review" | "reviewSteps" | "reviewParts" | "refresh" | "deleteAsk" | "revertChange"
 >;
 
 /**
  * How long a draw of the review waits for what isn't in the review's own answer. All of it takes
- * nit a tenth of a second; GitHub, or the rating of a very large change, may take longer than
- * anyone should look at an empty window.
+ * nit a tenth of a second; GitHub may take longer than anyone should look at an empty window.
  */
 const DRAWN_WHOLE_MS = 400;
+
+/**
+ * How long it waits for the rating. One worked out before is there at once. A new one takes every
+ * file of the repository read, seconds in a large one, and moves nothing when it comes in later.
+ */
+const RATED_MS = 100;
 
 /**
  * How long the file on screen stays for the one just opened, while its text, its symbols and what
@@ -206,8 +213,6 @@ export class ReviewService extends Disposable implements IReviewService {
   private _parts: PatchParts | null = null;
   /** The latest file asked for: one still waited on when another is opened doesn't open after it. */
   private _openCount = 0;
-  /** The parts whose whole patch is being fetched. */
-  private _fetching: PatchParts | null = null;
   /** For a file shown whole with its hidden changes: the same file at its hunks, to fold back to. */
   private readonly _atItsHunks = new WeakMap<FileDiffMetadata, FileDiffMetadata>();
 
@@ -589,8 +594,9 @@ export class ReviewService extends Disposable implements IReviewService {
           [
             ...[
               ...this._drawnWith(data.rev, files[current]),
-              ...(besideTheFiles(data.rev, data.drafts) as DrawnWith[]),
+              ...([mergeQuery(data.rev), commitsQuery(data.rev)] as DrawnWith[]),
             ].map((q) => this._queryClient.query(q)),
+            settledWithin([this._queryClient.query(ratingOf(data.rev, data.drafts))], RATED_MS),
             this._queryClient.query(intelStatusQuery(files[current].name)),
             ...(this._state.get().commitsOpen ? [askForCommits(this._queryClient, data.rev)] : []),
             ...(beside ? [beside] : []),
@@ -669,7 +675,6 @@ export class ReviewService extends Disposable implements IReviewService {
       this.prepareFilesAround(this._state.get().current);
       this._unfoldForDrafts(this._state.get().current);
       void this._bringOpenFile();
-      void this._fetchWhole(parts);
     } catch (error) {
       if (loadNumber !== this._loadCount) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -695,26 +700,10 @@ export class ReviewService extends Disposable implements IReviewService {
         if (text) parts.add(i, text);
       });
     } catch {
-      // The whole patch is on its way: they draw once it is in.
-    }
-    if (redraw) this._redraw(parts);
-  }
-
-  /** The rest of a big patch, once the file list is on screen. */
-  private async _fetchWhole(parts: PatchParts) {
-    if (parts.complete || this._fetching === parts) return;
-    this._fetching = parts;
-    try {
-      const patch = await this._api.reviewPatch(parts.rev);
-      if (this._parts !== parts) return;
-      if (!parts.addWhole(patch)) return this._notifications.error("nit couldn't read the review's patch.");
-      this._redraw(parts);
-    } catch {
       // The patch was read again since (or nit went away): reloading brings the new one.
       if (this._parts === parts) void this.loadReview({ quiet: true });
-    } finally {
-      if (this._fetching === parts) this._fetching = null;
     }
+    if (redraw) this._redraw(parts);
   }
 
   /** Files drawn before their part of the patch came, drawn again now that it has. */

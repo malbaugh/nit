@@ -44,11 +44,36 @@ pub(super) async fn all_files(State(s): State<Shared>) -> ApiResult {
 
 /// The commits this review is made of; with nothing changed, the branch's latest ones.
 pub(super) async fn commits(State(s): State<Shared>) -> ApiResult {
+    let (own, commits) = listed(&s).await;
+    ok(json!({ "own": own, "commits": commits }))
+}
+
+/// The commits the page lists, and whether they are this review's own.
+async fn listed(s: &AppState) -> (bool, Vec<git::Commit>) {
     let own = git::commits(&s.root, &format!("{}..HEAD", s.base), 200).await;
-    if !own.is_empty() {
-        return ok(json!({ "own": true, "commits": own }));
+    if own.is_empty() {
+        return (false, git::commits(&s.root, "HEAD", 50).await);
     }
-    ok(json!({ "own": false, "commits": git::commits(&s.root, "HEAD", 50).await }))
+    (true, own)
+}
+
+/// What each of those commits changed, by its id. A commit never changes: one read before isn't
+/// read again.
+pub(super) async fn commit_sizes(State(s): State<Shared>) -> ApiResult {
+    let (_, commits) = listed(&s).await;
+    let mut kept = s.commit_sizes.lock().await;
+    let new: Vec<String> = commits
+        .iter()
+        .map(|c| c.sha.clone())
+        .filter(|sha| !kept.contains_key(sha))
+        .collect();
+    if !new.is_empty() {
+        let read = git::commit_sizes(&s.root, &new).await;
+        // The ones listed before and gone since (a rebase) go.
+        kept.retain(|sha, _| commits.iter().any(|c| c.sha == *sha));
+        kept.extend(read);
+    }
+    ok(&*kept)
 }
 
 /// What one commit changed, as a patch.
@@ -679,7 +704,7 @@ pub async fn intel(
     ) {
         let paths = match query.get("path") {
             Some(path) => vec![path.clone()],
-            None => nit_ai::guidelines::changed_paths(&s.patch(false).await),
+            None => s.changed_paths().await,
         };
         let auto = ConfigFile::shared().get().config.ai.start_language_servers;
         let on = s.intel_on();

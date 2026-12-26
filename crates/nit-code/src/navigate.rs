@@ -415,7 +415,9 @@ struct Location {
 
 /// Which files are in the diff, and which of their lines it added or changed.
 struct DiffInfo {
-    files: Vec<FileDiff>,
+    /// The patch read: what the files' lines are places in.
+    text: Arc<String>,
+    files: Arc<Vec<FileDiff>>,
     /// In patch order.
     names: Vec<String>,
     added: HashMap<String, HashSet<u32>>,
@@ -529,6 +531,8 @@ pub struct Navigator {
     merge_base: Mutex<Arc<str>>,
     finder: Arc<Finder>,
     /// Searches wait for the index (at most ten seconds, once): one made earlier can miss files.
+    /// The first to wait starts it: reading every file takes all the cores, which the diff needs
+    /// first.
     ready: Shared<BoxFuture<'static, bool>>,
     /// Parsed files by their content's hash, weighed by the source they hold.
     parsed: moka::future::Cache<u64, Arc<Parsed>>,
@@ -536,8 +540,11 @@ pub struct Navigator {
     /// still has them isn't read again. Weak, so `parsed` alone says how much source is held.
     working: Mutex<HashMap<String, (Stamp, Weak<Parsed>)>>,
     /// The last patch read, and what it says.
-    diff: Mutex<Option<(String, Arc<DiffInfo>)>>,
-    noise: Mutex<Option<(String, NoiseHunks)>>,
+    diff: Mutex<Option<Arc<DiffInfo>>>,
+    /// The review's patch as its owner keeps it ([`Self::offer`]): read, it is used, not copied.
+    offered: Mutex<std::sync::Weak<String>>,
+    /// The noise last worked out, by the kinds hidden and the patch's hash.
+    noise: Mutex<Option<((String, u128), NoiseHunks)>>,
     /// Import resolution, with its cache of the file system: cleared with each new patch, so an
     /// answer never comes from an older tree.
     resolver: resolve::Imports,
@@ -551,7 +558,8 @@ pub struct SearchOptions {
 }
 
 impl Navigator {
-    /// Opens the file index for `root`; `merge_base` is the old side of every file.
+    /// Reads the code in `root`; `merge_base` is the old side of every file. Its file index starts
+    /// with the first search.
     ///
     /// # Errors
     /// When the index cannot be opened.
@@ -559,14 +567,18 @@ impl Navigator {
         let name = root
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("not a UTF-8 path: {}", root.display()))?;
-        let finder = Arc::new(Finder::open(name)?);
+        let finder = Arc::new(Finder::new(name));
         let real_root = tokio::fs::canonicalize(root).await?;
         let waiting = Arc::clone(&finder);
-        let ready =
-            tokio::task::spawn_blocking(move || waiting.wait_until_ready(Duration::from_secs(10)))
-                .map(|r| r.unwrap_or(false))
-                .boxed()
-                .shared();
+        let ready = async move {
+            let started = move || {
+                // One that can't start says so to each search.
+                waiting.start().is_ok() && waiting.wait_until_ready(Duration::from_secs(10))
+            };
+            tokio::task::spawn_blocking(started).await.unwrap_or(false)
+        }
+        .boxed()
+        .shared();
         Ok(Self {
             root: root.to_owned(),
             real_root,
@@ -581,6 +593,7 @@ impl Navigator {
                 .build(),
             working: Mutex::default(),
             diff: Mutex::new(None),
+            offered: Mutex::default(),
             noise: Mutex::new(None),
             resolver: resolve::Imports::new(),
         })
@@ -688,17 +701,40 @@ impl Navigator {
         Some(file)
     }
 
+    /// The review's patch, as its owner keeps it: a question about it then reads it where it is
+    /// rather than keeping a copy (50 MB, for a big review).
+    pub fn offer(&self, patch: &Arc<String>) {
+        *lock(&self.offered) = Arc::downgrade(patch);
+    }
+
+    /// The patch's files as nit reads them, kept for the next question about the same patch.
+    #[must_use]
+    pub fn diff_files(&self, patch: &str) -> Arc<Vec<FileDiff>> {
+        Arc::clone(&self.diff_info(patch).files)
+    }
+
+    /// What the last patch read says, when it is `patch`.
+    fn kept_diff(&self, patch: &str) -> Option<Arc<DiffInfo>> {
+        lock(&self.diff)
+            .as_ref()
+            .filter(|info| *info.text == *patch)
+            .map(Arc::clone)
+    }
+
     fn diff_info(&self, patch: &str) -> Arc<DiffInfo> {
         let mut cached = lock(&self.diff);
-        if let Some((key, info)) = cached.as_ref() {
-            if key == patch {
-                return Arc::clone(info);
-            }
+        if let Some(info) = cached.as_ref().filter(|info| *info.text == *patch) {
+            return Arc::clone(info);
         }
         // The tree changed: what the resolver saw of it may not hold.
         self.resolver.clear();
         lock(&self.working).clear();
-        let files = patch::parse(patch);
+        // The very text offered, not only the same: it is the owner's, and no copy is needed.
+        let text = lock(&self.offered)
+            .upgrade()
+            .filter(|t| t.as_ptr() == patch.as_ptr() && t.len() == patch.len())
+            .unwrap_or_else(|| Arc::new(patch.to_owned()));
+        let files = patch::parse_shared(&text);
         let mut added = HashMap::new();
         let mut names = Vec::new();
         for f in &files {
@@ -713,7 +749,8 @@ impl Navigator {
             }
         }
         let info = Arc::new(DiffInfo {
-            files,
+            text,
+            files: Arc::new(files),
             names,
             added,
             token_diffs: Mutex::new(HashMap::new()),
@@ -721,7 +758,7 @@ impl Navigator {
             impact_exact: OnceCell::new(),
             exact_places: Mutex::default(),
         });
-        *cached = Some((patch.to_owned(), Arc::clone(&info)));
+        *cached = Some(Arc::clone(&info));
         info
     }
 
@@ -873,20 +910,23 @@ impl Navigator {
         patch: &str,
         hide: &[&str],
     ) -> BTreeMap<String, BTreeSet<usize>> {
-        let key = format!("{}\0{patch}", hide.join(","));
+        let key = (
+            hide.join(","),
+            xxhash_rust::xxh3::xxh3_128(patch.as_bytes()),
+        );
         if let Some((k, noise)) = lock(&self.noise).as_ref() {
             if *k == key {
                 return noise.clone();
             }
         }
         // Asked, not made: one read without whitespace doesn't take the place of the page's own.
-        let info = lock(&self.diff)
+        let info = self.kept_diff(patch);
+        let files = info
             .as_ref()
-            .filter(|(kept, _)| kept == patch)
-            .map(|(_, info)| Arc::clone(info));
-        let each: Vec<_> = patch::parse(patch)
-            .into_iter()
-            .map(|file| self.noise_in(file, info.as_deref(), hide))
+            .map_or_else(|| Arc::new(patch::parse(patch)), |i| Arc::clone(&i.files));
+        let each: Vec<_> = files
+            .iter()
+            .map(|file| self.noise_in(file.clone(), info.as_deref(), hide))
             .collect();
         let out: BTreeMap<_, _> = side_by_side(each)
             .await

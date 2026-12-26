@@ -1505,7 +1505,7 @@ impl Syntax<'_> {
         for &(line, i) in lines {
             self.shown += 1;
             if self.shown <= MOST_SHOWN {
-                let text = text.get(i).map_or("", String::as_str);
+                let text = text.get(i).unwrap_or_default();
                 let spans = self.diff[side].get(line.to_string());
                 let _ = writeln!(out, "{line:>5}{sign} {}", marked(text, spans));
             }

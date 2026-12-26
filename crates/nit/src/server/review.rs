@@ -25,6 +25,7 @@ use nit_app::sync::lock;
 use nit_app::types::{FileCategory, FileContents, GuideChapter, LiveEvent, PatchFile, ReviewData};
 use nit_code::pixeldiff::{self, Unreadable};
 use nit_code::tokendiff::{without_hunks, NOISE};
+use nit_repo::review_patch::{parts_of, Part, ReviewPatch};
 use nit_repo::{categories, git};
 
 /// The fingerprint of one file's whole part of the patch, its `index` line too: what a viewed
@@ -77,7 +78,7 @@ pub(super) async fn review(State(s): State<Shared>, Query(query): Q) -> Result<R
 }
 
 /// What was sorted for the patch the page was told of (`rev`), while it is the one kept: the page
-/// asks for its patch after the file list, and a patch read again since is a review to reload.
+/// asks for its files' parts after the file list, and a patch read again since is a review to reload.
 fn sorted_for(s: &AppState, rev: &str) -> Result<Arc<Sorted>, ApiError> {
     lock(&s.sorted)
         .clone()
@@ -85,29 +86,28 @@ fn sorted_for(s: &AppState, rev: &str) -> Result<Arc<Sorted>, ApiError> {
         .ok_or_else(|| fail(409, "The review changed since the page read it."))
 }
 
-/// The whole patch the page was told of, as text: fetched once the file list is on screen, when
-/// it was too big to send with it.
-pub(super) async fn patch(State(s): State<Shared>, Query(query): Q) -> ApiResult {
-    let sorted = sorted_for(&s, q(&query, "rev"))?;
-    Ok((
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        sorted.patch.as_str().to_owned(),
-    )
-        .into_response())
-}
-
 /// The parts of the patch the page was told of for the files at these places in its list (`at`,
-/// comma-separated): the file to show while the whole patch is on its way. Null for a place the
-/// list doesn't have.
+/// comma-separated): the files about to be shown, of a patch too big to send with the list. Each
+/// is written when first asked for. Null for a place the list doesn't have.
 pub(super) async fn patch_parts(State(s): State<Shared>, Query(query): Q) -> ApiResult {
     let sorted = sorted_for(&s, q(&query, "rev"))?;
-    let parts: Vec<Option<&str>> = q(&query, "at")
+    let at: Vec<usize> = q(&query, "at")
         .split(',')
-        .map(|at| {
-            let part = sorted.parts.get(at.parse::<usize>().ok()?)?;
-            Some(&sorted.patch[part.at.clone()])
-        })
+        .map(|at| at.parse().unwrap_or(usize::MAX))
         .collect();
+    let parts: Vec<Option<String>> = match &sorted.hidden {
+        Some(hidden) => at
+            .iter()
+            .map(|&i| Some(hidden.text[hidden.parts.get(i)?.at.clone()].to_owned()))
+            .collect(),
+        None => sorted
+            .files
+            .parts(at)
+            .await
+            .into_iter()
+            .map(|p| p.map(|p| p.to_string()))
+            .collect(),
+    };
     ok(parts)
 }
 
@@ -145,192 +145,333 @@ fn set_aside(cats: &std::collections::BTreeMap<String, FileCategory>) -> String 
 }
 
 /// What reading and sorting the files came to for one patch and one set of hidden kinds. It is
-/// kept while git's patch is the one kept ([`AppState::patch`]) and your file patterns are the
+/// kept while git's patch is the one kept ([`AppState::files`]) and your file patterns are the
 /// same: a big review's later loads skip both steps.
 pub struct Sorted {
-    text: Arc<String>,
-    spaced: Arc<String>,
+    files: Arc<ReviewPatch>,
+    /// git's files without whitespace changes, when you hide those.
+    spaced: Option<Arc<ReviewPatch>>,
     hide: BTreeSet<String>,
-    files: Files,
+    patterns: Files,
     read: String,
     sort: String,
     all: Vec<String>,
     cats: BTreeMap<String, FileCategory>,
-    /// The patch the page is sent: `text` with what is hidden left out.
-    patch: Arc<String>,
-    /// `patch`'s fingerprint, for the page to tell one patch from the next without reading it.
+    /// The patch the page is sent when something is hidden: the files' patch with it left out.
+    /// `None`: the page is sent the files' own, each file's part when it is about to be shown.
+    hidden: Option<Hidden>,
+    /// The list the page is sent: each file's header and its added and removed lines.
+    list: Vec<PatchFile>,
+    /// The path of each file of `list`.
+    paths: Vec<String>,
+    /// The fingerprint of the patch the page is sent, for the page to tell one patch from the next.
     rev: String,
-    /// `text`'s fingerprint, what the watcher compares the working tree's patch against.
-    text_rev: String,
-    /// Each file's part of `patch`.
+}
+
+/// The patch the page is sent when something is hidden, written whole.
+struct Hidden {
+    text: Arc<String>,
     parts: Vec<Part>,
 }
 
 impl Sorted {
-    /// `patch` as the page shows it, when this is the page's patch.
-    pub(super) fn shown_of(&self, text: &Arc<String>) -> Option<Arc<String>> {
-        Arc::ptr_eq(&self.text, text).then(|| Arc::clone(&self.patch))
+    /// The patch as the page shows it, when `files` (whose whole patch is `patch`) are the page's.
+    pub(super) fn shown_of(
+        &self,
+        files: &Arc<ReviewPatch>,
+        patch: &Arc<String>,
+    ) -> Option<Arc<String>> {
+        Arc::ptr_eq(&self.files, files).then(|| {
+            self.hidden
+                .as_ref()
+                .map_or_else(|| Arc::clone(patch), |h| Arc::clone(&h.text))
+        })
+    }
+
+    /// The files the page shows, by path.
+    fn shown(&self) -> HashSet<&str> {
+        self.paths.iter().map(String::as_str).collect()
     }
 }
 
-/// One file's part of a patch: where it is, where its header ends, and its added and removed lines.
-pub(super) struct Part {
-    pub(super) at: std::ops::Range<usize>,
-    head: usize,
-    pub(super) add: u32,
-    pub(super) del: u32,
-}
-
-/// A patch this size or smaller is sent with the file list. A bigger one is fetched apart, once
-/// the list is on screen: a 100,000-file patch is 88 MB, and the browser took 0.6 s to take it in.
+/// A patch this size or smaller is sent with the file list. A bigger one's parts are fetched a few
+/// files at a time, as they are about to be shown: a 13,000-file patch is 50 MB.
 const INLINE: usize = 4 << 20;
 
-/// Each file's part of a git patch, as the page splits it: from one `diff --git` line to the
-/// next, the header up to the first hunk, and the hunks' lines that start with `+` and `-`.
-pub(super) fn parts_of(patch: &str) -> Vec<Part> {
-    let b = patch.as_bytes();
-    let starts: Vec<usize> = b
-        .starts_with(b"diff --git")
-        .then_some(0)
-        .into_iter()
-        .chain(memchr::memmem::find_iter(b, b"\ndiff --git").map(|p| p + 1))
-        .collect();
-    let mut parts = Vec::with_capacity(starts.len());
-    for (i, &start) in starts.iter().enumerate() {
-        let end = starts.get(i + 1).copied().unwrap_or(b.len());
-        let head = memchr::memmem::find(&b[start..end], b"\n@@ ").map_or(end, |p| start + p + 1);
-        let (mut add, mut del) = (0, 0);
-        // The newline before each of the hunks' lines, the first hunk's own included.
-        if head < end {
-            for p in memchr::memchr_iter(b'\n', &b[head - 1..end - 1]) {
-                match b[head + p] {
-                    b'+' => add += 1,
-                    b'-' => del += 1,
-                    _ => {}
-                }
-            }
-        }
-        parts.push(Part {
-            at: start..end,
-            head,
-            add,
-            del,
-        });
-    }
-    parts
+/// The path a file's part is of: its new one, its old one when deleted.
+fn path_of(part: &str) -> String {
+    changed_paths(part).into_iter().next().unwrap_or_default()
 }
 
 async fn sorted(s: &AppState, hide: &BTreeSet<String>, say: &Say) -> Arc<Sorted> {
     let step = Step::start(say, format!("Reading the diff against {}", s.base));
-    let (text, spaced) = tokio::join!(s.patch(false), s.patch(true));
-    let files = ConfigFile::shared().get().config.files.clone();
+    let spaced = async {
+        if hide.contains("space") {
+            Some(s.files(true).await)
+        } else {
+            None
+        }
+    };
+    let (files, spaced) = tokio::join!(s.files(false), spaced);
+    let patterns = ConfigFile::shared().get().config.files.clone();
     let kept = lock(&s.sorted).clone().filter(|k| {
-        Arc::ptr_eq(&k.text, &text)
-            && Arc::ptr_eq(&k.spaced, &spaced)
+        Arc::ptr_eq(&k.files, &files)
+            && k.spaced.as_ref().map(Arc::as_ptr) == spaced.as_ref().map(Arc::as_ptr)
             && k.hide == *hide
-            && k.files == files
+            && k.patterns == patterns
     });
     if let Some(kept) = kept {
         step.done(&kept.read);
         Step::start(say, "Sorting the files").done(&kept.sort);
         return kept;
     }
-    let all = changed_paths(&text);
-    let text_parts = parts_of(&text);
+    let pieces = files.files();
+    let paths: Vec<String> = pieces.iter().map(|p| path_of(p.head())).collect();
+    let mut seen = HashSet::new();
+    let all: Vec<String> = paths
+        .iter()
+        .filter(|p| seen.insert(p.as_str()))
+        .cloned()
+        .collect();
     let read = format!(
         "{} · +{} −{}",
         plural(all.len(), "file", "files"),
-        text_parts.iter().map(|p| u64::from(p.add)).sum::<u64>(),
-        text_parts.iter().map(|p| u64::from(p.del)).sum::<u64>()
+        pieces.iter().map(|p| u64::from(p.add())).sum::<u64>(),
+        pieces.iter().map(|p| u64::from(p.del())).sum::<u64>()
     );
     step.done(&read);
 
     let step = Step::start(say, "Sorting the files");
-    let shown_from = if hide.contains("space") {
-        &spaced
+    let (hidden, formatting) = if hide.is_empty() {
+        // Files that change nothing but spacing are set aside.
+        let formatting: Vec<String> = pieces
+            .iter()
+            .zip(&paths)
+            .filter(|(p, _)| p.spacing_only())
+            .map(|(_, path)| path.clone())
+            .collect();
+        (None, formatting)
     } else {
-        &text
+        let hidden = without_hidden(s, &files, spaced.as_ref(), hide).await;
+        (Some(hidden.0), hidden.1)
+    };
+    let mut cats = categories::categorize(&s.root, &all, &patterns).await;
+    for p in &formatting {
+        cats.insert(p.clone(), FileCategory::Formatting);
+    }
+    let sort = set_aside(&cats);
+    step.done(&sort);
+    let (list, paths, rev) = list_of(&files, paths, hidden.as_ref());
+    let sorted = Arc::new(Sorted {
+        files,
+        spaced,
+        hide: hide.clone(),
+        patterns,
+        read,
+        sort,
+        all,
+        cats,
+        hidden,
+        list,
+        paths,
+        rev,
+    });
+    *lock(&s.sorted) = Some(Arc::clone(&sorted));
+    sorted
+}
+
+/// The list the page is sent, each file's path, and the fingerprint of the patch it is of: the
+/// files' own, or the patch with what you hide left out.
+fn list_of(
+    files: &ReviewPatch,
+    paths: Vec<String>,
+    hidden: Option<&Hidden>,
+) -> (Vec<PatchFile>, Vec<String>, String) {
+    match hidden {
+        None => (
+            files
+                .files()
+                .iter()
+                .map(|p| PatchFile {
+                    head: p.head().to_owned(),
+                    add: p.add(),
+                    del: p.del(),
+                })
+                .collect(),
+            paths,
+            files.rev().to_owned(),
+        ),
+        Some(h) => (
+            h.parts
+                .iter()
+                .map(|p| PatchFile {
+                    head: h.text[p.at.start..p.head].to_owned(),
+                    add: p.add,
+                    del: p.del,
+                })
+                .collect(),
+            h.parts
+                .iter()
+                .map(|p| path_of(&h.text[p.at.clone()]))
+                .collect(),
+            crate::watch::patch_hash(&h.text),
+        ),
+    }
+}
+
+/// The patch with what you hide left out, written whole, and the files that drop out of it:
+/// they changed nothing but what is hidden.
+async fn without_hidden(
+    s: &AppState,
+    files: &Arc<ReviewPatch>,
+    spaced: Option<&Arc<ReviewPatch>>,
+    hide: &BTreeSet<String>,
+) -> (Hidden, Vec<String>) {
+    let text = files.whole().await;
+    let shown_from = match spaced {
+        Some(spaced) => spaced.whole().await,
+        None => Arc::clone(&text),
     };
     let kinds: Vec<&str> = NOISE
         .iter()
         .copied()
         .filter(|k| hide.contains(*k))
         .collect();
-    // Borrowed until something is cut out of it: with nothing hidden it is never copied.
     let shown = if kinds.is_empty() {
         Cow::Borrowed(shown_from.as_str())
     } else {
         Cow::Owned(without_hunks(
-            shown_from,
-            &s.nav.noise_hunks(shown_from, &kinds).await,
+            &shown_from,
+            &s.nav.noise_hunks(&shown_from, &kinds).await,
         ))
     };
-    // Files that drop out changed nothing but what is hidden.
-    let kept: HashSet<String> = changed_paths(if hide.is_empty() { &spaced } else { &shown })
+    let kept: HashSet<String> = changed_paths(&shown).into_iter().collect();
+    let formatting: Vec<String> = changed_paths(&text)
         .into_iter()
+        .filter(|p| !kept.contains(p))
         .collect();
-    let formatting: Vec<&String> = all.iter().filter(|p| !kept.contains(*p)).collect();
-    let mut cats = categories::categorize(&s.root, &all, &files).await;
+    let mut patch = shown.into_owned();
+    let parts = FileDiffs::new(&text);
     for p in &formatting {
-        cats.insert((*p).clone(), FileCategory::Formatting);
+        patch.push_str(parts.of(p));
     }
-    let sort = set_aside(&cats);
-    step.done(&sort);
-    let patch = if hide.is_empty() {
-        Arc::clone(&text)
-    } else {
-        let mut patch = shown.into_owned();
-        let parts = FileDiffs::new(&text);
-        for p in &formatting {
-            patch.push_str(parts.of(p));
-        }
-        Arc::new(patch)
-    };
-    let rev = crate::watch::patch_hash(&patch);
-    let (text_rev, parts) = if Arc::ptr_eq(&patch, &text) {
-        (rev.clone(), text_parts)
-    } else {
-        (crate::watch::patch_hash(&text), parts_of(&patch))
-    };
-    let sorted = Arc::new(Sorted {
-        text,
-        spaced,
-        hide: hide.clone(),
-        files,
-        read,
-        sort,
-        all,
-        cats,
-        patch,
-        rev,
-        text_rev,
-        parts,
-    });
-    *lock(&s.sorted) = Some(Arc::clone(&sorted));
-    sorted
+    let parts = parts_of(&patch);
+    (
+        Hidden {
+            text: Arc::new(patch),
+            parts,
+        },
+        formatting,
+    )
 }
 
-fn keep_shape(s: &AppState, sorted: &Sorted) {
+/// Keeps the shape of the change the page was just sent, when it isn't the one kept: its largest
+/// files' parts are written for it.
+async fn keep_shape(s: &AppState, sorted: &Sorted) {
+    if shape::is_kept(s, &sorted.rev) {
+        return;
+    }
+    let sizes: Vec<(u32, u32)> = sorted.list.iter().map(|f| (f.add, f.del)).collect();
+    let at = shape::largest(&sizes);
+    let shown = shown_parts(sorted, &at).await;
+    // A mark holds for a file's whole change too, where the page shows less of it.
+    let whole = if sorted.hidden.is_some() {
+        Some(parts_by_path(
+            &sorted.files.whole().await,
+            at.iter().map(|&i| &sorted.paths[i]),
+        ))
+    } else {
+        None
+    };
+    let files = at
+        .iter()
+        .zip(shown)
+        .map(|(&i, part)| {
+            let path = sorted.paths[i].clone();
+            let mut seen = vec![seen_hash(&path, &part)];
+            if let Some(w) = whole.as_ref().and_then(|w| w.get(&path)) {
+                seen.insert(0, seen_hash(&path, w));
+            }
+            seen.dedup();
+            shape::Sized {
+                add: sizes[i].0,
+                del: sizes[i].1,
+                seen,
+                path,
+            }
+        })
+        .collect();
     shape::keep(
         s,
-        &sorted.patch,
-        &sorted.parts,
-        &sorted.text,
+        files,
+        sorted.list.len(),
         &sorted.cats,
         sorted.rev.clone(),
     );
 }
 
+/// These files' parts of the review's files, by path: written for them, if not yet.
+async fn parts_for(
+    files: &Arc<ReviewPatch>,
+    paths: &[String],
+) -> std::collections::HashMap<String, String> {
+    let wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let (at, names): (Vec<usize>, Vec<String>) = files
+        .files()
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, path_of(p.head())))
+        .filter(|(_, p)| wanted.contains(p.as_str()))
+        .unzip();
+    names
+        .into_iter()
+        .zip(files.parts(at).await)
+        .map(|(p, part)| (p, part.map_or_else(String::new, |t| t.to_string())))
+        .collect()
+}
+
+/// These files' parts of a whole patch, by path.
+fn parts_by_path<'a>(
+    patch: &str,
+    paths: impl Iterator<Item = &'a String>,
+) -> std::collections::HashMap<String, String> {
+    let parts = FileDiffs::new(patch);
+    paths.map(|p| (p.clone(), parts.of(p).to_owned())).collect()
+}
+
+/// The parts of the files at these places of the page's list, as the page shows them.
+async fn shown_parts(sorted: &Sorted, at: &[usize]) -> Vec<String> {
+    match &sorted.hidden {
+        Some(h) => at
+            .iter()
+            .map(|&i| {
+                h.parts
+                    .get(i)
+                    .map_or_else(String::new, |p| h.text[p.at.clone()].to_owned())
+            })
+            .collect(),
+        None => sorted
+            .files
+            .parts(at.to_vec())
+            .await
+            .into_iter()
+            .map(|p| p.map_or_else(String::new, |p| p.to_string()))
+            .collect(),
+    }
+}
+
 /// The comments the page can show: all but a finding still waiting on a file the review doesn't
 /// show. Its file was renamed or deleted, often in fixing it, or is set aside: there is nothing to
 /// take you to, or to answer it on. It is kept, and comes back with its file.
-fn on_shown_files(drafts: Vec<nit_app::types::Draft>, patch: &str) -> Vec<nit_app::types::Draft> {
-    let shown: HashSet<String> = changed_paths(patch).into_iter().collect();
+fn on_shown_files(
+    drafts: Vec<nit_app::types::Draft>,
+    shown: &HashSet<&str>,
+) -> Vec<nit_app::types::Draft> {
     drafts
         .into_iter()
         .filter(|d| {
             let waiting = d.proposal.as_ref().is_some_and(|p| !p.dismissed);
-            !waiting || shown.contains(&d.path)
+            !waiting || shown.contains(d.path.as_str())
         })
         .collect()
 }
@@ -350,7 +491,7 @@ pub async fn read_again(s: &AppState) {
     .map(|(_, kind)| kind.to_owned())
     .collect();
     let sorted = sorted(s, &hide, &unsaid).await;
-    keep_shape(s, &sorted);
+    keep_shape(s, &sorted).await;
     super::rating::rate_now(s, true).await;
 }
 
@@ -364,16 +505,16 @@ async fn build_review(
 ) -> Result<ReviewData, ApiError> {
     let seen = s.follow_branch().await;
     let sorted = sorted(s, hide, say).await;
-    let (text, all) = (&sorted.text, &sorted.all);
+    let all = &sorted.all;
 
-    keep_shape(s, &sorted);
+    keep_shape(s, &sorted).await;
 
     let step = Step::start(say, "Placing your comments");
-    let (viewed, changed_since_viewed) = viewed_now(s, text, &sorted.patch);
+    let (viewed, changed_since_viewed) = viewed_in(s, &sorted).await;
     let guide = serde_json::from_value::<Vec<GuideChapter>>(s.store.setting(&guide_key(s)))
         .ok()
         .map(|saved| place_guide(&saved, all));
-    let drafts = on_shown_files(s.placed_drafts().await.map_err(internal)?, &sorted.patch);
+    let drafts = on_shown_files(s.placed_drafts().await.map_err(internal)?, &sorted.shown());
     let asks = s.place_asks().await;
     let placed = [
         (drafts.len(), "comment", "comments"),
@@ -390,10 +531,21 @@ async fn build_review(
         placed.join(" · ")
     });
 
-    // The patch the page is sent, not one read again after: the watcher compares against it.
-    s.loaded(sorted.text_rev.clone());
-    let patch = &sorted.patch;
+    // The files the page is sent, not ones read again after: the watcher compares against them.
+    s.loaded(sorted.files.rev().to_owned());
     let same = sorted.rev == have;
+    let size = sorted
+        .hidden
+        .as_ref()
+        .map_or_else(|| sorted.files.size(), |h| h.text.len());
+    let patch = if !same && size <= INLINE {
+        Some(match &sorted.hidden {
+            Some(h) => h.text.as_str().to_owned(),
+            None => sorted.files.whole().await.as_str().to_owned(),
+        })
+    } else {
+        None
+    };
     Ok(ReviewData {
         web: git::host_web(&s.root, &s.base, s.github.forced_pr()).await,
         repo: s.root.display().to_string(),
@@ -401,17 +553,12 @@ async fn build_review(
         base: s.base.clone(),
         base_assumed: s.base_assumed.load(std::sync::atomic::Ordering::SeqCst),
         merge_base: s.merge_base().to_string(),
-        files: sorted
-            .parts
-            .iter()
-            .filter(|_| !same)
-            .map(|p| PatchFile {
-                head: patch[p.at.start..p.head].to_owned(),
-                add: p.add,
-                del: p.del,
-            })
-            .collect(),
-        patch: (!same && patch.len() <= INLINE).then(|| patch.as_str().to_owned()),
+        files: if same {
+            Vec::new()
+        } else {
+            sorted.list.clone()
+        },
+        patch,
         rev: sorted.rev.clone(),
         same,
         seen,
@@ -441,16 +588,67 @@ pub fn coreview_key(s: &AppState) -> String {
 /// is `text` as the page shows it, without what you hide (trailing commas, whitespace): a file is
 /// still viewed when what it shows is what you saw.
 pub(super) fn viewed_now(s: &AppState, text: &str, shown: &str) -> (Vec<String>, Vec<String>) {
+    let (parts, shown) = (FileDiffs::new(text), FileDiffs::new(shown));
+    viewed_by(s, |path| {
+        (parts.of(path).to_owned(), shown.of(path).to_owned())
+    })
+}
+
+/// [`viewed_now`] for the files the page was sent: only the viewed files' parts are written.
+async fn viewed_in(s: &AppState, sorted: &Sorted) -> (Vec<String>, Vec<String>) {
+    let marks = s.store.viewed().unwrap_or_default();
+    let place: std::collections::HashMap<&str, usize> = sorted
+        .paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), i))
+        .collect();
+    let at: Vec<usize> = marks
+        .iter()
+        .filter_map(|v| place.get(v.path.as_str()).copied())
+        .collect();
+    let shown: std::collections::HashMap<usize, String> = at
+        .iter()
+        .copied()
+        .zip(shown_parts(sorted, &at).await)
+        .collect();
+    let whole = if sorted.hidden.is_some() {
+        Some(parts_by_path(
+            &sorted.files.whole().await,
+            marks.iter().map(|v| &v.path),
+        ))
+    } else {
+        None
+    };
+    viewed_by(s, |path| {
+        let shown = place
+            .get(path)
+            .and_then(|i| shown.get(i))
+            .cloned()
+            .unwrap_or_default();
+        let part = whole.as_ref().map_or_else(
+            || shown.clone(),
+            |w| w.get(path).cloned().unwrap_or_default(),
+        );
+        (part, shown)
+    })
+}
+
+/// The viewed files whose mark holds and those changed since, by each file's whole part and the
+/// part the page shows.
+fn viewed_by(
+    s: &AppState,
+    part_of: impl Fn(&str) -> (String, String),
+) -> (Vec<String>, Vec<String>) {
     let mut viewed = Vec::new();
     let mut changed = Vec::new();
-    let (parts, shown) = (FileDiffs::new(text), FileDiffs::new(shown));
     for v in s.store.viewed().unwrap_or_default() {
-        let part = parts.of(&v.path);
+        let (part, shown) = part_of(&v.path);
         // A file marked before hashes were kept stays viewed until marked again.
         if v.hash.as_deref().is_none_or(|h| {
-            h == seen_hash(&v.path, part)
-                || h == seen_hash(&v.path, shown.of(&v.path))
-                || h == diff_hash(part)
+            h == seen_hash(&v.path, &part)
+                || h == seen_hash(&v.path, &shown)
+                || h == diff_hash(&part)
         }) {
             viewed.push(v.path);
         } else if !part.is_empty() {
@@ -613,12 +811,34 @@ pub(super) async fn set_viewed(State(s): State<Shared>, Json(body): Json<Value>)
         .collect();
     if viewed {
         let shown = sorted_for(&s, body["rev"].as_str().unwrap_or_default())?;
-        let now = s.patch(false).await;
-        let (was, is) = (FileDiffs::new(&shown.text), FileDiffs::new(&now));
-        let seen = FileDiffs::new(&shown.patch);
+        let now = s.files(false).await;
+        let was = parts_for(&shown.files, &paths).await;
+        let is = if Arc::ptr_eq(&now, &shown.files) {
+            was.clone()
+        } else {
+            parts_for(&now, &paths).await
+        };
+        let place: std::collections::HashMap<&str, usize> = shown
+            .paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.as_str(), i))
+            .collect();
+        let at: Vec<usize> = paths
+            .iter()
+            .filter_map(|p| place.get(p.as_str()).copied())
+            .collect();
+        let seen: std::collections::HashMap<usize, String> = at
+            .iter()
+            .copied()
+            .zip(shown_parts(&shown, &at).await)
+            .collect();
+        let part = |parts: &std::collections::HashMap<String, String>, path: &str| {
+            parts.get(path).cloned().unwrap_or_default()
+        };
         let mut marks = Vec::with_capacity(paths.len());
         for path in &paths {
-            if seen_hash(path, was.of(path)) != seen_hash(path, is.of(path)) {
+            if seen_hash(path, &part(&was, path)) != seen_hash(path, &part(&is, path)) {
                 return Err(fail(
                     409,
                     format!("{path} changed since the page read it. Reload to see it."),
@@ -632,7 +852,11 @@ pub(super) async fn set_viewed(State(s): State<Shared>, Json(body): Json<Value>)
             } else {
                 None
             };
-            marks.push((path, seen_hash(path, seen.of(path)), content));
+            let seen = place
+                .get(path.as_str())
+                .and_then(|i| seen.get(i))
+                .map_or("", String::as_str);
+            marks.push((path, seen_hash(path, seen), content));
         }
         for (path, hash, content) in marks {
             s.store
@@ -653,7 +877,9 @@ pub(super) async fn set_viewed(State(s): State<Shared>, Json(body): Json<Value>)
 
 #[cfg(test)]
 mod tests {
-    use super::{diff_hash, on_shown_files, parts_of, seen_hash};
+    use super::{diff_hash, on_shown_files, seen_hash};
+    use nit_ai::guidelines::changed_paths;
+    use nit_repo::review_patch::{changes_only_spacing, parts_of};
 
     /// A co-review's finding on a migration that fixing it renamed: going through the findings
     /// went to it, and said the file wasn't in the review any more.
@@ -692,11 +918,79 @@ deleted file mode 100644
             draft("yours", "a_tags.sql", serde_json::Value::Null),
             draft("dismissed", "a_tags.sql", dismissed),
         ];
-        let ids: Vec<String> = on_shown_files(drafts, patch)
+        let shown = changed_paths(patch);
+        let ids: Vec<String> = on_shown_files(drafts, &shown.iter().map(String::as_str).collect())
             .into_iter()
             .map(|d| d.id)
             .collect();
         assert_eq!(ids, ["here", "on-a-deleted-file", "yours", "dismissed"]);
+    }
+
+    /// The files nit sets aside as reformatted are the ones git's own `-w` leaves out.
+    #[test]
+    fn a_file_whose_spacing_alone_changed_is_the_one_git_leaves_out_without_whitespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let set = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            let quiet = ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+            let out = std::process::Command::new("git")
+                .args(set.iter().chain(&quiet).chain(args))
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let long =
+            |first: &str, last: &str| format!("{first}\n{}{last}\n", "the same\n".repeat(20));
+        let files = [
+            (
+                "indented",
+                "if x {\ny\n}\n".into(),
+                "if x {\n\t  y\n}\n".into(),
+            ),
+            ("joined", "a b\n".into(), "ab\n".into()),
+            ("windows", "a\nb\n".into(), "a\r\nb\r\n".into()),
+            ("no-last-newline", "a\nb\n".into(), "a\nb".into()),
+            ("two-places", long("a  b", "c  d"), long("a b", "c d")),
+            ("one-place-of-two", long("a  b", "c"), long("a b", "d")),
+            ("blank-line", "a\nb\n".into(), "a\n\nb\n".into()),
+            ("form-feed", "a\nb\n".into(), "a\n\u{c}b\n".into()),
+            ("wrapped", "a b\nc\n".into(), "a\nb c\n".into()),
+            ("moved", "a\nb\nc\n".into(), "b\nc\na\n".into()),
+            ("a word", "a\n".into(), "b\n".into()),
+        ];
+        git(&["init", "-q"]);
+        let write =
+            |name: &str, text: &String| std::fs::write(dir.path().join(name), text).unwrap();
+        for (name, before, _) in &files {
+            write(name, before);
+        }
+        write("renamed", &long("a  b", "c"));
+        write("run", &"a  b\n".to_owned());
+        git(&["add", "."]);
+        git(&["commit", "-qm", "before"]);
+        for (name, _, after) in &files {
+            write(name, after);
+        }
+        git(&["mv", "renamed", "renamed-to"]);
+        write("renamed-to", &long("a b", "c"));
+        write("run", &"a b\n".to_owned());
+        git(&["add", "."]);
+        git(&["update-index", "--chmod=+x", "run"]);
+        let patch = git(&["diff", "--no-ext-diff", "--cached", "-M", "HEAD"]);
+        let without = git(&["diff", "--no-ext-diff", "--cached", "-M", "-w", "HEAD"]);
+        let left_out: Vec<_> = nit_ai::guidelines::changed_paths(&patch)
+            .into_iter()
+            .filter(|p| !nit_ai::guidelines::changed_paths(&without).contains(p))
+            .collect();
+        let only_spacing: Vec<_> = parts_of(&patch)
+            .iter()
+            .filter(|p| changes_only_spacing(&patch, p))
+            .flat_map(|p| nit_ai::guidelines::changed_paths(&patch[p.at.clone()]))
+            .collect();
+        assert_eq!(only_spacing, left_out);
+        assert!(only_spacing.len() >= 5, "{only_spacing:?}");
     }
 
     #[test]

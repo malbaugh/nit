@@ -22,12 +22,18 @@ toml.workspace = true
 toml_edit.workspace = true
 sha1.workspace = true
 gix.workspace = true
+imara-diff.workspace = true
+rayon.workspace = true
+memchr.workspace = true
+xxhash-rust.workspace = true
 anyhow.workspace = true
 futures-util.workspace = true
 icu_collator.workspace = true
 moka.workspace = true
 async-trait.workspace = true
 base64 = "0.22"
+notify = "=9.0.0-rc.8"
+ignore = "0.4"
 
 [dev-dependencies]
 # Tests never read your config.toml or your keychain.

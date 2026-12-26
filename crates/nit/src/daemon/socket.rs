@@ -11,7 +11,6 @@ use super::spec::resolve;
 use super::{address, folder, loopback, Daemon};
 use crate::app::VERSION;
 use crate::server::AppState;
-use nit_ai::guidelines::changed_paths;
 use nit_ai::jobs;
 use nit_app::progress::unsaid;
 use nit_app::term::{self, NitError};
@@ -57,6 +56,7 @@ async fn answer(d: &Arc<Daemon>, request: &Value) -> Value {
             "service": d.service(),
         }),
         Some("open") => open_for_cli(d, request).await,
+        Some("about") => about_for_cli(d, request).await,
         Some("mcp") => tools_for_cli(d, request).await,
         Some("reviews") => json!({"reviews": open_list(d)}),
         Some("link") => json!({"url": d.link(request["to"].as_str().unwrap_or("/"))}),
@@ -182,7 +182,7 @@ async fn shown_in_a_page(d: &Arc<Daemon>, cwd: &std::path::Path) -> anyhow::Resu
 /// A review as an agent is told of it: where, what, how big, and anything to know first.
 async fn described(open: &super::Open) -> Value {
     let s = &open.state;
-    let patch = s.patch(false).await;
+    let files = s.files(false).await;
     let (branch, base) = open.spec.shown();
     // The pull request as GitHub has it for the branch the folder is on now (never one a saved
     // review remembers), with its description for an agent to check the change against.
@@ -202,8 +202,8 @@ async fn described(open: &super::Open) -> Value {
         "pr": pr,
         "description": description,
         "title": title,
-        "files": changed_paths(&patch).len(),
-        "changed": dated(s, changed_files(&patch)).await,
+        "files": s.changed_paths().await.len(),
+        "changed": dated(s, changed_files(&files)).await,
         "behind": open.spec.behind,
         "worktree": reused(open).await,
         "pages": s.sockets.load(std::sync::atomic::Ordering::SeqCst),
@@ -212,19 +212,15 @@ async fn described(open: &super::Open) -> Value {
 
 /// The files a patch changes, each with its lines added and removed and how it changed, for an
 /// agent to choose what to read.
-fn changed_files(patch: &str) -> Vec<Value> {
-    use nit_code::patch::{parse, Kind, Part};
-    parse(patch)
+/// Each changed file, from the review's file list: its header says what happened to it.
+fn changed_files(files: &nit_repo::review_patch::ReviewPatch) -> Vec<Value> {
+    use nit_code::patch::{parse, Kind};
+    files
+        .files()
         .iter()
-        .map(|f| {
-            let (add, del) = f
-                .hunks
-                .iter()
-                .flat_map(|h| &h.parts)
-                .fold((0, 0), |(a, d), part| match part {
-                    Part::Change(c) => (a + c.additions, d + c.deletions),
-                    Part::Context(_) => (a, d),
-                });
+        .filter_map(|piece| Some((piece, parse(piece.head()).pop()?)))
+        .map(|(piece, f)| {
+            let (add, del) = (piece.add(), piece.del());
             let how = match f.kind {
                 Kind::New => "new",
                 Kind::Deleted => "deleted",
@@ -297,17 +293,6 @@ async fn open_for_cli(d: &Arc<Daemon>, request: &Value) -> Value {
         Err(e) => return json!({"error": error_json(&e)}),
     };
     let s = &open.state;
-    let (text, mut notices) = tokio::join!(s.patch(false), notices(s));
-    // A checkout nit left behind its pull request is said first: the diff is of older code.
-    if let Some(why) = behind {
-        let line = format!("{} {why}", term::color::yellow("!"));
-        notices.insert(0, (line, Vec::new()));
-    }
-    let lines = |sign: char, header: &str| {
-        text.lines()
-            .filter(|l| l.starts_with(sign) && !l.starts_with(header))
-            .count()
-    };
     let (branch, base) = open.spec.shown();
     let to = format!("/r/{}/", open.spec.id);
     json!({
@@ -319,13 +304,36 @@ async fn open_for_cli(d: &Arc<Daemon>, request: &Value) -> Value {
             "pr": open.spec.title.as_ref().and(open.spec.pr),
             "branch": branch,
             "base": base,
-            "files": changed_paths(&text).len(),
-            "add": lines('+', "+++ "),
-            "del": lines('-', "--- "),
             "root": s.root,
             // A tab already has this review open: the CLI says so instead of opening another.
             "showing": s.sockets.load(std::sync::atomic::Ordering::SeqCst) > 0,
         },
+        "behind": behind,
+    })
+}
+
+/// How much there is to read in a review just opened, and what to know first. Asked once the
+/// browser is on its way: the page needs none of it, and a big diff takes a while to read.
+async fn about_for_cli(d: &Arc<Daemon>, request: &Value) -> Value {
+    let id = request["id"].as_str().unwrap_or_default();
+    let open = match d.review(id).await {
+        Some(Ok(open)) => open,
+        Some(Err(e)) => return json!({"error": error_json(&e)}),
+        None => return json!({"error": {"title": "nit has closed this review"}}),
+    };
+    let s = &open.state;
+    let (files, mut notices) = tokio::join!(s.files(false), notices(s));
+    // A checkout nit left behind its pull request is said first: the diff is of older code.
+    if let Some(why) = request["behind"].as_str() {
+        let line = format!("{} {why}", term::color::yellow("!"));
+        notices.insert(0, (line, Vec::new()));
+    }
+    // From the file list: the patch isn't written for a count.
+    let pieces = files.files();
+    json!({
+        "files": s.changed_paths().await.len(),
+        "add": pieces.iter().map(|p| u64::from(p.add())).sum::<u64>(),
+        "del": pieces.iter().map(|p| u64::from(p.del())).sum::<u64>(),
         "notices": notices,
     })
 }

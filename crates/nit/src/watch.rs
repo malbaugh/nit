@@ -161,152 +161,6 @@ const OWN_WRITES: Duration = Duration::from_secs(2);
 /// Without file events (the OS's watch limit was hit), how often a visible review is checked.
 const FALLBACK: Duration = Duration::from_secs(30);
 
-/// Where git keeps what a review depends on: the worktree's own git dir (its HEAD) and the common
-/// dir (refs and packed-refs, shared by every worktree).
-struct GitDirs {
-    own: std::path::PathBuf,
-    common: std::path::PathBuf,
-}
-
-async fn git_dirs(root: &std::path::Path) -> Option<GitDirs> {
-    // One run: the review's first patch read waits for the watcher.
-    let both = nit_repo::git::out(
-        root,
-        ["rev-parse", "--absolute-git-dir", "--git-common-dir"],
-    )
-    .await;
-    let (own, common) = both.split_once('\n')?;
-    let (own, common) = (own.trim(), common.trim());
-    if own.is_empty() || common.is_empty() {
-        return None;
-    }
-    let common = std::path::PathBuf::from(common);
-    let common = if common.is_absolute() {
-        common
-    } else {
-        root.join(common)
-    };
-    Some(GitDirs {
-        own: std::path::PathBuf::from(own),
-        common: std::fs::canonicalize(&common).unwrap_or(common),
-    })
-}
-
-/// What decides whether a file event can change a review: inside git only HEAD, the refs and
-/// packed-refs (not the index, which `git status` rewrites, nor objects or logs); in the tree,
-/// anything git ignores doesn't count: by a `.gitignore` in the file's folder or any above it,
-/// the repository's `info/exclude`, or your own excludes file.
-struct Filter {
-    root: std::path::PathBuf,
-    git: GitDirs,
-    /// What is ignored everywhere in the repository: `info/exclude` and your excludes file.
-    everywhere: ignore::gitignore::Gitignore,
-    /// Each folder's own `.gitignore`, read when something under it first changes (`None`
-    /// where there is none), and forgotten when a `.gitignore` changes.
-    folders: std::sync::Mutex<
-        std::collections::HashMap<std::path::PathBuf, Option<ignore::gitignore::Gitignore>>,
-    >,
-}
-
-impl Filter {
-    fn new(root: &std::path::Path, git: GitDirs) -> Self {
-        let mut everywhere = ignore::gitignore::GitignoreBuilder::new(root);
-        // Missing files are fine: nothing is ignored by them.
-        let _ = everywhere.add(git.common.join("info/exclude"));
-        if let Some(yours) = ignore::gitignore::gitconfig_excludes_path() {
-            let _ = everywhere.add(yours);
-        }
-        Self {
-            root: root.to_owned(),
-            everywhere: everywhere
-                .build()
-                .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty()),
-            folders: std::sync::Mutex::default(),
-            git,
-        }
-    }
-
-    /// Whether git ignores `path`, a path in the tree. The nearest `.gitignore` that names it
-    /// decides, as in git: a deeper one can ignore what the top one doesn't, or name it back in.
-    fn ignored(&self, path: &std::path::Path) -> bool {
-        use ignore::Match;
-        let is_dir = path.is_dir();
-        let mut folders = lock(&self.folders);
-        if path.file_name().is_some_and(|n| n == ".gitignore") {
-            folders.clear();
-        }
-        let above = path.ancestors().skip(1);
-        for folder in above.take_while(|folder| folder.starts_with(&self.root)) {
-            let own = folders.entry(folder.to_owned()).or_insert_with(|| {
-                let mut own = ignore::gitignore::GitignoreBuilder::new(folder);
-                // No .gitignore here, or one that can't be read: nothing is ignored by it.
-                own.add(folder.join(".gitignore"))
-                    .is_none()
-                    .then(|| own.build().ok())
-                    .flatten()
-            });
-            match own
-                .as_ref()
-                .map(|own| own.matched_path_or_any_parents(path, is_dir))
-            {
-                Some(Match::Ignore(_)) => return true,
-                Some(Match::Whitelist(_)) => return false,
-                Some(Match::None) | None => {}
-            }
-        }
-        self.everywhere
-            .matched_path_or_any_parents(path, is_dir)
-            .is_ignore()
-    }
-
-    /// Whether a file event is git stopping on, or ending, a merge, a rebase, a cherry-pick or a
-    /// revert. One that stops on a file a side deleted, or on a binary one, may touch nothing else.
-    fn operation(&self, path: &std::path::Path) -> bool {
-        const MARKS: [&str; 5] = [
-            "MERGE_HEAD",
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "rebase-merge",
-            "rebase-apply",
-        ];
-        path.parent() == Some(self.git.own.as_path())
-            && path
-                .file_name()
-                .is_some_and(|n| MARKS.iter().any(|mark| n == *mark))
-    }
-
-    fn matters(&self, path: &std::path::Path) -> bool {
-        // In an ordinary repository the two git dirs are one folder.
-        if path.parent() == Some(self.git.own.as_path())
-            && path.file_name().is_some_and(|n| n == "HEAD")
-        {
-            return true;
-        }
-        if let Ok(inside) = path.strip_prefix(&self.git.common) {
-            return inside.starts_with("refs") || inside == std::path::Path::new("packed-refs");
-        }
-        if path.starts_with(&self.git.own) {
-            return false;
-        }
-        let Ok(inside) = path.strip_prefix(&self.root) else {
-            return false;
-        };
-        // A .git folder or file in the tree that isn't one of the two above: nothing that matters.
-        if inside.components().any(|c| c.as_os_str() == ".git") {
-            return false;
-        }
-        !self.ignored(path)
-    }
-
-    /// Whether a file event can change the patch: what matters to a review, and the index, where
-    /// a file staged or unstaged moves between the tracked files and the new ones.
-    fn changes_patch(&self, path: &std::path::Path) -> bool {
-        let index = path.parent() == Some(self.git.own.as_path())
-            && path.file_name().is_some_and(|n| n == "index");
-        index || self.matters(path)
-    }
-}
-
 /// How the code under review stands against what the page last loaded: new commits or a rewrite
 /// on HEAD since the review opened, a base whose merge base moved (a fetch), or a working tree
 /// whose patch isn't the one the page has.
@@ -360,7 +214,7 @@ pub(crate) async fn local_change(
     opened_head: &str,
     merge_base: &str,
     served: Option<&str>,
-    patch: &str,
+    now: &str,
 ) -> nit_app::types::CodeChange {
     let mut change = nit_app::types::CodeChange::default();
     let (r, b, o) = (root.to_owned(), base.to_owned(), opened_head.to_owned());
@@ -375,7 +229,7 @@ pub(crate) async fn local_change(
     }
     // The page's own diff, from the git program, so the two can't disagree about the patch.
     if !change.any() {
-        change.files = served.is_some_and(|served| served != patch_hash(patch));
+        change.files = served.is_some_and(|served| served != now);
     }
     change
 }
@@ -406,12 +260,12 @@ async fn check_local(s: &AppState) -> bool {
     let opened = lock(&s.opened_head).clone();
     let seen = s.changes_seen();
     // Read now, not the kept one: the change may be a moment old.
-    let patch = s.patch_now().await;
+    let now = s.files_now().await.rev().to_owned();
     // An AI pass is over: what it left is nit's own change.
     // An edit of yours made during the pass is taken as the pass's; tell them apart by
     // the pass's own files if that matters.
     if let Some(before) = lock(&s.pass_from).take() {
-        seen_own_write(&mut lock(&s.served), &before, &patch_hash(&patch));
+        seen_own_write(&mut lock(&s.served), &before, &now);
     }
     let served = lock(&s.served).clone();
     let mut change = local_change(
@@ -420,7 +274,7 @@ async fn check_local(s: &AppState) -> bool {
         &opened,
         &s.merge_base(),
         served.as_deref(),
-        &patch,
+        &now,
     )
     .await;
     if !change.any() {
@@ -444,18 +298,6 @@ async fn check_local(s: &AppState) -> bool {
     true
 }
 
-/// The longest a watch may take to start: a huge tree is walked, on inotify.
-const WATCH_START: Duration = Duration::from_secs(30);
-
-/// A watcher that calls `heard` for each change to a file (not yet watching any). By default Linux
-/// also reports a file being opened or read, which nit does itself each time it looks.
-fn file_watcher(
-    heard: impl Fn(notify::Result<notify::Event>) + Send + 'static,
-) -> notify::Result<notify::RecommendedWatcher> {
-    let changes = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
-    notify::Watcher::new(heard, changes)
-}
-
 /// Watches the review's working tree and git refs through the OS's file events (`FSEvents`,
 /// `inotify`) for as long as the review is open. Events are filtered, debounced, and confirmed
 /// against git before a page hears of them; a hidden review is checked when it is next visible.
@@ -467,24 +309,30 @@ pub fn watch_local(s: &Shared) {
     let tree = Arc::clone(&s.tree);
     let started = tree.starting();
     tokio::spawn(async move {
-        let Some(git) = git_dirs(&root).await else {
-            return;
-        };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<std::path::PathBuf>();
-        let filter = Arc::new(Filter::new(&root, git));
-        let watch_root = root.clone();
-        let watching = Arc::clone(&filter);
-        let counted = Arc::clone(&tree);
         let operation = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&operation);
-        // Setting up a recursive watch walks the tree on inotify: off the async threads.
-        let setup = tokio::task::spawn_blocking(move || {
-            use notify::Watcher;
-            let sees = Arc::clone(&watching);
-            let mut watcher = file_watcher(move |event| {
-                let Ok(event) = event else { return };
-                for path in event.paths {
-                    // Counted here, before the quiet wait: the kept patch is stale at once.
+        // One watch per repository, shared with what keeps its checkout read
+        // (`nit_repo::watched`): this review reads its events while it is open.
+        let watcher = nit_repo::watched::watch(&root).await;
+        if let Some(shared) = &watcher {
+            let mut events = shared.subscribe();
+            let (shared, counted, stopped) = (
+                Arc::clone(shared),
+                Arc::clone(&tree),
+                Arc::clone(&operation),
+            );
+            let top = root.clone();
+            tokio::spawn(async move {
+                use tokio::sync::broadcast::error::RecvError;
+                loop {
+                    let path = match events.recv().await {
+                        Ok(path) => path,
+                        // Fell behind: something changed that wasn't heard here.
+                        Err(RecvError::Lagged(_)) => top.clone(),
+                        Err(RecvError::Closed) => return,
+                    };
+                    let sees = shared.filter();
+                    // Counted before the quiet wait: the kept patch is stale at once.
                     if sees.changes_patch(&path) {
                         counted.changed();
                     }
@@ -492,33 +340,13 @@ pub fn watch_local(s: &Shared) {
                     if is_operation {
                         stopped.store(true, Ordering::SeqCst);
                     }
-                    if is_operation || sees.matters(&path) {
-                        // The review went away: nobody to tell.
-                        let _ = tx.send(path);
+                    // The review went away: nobody to tell.
+                    if (is_operation || sees.matters(&path)) && tx.send(path).is_err() {
+                        return;
                     }
                 }
-            })
-            .ok()?;
-            watcher
-                .watch(&watch_root, notify::RecursiveMode::Recursive)
-                .ok()?;
-            // A worktree's git dirs live outside it.
-            for dir in [&watching.git.own, &watching.git.common] {
-                if !dir.starts_with(&watch_root) {
-                    let _ = watcher.watch(dir, notify::RecursiveMode::NonRecursive);
-                }
-            }
-            let refs = watching.git.common.join("refs");
-            if !refs.starts_with(&watch_root) {
-                let _ = watcher.watch(&refs, notify::RecursiveMode::Recursive);
-            }
-            Some(watcher)
-        });
-        // One that starts after its time is let go: nothing may count on it.
-        let watcher = tokio::time::timeout(WATCH_START, setup)
-            .await
-            .ok()
-            .and_then(|set_up| set_up.ok().flatten());
+            });
+        }
         if watcher.is_some() {
             tree.watching();
         }
@@ -718,78 +546,26 @@ mod local_tests {
     }
 
     #[tokio::test]
-    async fn only_what_can_change_a_review_matters() {
-        let dir = repo();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        let filter = Filter::new(&root, git_dirs(&root).await.unwrap());
-        assert!(filter.matters(&root.join("a.rs")));
-        assert!(filter.matters(&root.join("new/b.rs")));
-        assert!(
-            !filter.matters(&root.join("target/debug/nit")),
-            "build output"
-        );
-        assert!(filter.matters(&root.join(".git/HEAD")));
-        assert!(filter.matters(&root.join(".git/refs/heads/main")));
-        assert!(filter.matters(&root.join(".git/refs/remotes/origin/main")));
-        assert!(filter.matters(&root.join(".git/packed-refs")));
-        assert!(
-            !filter.matters(&root.join(".git/index")),
-            "git status rewrites it"
-        );
-        assert!(
-            filter.changes_patch(&root.join(".git/index")),
-            "a staged file moves in the patch"
-        );
-        assert!(filter.changes_patch(&root.join("a.rs")));
-        assert!(!filter.changes_patch(&root.join("target/debug/nit")));
-        assert!(filter.operation(&root.join(".git/MERGE_HEAD")));
-        assert!(filter.operation(&root.join(".git/rebase-merge")));
-        assert!(!filter.operation(&root.join(".git/index")));
-        assert!(!filter.operation(&root.join("MERGE_HEAD")));
-        assert!(!filter.matters(&root.join(".git/objects/ab/cdef")));
-        assert!(!filter.matters(&root.join(".git/logs/HEAD")));
-    }
-
-    /// A folder's own .gitignore counts as the one at the top does: a build that writes where
-    /// only a deeper one ignores must not have the patch read again for every file.
-    #[tokio::test]
-    async fn a_folders_own_gitignore_decides_what_matters_under_it() {
-        let dir = repo();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        std::fs::create_dir_all(root.join("crates/app/src")).unwrap();
-        std::fs::write(root.join("crates/.gitignore"), "out/\n!out/keep.txt\n").unwrap();
-        let filter = Filter::new(&root, git_dirs(&root).await.unwrap());
-        assert!(!filter.matters(&root.join("crates/out/debug/nit.o")));
-        assert!(!filter.matters(&root.join("crates/app/out/x")));
-        assert!(
-            filter.matters(&root.join("crates/out/keep.txt")),
-            "named back in"
-        );
-        assert!(filter.matters(&root.join("crates/app/src/main.rs")));
-        assert!(filter.matters(&root.join("out/x")), "only under crates");
-        // A .gitignore that changes is read again.
-        std::fs::write(root.join("crates/.gitignore"), "").unwrap();
-        assert!(filter.matters(&root.join("crates/.gitignore")));
-        assert!(filter.matters(&root.join("crates/out/debug/nit.o")));
-    }
-
-    #[tokio::test]
     async fn a_change_is_new_commits_a_rewrite_or_files() {
         let dir = repo();
         let d = dir.path();
         let head = nit_repo::git::out(d, ["rev-parse", "HEAD"]).await;
-        let patch = nit_repo::git::diff(d, &head, false).await;
-        let served = patch_hash(&patch);
-        let now = |patch: String| {
-            let (head, served) = (head.clone(), served.clone());
-            async move { local_change(d, &head, &head, &head, Some(&served), &patch).await }
+        let rev = || async {
+            nit_repo::git::review_patch(d, &head, false)
+                .await
+                .rev()
+                .to_owned()
         };
-        assert!(!now(patch.clone()).await.any(), "nothing yet");
+        let served = rev().await;
+        let now = |rev: String| {
+            let (head, served) = (head.clone(), served.clone());
+            async move { local_change(d, &head, &head, &head, Some(&served), &rev).await }
+        };
+        assert!(!now(served.clone()).await.any(), "nothing yet");
         // An edit in the working tree.
         std::fs::write(d.join("a.rs"), "fn a() { 1 }\n").unwrap();
-        let edited = nit_repo::git::diff(d, &head, false).await;
         assert_eq!(
-            now(edited).await,
+            now(rev().await).await,
             nit_app::types::CodeChange {
                 files: true,
                 ..Default::default()
@@ -814,12 +590,20 @@ mod local_tests {
         let dir = repo();
         let d = dir.path();
         let head = nit_repo::git::out(d, ["rev-parse", "HEAD"]).await;
-        let read = || async { patch_hash(&nit_repo::git::diff(d, &head, false).await) };
+        let read = || async {
+            nit_repo::git::review_patch(d, &head, false)
+                .await
+                .rev()
+                .to_owned()
+        };
         let files = |served: Option<String>| {
             let head = head.clone();
             async move {
-                let patch = nit_repo::git::diff(d, &head, false).await;
-                local_change(d, &head, &head, &head, served.as_deref(), &patch)
+                let now = nit_repo::git::review_patch(d, &head, false)
+                    .await
+                    .rev()
+                    .to_owned();
+                local_change(d, &head, &head, &head, served.as_deref(), &now)
                     .await
                     .files
             }
@@ -838,70 +622,5 @@ mod local_tests {
         std::fs::write(d.join("b.rs"), "fn b() {}\n").unwrap();
         seen_own_write(&mut served, &before, &read().await);
         assert!(files(served).await, "your edit, under nit's");
-    }
-
-    /// Reading a file isn't a change to it. Linux reports both, and nit reads the tree itself to
-    /// see what changed: heard, each look would call for the next.
-    #[tokio::test]
-    async fn reading_a_file_is_not_an_event() {
-        use notify::Watcher;
-        let dir = repo();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut watcher = file_watcher(move |e| {
-            let _ = tx.send(e);
-        })
-        .unwrap();
-        watcher
-            .watch(&root, notify::RecursiveMode::Recursive)
-            .unwrap();
-        // Every path heard about up to a file written now, however late a busy machine reports it.
-        let heard_until = |name: &str| {
-            let marker = root.join(name);
-            std::fs::write(&marker, "").unwrap();
-            let mut heard = Vec::new();
-            while !heard.contains(&marker) {
-                let event = rx.recv_timeout(Duration::from_secs(20)).unwrap();
-                heard.extend(event.unwrap().paths);
-            }
-            heard.retain(|p| *p != marker);
-            heard
-        };
-        // The new repository's own files, which may still be on their way.
-        heard_until("before");
-        std::fs::read(root.join("a.rs")).unwrap();
-        std::fs::read_dir(&root).unwrap().for_each(drop);
-        let heard = heard_until("after");
-        assert!(!heard.contains(&root.join("a.rs")), "{heard:?}");
-        assert!(!heard.contains(&root), "{heard:?}");
-    }
-
-    #[tokio::test]
-    async fn file_events_arrive_for_tracked_files_and_not_for_ignored_ones() {
-        use notify::Watcher;
-        let dir = repo();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        let filter = Arc::new(Filter::new(&root, git_dirs(&root).await.unwrap()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let f = Arc::clone(&filter);
-        let mut watcher = file_watcher(move |e| {
-            for p in e.map_or_default(|e| e.paths) {
-                if f.matters(&p) {
-                    let _ = tx.send(p);
-                }
-            }
-        })
-        .unwrap();
-        watcher
-            .watch(&root, notify::RecursiveMode::Recursive)
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        std::fs::create_dir_all(root.join("target")).unwrap();
-        std::fs::write(root.join("target/out.o"), "x").unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(rx.try_recv().is_err(), "ignored build output wakes nothing");
-        std::fs::write(root.join("a.rs"), "fn a() { 3 }\n").unwrap();
-        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(got.ends_with("a.rs"));
     }
 }
