@@ -132,7 +132,7 @@ pub struct Daemon {
 /// plugin's own thread has no process driver.
 fn plugins() -> Arc<nit_plugins::Plugins> {
     let runtime = tokio::runtime::Handle::try_current().ok();
-    nit_plugins::Plugins::new(
+    let plugins = nit_plugins::Plugins::new(
         nit_plugins::Plugins::dir_for_user(),
         nit_plugins::Limits::default(),
         move |url| {
@@ -141,7 +141,14 @@ fn plugins() -> Arc<nit_plugins::Plugins> {
             }
         },
         |line| term::log(&term::color::dim(line), &[]),
-    )
+    );
+    plugins.follow(|name| {
+        nit_app::conf::file::ConfigFile::shared()
+            .get()
+            .config
+            .plugin_on(name)
+    });
+    plugins
 }
 
 /// This install's secret: made once, kept where only you can read it.

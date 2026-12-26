@@ -24,6 +24,7 @@ If you run nit on Linux, update to this one.
 - Fix: after Show the whole file, the name of the code you'd scrolled into could stay drawn over the file's first line.
 - Settings shows one page at a time, each from its top; a search still looks through every page.
 - Toasts are wider, say a second fact on a line of its own under the first, and keep their × inside, at the end of the row.
+- Settings has a Plugins page: each of your plugins with what it's for and a switch, and a drawer with its commands, where they're offered and their keys, its log, and its folder and plugin.lua a click away. One nit turned off for failing too often is turned back on there; one that can't be read shows why and opens at that line.
 - Settings sections are divided by a hairline and more room, each with its line under its title.
 - Fix: a co-review could propose what a comment on the pull request already said on those lines. It is told what's been said there, and leaves those lines alone.
 - Fix: a security scanner that failed showed only the last line it printed, often not why, and offered to install it. It shows its last few lines, and no Install.

@@ -383,6 +383,10 @@ export const notificationsQuery = queryOptions({
 export const learnedQuery = (review: string | null) =>
   queryOptions({ queryKey: ["learned", review ?? ""], queryFn: () => api.learned(review), ...LOADED });
 
+/** Your plugins, with their commands and their state, for Settings → Plugins: asked through `review`. */
+export const pluginsQuery = (review: string | null) =>
+  queryOptions({ queryKey: ["plugins"], queryFn: () => api.plugins(review), enabled: review !== null, ...LOADED });
+
 /** Every security scanner Settings lists: whether each is on, and installed. */
 export const securityScannersQuery = (review: string | null) =>
   queryOptions({
@@ -433,7 +437,7 @@ export const askForSettings = (review: string | null) =>
       queryClient.query(agentsQuery),
       queryClient.query(languageServersQuery(review)),
       queryClient.query(securityScannersQuery(review)),
-      ...(review ? [queryClient.query(learnedQuery(review))] : []),
+      ...(review ? [queryClient.query(learnedQuery(review)), queryClient.query(pluginsQuery(review))] : []),
     ],
     SETTINGS_MS,
   );

@@ -366,7 +366,13 @@ async fn three_crashes_in_a_minute_turn_a_plugin_off_until_turned_back_on() {
         third.fault.unwrap().message,
         "Demo failed 3 times in a minute, so nit turned it off."
     );
-    assert_eq!(f.plugins.list()[0].state, PluginState::Off);
+    let off = &f.plugins.list()[0];
+    assert_eq!(off.state, PluginState::Off);
+    assert!(off.off_at.is_some());
+    assert_eq!(
+        off.error.as_deref(),
+        Some("Demo failed 3 times in a minute, so nit turned it off.")
+    );
 
     let refused = f.start("demo.ok");
     assert_eq!(
@@ -376,6 +382,13 @@ async fn three_crashes_in_a_minute_turn_a_plugin_off_until_turned_back_on() {
 
     assert!(f.plugins.turn_on("demo"));
     assert!(!f.plugins.turn_on("demo"), "it's on already");
+    assert_eq!(
+        (
+            f.plugins.list()[0].off_at,
+            f.plugins.list()[0].error.clone()
+        ),
+        (None, None)
+    );
     assert_eq!(f.run("demo.ok").await.state, PluginRunState::Done);
     assert!(f
         .log()
@@ -539,5 +552,58 @@ async fn a_plugin_adds_scanners_with_their_commands_and_a_wrong_one_is_left_out_
             "scanners[3] is left out: it has no command: a list of words, like { \"my-scanner\", \"--sarif\" }",
             "acme.rules is declared twice: the second is left out",
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_plugin_your_config_turns_off_is_listed_but_its_commands_dont_run() {
+    let f = fixture();
+    write(
+        &f.root,
+        "broken/plugin.lua",
+        "return nit.plugin({ name = 'broken',, })",
+    );
+    f.plugins.follow(|name| name != "demo" && name != "broken");
+    let list = f.plugins.list();
+    assert_eq!(
+        list.iter()
+            .map(|p| (p.name.as_str(), p.state, p.error.is_some()))
+            .collect::<Vec<_>>(),
+        [
+            ("broken", PluginState::Disabled, true),
+            ("demo", PluginState::Disabled, false)
+        ]
+    );
+    assert!(
+        !list[1].commands.is_empty(),
+        "its commands are still listed"
+    );
+    let refused = f
+        .plugins
+        .run("demo.ok", "r1", None, f.publish())
+        .unwrap_err();
+    assert_eq!(refused.0, "Demo is turned off in your settings");
+}
+
+#[tokio::test]
+async fn a_plugins_folder_and_source_are_found_by_its_name_only() {
+    let f = fixture();
+    write(
+        &f.root,
+        "broken/plugin.lua",
+        "return nit.plugin({\n\tname = 'broken',,\n})",
+    );
+    assert_eq!(f.plugins.folder_of("demo"), Some(f.root.join("demo")));
+    for outside in ["", ".", "..", "../demo", "demo/..", ".hidden", "missing"] {
+        assert_eq!(f.plugins.folder_of(outside), None, "{outside:?}");
+    }
+    assert_eq!(
+        f.plugins.source_of("demo"),
+        Some((f.root.join("demo/plugin.lua"), 1))
+    );
+    assert_eq!(
+        f.plugins.source_of("broken"),
+        Some((f.root.join("broken/plugin.lua"), 2)),
+        "at its error's line"
     );
 }

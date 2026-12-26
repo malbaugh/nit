@@ -710,9 +710,13 @@ export type PluginInfo = {
   description: string;
   state: PluginState;
   /**
-   * Why it's broken.
+   * Why it's broken, or why nit turned it off.
    */
   error: string | null;
+  /**
+   * When nit turned it off for failing too often.
+   */
+  offAt: number | null;
   /**
    * Commands left out of its spec, and why.
    */
@@ -745,7 +749,7 @@ export type PluginLogLine = {
   text: string;
 };
 
-export type PluginState = "on" | "off" | "broken";
+export type PluginState = "on" | "off" | "disabled" | "broken";
 
 /**
  * Where a command can run.

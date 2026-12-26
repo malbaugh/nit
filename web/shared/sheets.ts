@@ -70,4 +70,4 @@ export const openSettings = (page: SettingsPage) => setState(atSettings(page));
 
 /** Opens Settings at Language servers, with a language's drawer open; the list alone for none. */
 export const openLanguageServers = (language: string | null) =>
-  setState({ settingsOpen: true, settingsPage: "language-servers", settingsLanguage: language });
+  setState({ settingsOpen: true, settingsPage: "language-servers", settingsDrawer: language });

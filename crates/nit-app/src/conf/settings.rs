@@ -136,6 +136,8 @@ pub struct Config {
     /// Which servers serve a language, by nit's id for it (`typescript`, `rust`). Only your
     /// config.toml chooses them, never a repository's files.
     pub languages: BTreeMap<String, Language>,
+    /// Your plugins, by the name of their folder in `plugins` beside this file.
+    pub plugins: BTreeMap<String, Plugin>,
     /// Per repository, by its origin (host/owner/name) or, without one, its path.
     pub repo: BTreeMap<String, Repo>,
 }
@@ -532,6 +534,20 @@ impl Security {
     }
 }
 
+/// One of your plugins: `plugins/<name>/plugin.lua` beside config.toml.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Plugin {
+    /// Offer its commands and run its scanners. Off, Settings still lists it.
+    pub on: bool,
+}
+
+impl Default for Plugin {
+    fn default() -> Self {
+        Self { on: true }
+    }
+}
+
 /// A scanner nit knows: it scans each review when it's on your PATH.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", default)]
@@ -631,6 +647,12 @@ pub struct LanguageServer {
 }
 
 impl Config {
+    /// Whether your plugin `name` is on: every plugin is, unless you turned it off.
+    #[must_use]
+    pub fn plugin_on(&self, name: &str) -> bool {
+        self.plugins.get(name).is_none_or(|p| p.on)
+    }
+
     /// The language servers you declared, without those `read` reports as wrong.
     #[must_use]
     pub fn declared_servers(&self) -> Vec<nit_lsp::Declared> {

@@ -14,6 +14,7 @@ use serde_json::json;
 
 use super::api::{fail, ok, ApiResult};
 use super::state::Shared;
+use nit_app::term;
 use nit_app::types::{LiveEvent, PluginRun};
 use nit_plugins::Publish;
 
@@ -24,6 +25,9 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/plugins/spans", post(spans))
         .route("/api/plugins/{name}/log", get(log))
         .route("/api/plugins/{name}/on", post(turn_on))
+        .route("/api/plugins/folder", post(open_folder))
+        .route("/api/plugins/{name}/folder", post(open_plugin_folder))
+        .route("/api/plugins/{name}/source", post(open_source))
 }
 
 /// Each plugin with its commands. A changed spec is read again, which runs Lua: off the
@@ -89,6 +93,39 @@ pub(super) struct PluginLog {
 /// Turns a plugin that crashed too often back on.
 async fn turn_on(State(s): State<Shared>, Path(name): Path<String>) -> ApiResult {
     ok(json!({ "on": s.plugins.turn_on(&name) }))
+}
+
+fn no_plugin(name: &str) -> super::api::ApiError {
+    fail(404, format!("there's no plugin \"{name}\""))
+}
+
+fn reveal(path: &std::path::Path) -> Result<(), super::api::ApiError> {
+    crate::opener::reveal(path)
+        .map_err(|e| fail(500, format!("Couldn't open the file manager: {e}")))
+}
+
+/// Shows the plugins folder in your file manager, made first when there's none: where a plugin goes.
+async fn open_folder(State(s): State<Shared>) -> ApiResult {
+    let dir = s.plugins.dir();
+    std::fs::create_dir_all(dir)
+        .map_err(|e| fail(500, format!("Couldn't make {}: {e}", term::tilde(dir))))?;
+    reveal(dir)?;
+    ok(json!({ "ok": true }))
+}
+
+/// Shows one plugin's folder in your file manager.
+async fn open_plugin_folder(State(s): State<Shared>, Path(name): Path<String>) -> ApiResult {
+    reveal(&s.plugins.folder_of(&name).ok_or_else(|| no_plugin(&name))?)?;
+    ok(json!({ "ok": true }))
+}
+
+/// Opens a plugin's plugin.lua in your editor: at the line its error is on, when it can't be read.
+async fn open_source(State(s): State<Shared>, Path(name): Path<String>) -> ApiResult {
+    let (file, line) = s.plugins.source_of(&name).ok_or_else(|| no_plugin(&name))?;
+    nit_repo::config::open_in_editor(&s.root, &file, line)
+        .await
+        .map_err(|e| fail(502, e))?;
+    ok(json!({ "ok": true }))
 }
 
 /// A span the page's Effect code finished, as `web/modules/plugins/plugins-service.ts` reports it.
@@ -159,7 +196,8 @@ mod tests {
             version: "1.0.0".into(),
             description: String::new(),
             state: PluginState::Off,
-            error: None,
+            error: Some("Linear failed 3 times in a minute, so nit turned it off.".into()),
+            off_at: Some(1_700_000_000_000),
             problems: Vec::new(),
             commands: vec![Command {
                 id: "linear.open".into(),
@@ -174,7 +212,8 @@ mod tests {
             }),
             json!({"plugins": [{
                 "name": "linear", "label": "Linear", "version": "1.0.0", "description": "",
-                "state": "off", "error": null, "problems": [],
+                "state": "off", "error": "Linear failed 3 times in a minute, so nit turned it off.",
+                "offAt": 1_700_000_000_000_i64, "problems": [],
                 "commands": [{"id": "linear.open", "title": "Open the issue", "keys": ["g l"], "when": "review"}],
             }]})
         );

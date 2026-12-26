@@ -10,7 +10,7 @@ import type { INotificationService } from "~/shared/services/notification-servic
 import { type PagePanel, panelOfPage, placeOfPanel, readAddress, writeAddress } from "~/shared/state/address";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
-import { type State, settingsLanguageOf, settingsPageOf, settingsWord } from "~/shared/state/state";
+import { type State, settingsDrawerOf, settingsPageOf, settingsWord } from "~/shared/state/state";
 import { fileAt, fileIndexOf } from "./patch-files";
 import { currentFileOf, type IReviewService, isFoldedAway } from "./review-service";
 
@@ -32,7 +32,7 @@ export type NavigationSlice = Pick<
   | "overlay"
   | "settingsOpen"
   | "settingsPage"
-  | "settingsLanguage"
+  | "settingsDrawer"
   | "beside"
   | "page"
   | "narrow"
@@ -42,7 +42,7 @@ export type NavigationSlice = Pick<
 
 /** A screen or a panel over the review that is a place of its own: in the address, and in history. */
 type Panel = "settings" | PagePanel;
-type Panels = Pick<NavigationSlice, "settingsOpen" | "settingsPage" | "settingsLanguage" | "page">;
+type Panels = Pick<NavigationSlice, "settingsOpen" | "settingsPage" | "settingsDrawer" | "page">;
 
 /** The one shown, the topmost when several are open. */
 const panelOf = (s: Panels): Panel | null => (s.settingsOpen ? "settings" : panelOfPage(s.page));
@@ -50,7 +50,7 @@ const panelOf = (s: Panels): Panel | null => (s.settingsOpen ? "settings" : pane
 /** The panel and, in Settings, its page, as one word: a change of it is a move to another place. */
 const panelKey = (s: Panels) => {
   const panel = panelOf(s);
-  return panel === "settings" ? `settings/${settingsWord(s.settingsPage, s.settingsLanguage)}` : panel;
+  return panel === "settings" ? `settings/${settingsWord(s.settingsPage, s.settingsDrawer)}` : panel;
 };
 
 /** The store with exactly `panel` open, at `page` when it is Settings. */
@@ -58,7 +58,7 @@ const withPanel = (panel: string | null, page: string | null) => ({
   settingsOpen: panel === "settings",
   ...placeOfPanel(panel),
   ...(panel === "settings" && page
-    ? { settingsPage: settingsPageOf(page), settingsLanguage: settingsLanguageOf(page) }
+    ? { settingsPage: settingsPageOf(page), settingsDrawer: settingsDrawerOf(page) }
     : {}),
 });
 
@@ -202,9 +202,9 @@ export class NavigationService extends Disposable implements INavigationService 
     const { line, open, file } = address;
     const isPicked = this._isPanelPicked && !isFromHistory;
     this._isPanelPicked = false;
-    const { settingsPage, settingsLanguage } = this._state.get();
+    const { settingsPage, settingsDrawer } = this._state.get();
     const [panel, page] = isPicked
-      ? [panelOf(this._state.get()), settingsWord(settingsPage, settingsLanguage)]
+      ? [panelOf(this._state.get()), settingsWord(settingsPage, settingsDrawer)]
       : [address.panel, address.page];
     this._isApplyingUrl = true;
     try {
@@ -418,7 +418,7 @@ export class NavigationService extends Disposable implements INavigationService 
       isWhole: !!file && s.fullFiles.has(file.name),
       search: s.searchOpen ? s.search : null,
       panel,
-      page: panel === "settings" ? settingsWord(s.settingsPage, s.settingsLanguage) : null,
+      page: panel === "settings" ? settingsWord(s.settingsPage, s.settingsDrawer) : null,
     })}`;
   }
 }

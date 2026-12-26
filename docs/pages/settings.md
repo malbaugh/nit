@@ -15,7 +15,8 @@ Your settings are in `~/.config/nit/config.toml`. You can edit it by hand: nit r
 - Notifications: when nit tells you something, like someone asking for your review.
 - AI and MCP: which AI nit uses, and what your agent's tools may do.
 - Language servers: each language nit reads, the server that answers for it and its linters. A language's Settings opens it in a drawer, which chooses its server, adds your own, and adds linters.
-- Security: the scanners that check each review, and the least severe finding shown., below.
+- Plugins: your plugins, from the `plugins` folder beside config.toml, each with a switch. Off (`on = false` under `[plugins.<name>]`), its commands aren't offered and its scanners don't run. A plugin opens in a drawer with its commands, where each is offered and its key, its log, and its folder and `plugin.lua` a click away. One nit turned off for failing too often is turned back on there. One whose `plugin.lua` can't be read shows its error, opens at that line, and Check again reads it once you've fixed it.
+- Security: the scanners that check each review, and the least severe finding shown. See Security scanners, below.
 - Connections: your GitHub account, how often nit checks it, viewed marks in step with the pull request, and the Open in nit bookmark.
 - Commands: your editor, which `key:open-in-editor` opens, and how pull requests are checked out.
 - About: your version, updates and every release's notes.

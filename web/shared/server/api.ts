@@ -463,8 +463,8 @@ export const api = {
     change("/api/github/review", { event, summary, ids, single }, PostResult),
   resolveThread: (id: string, resolved: boolean) => call("POST", `/api/github/threads/${id}/resolve`, { resolved }),
 
-  /** Your plugins and their commands. */
-  plugins: () => call<PluginList>("GET", "/api/plugins"),
+  /** Your plugins and their commands. Every review has them; Settings on its own page asks through the one it shows. */
+  plugins: (review?: string | null) => request<PluginList>("GET", `${at(review)}/api/plugins`),
   /**
    * Starts a plugin's command: the run at once, how it goes on the live connection. `traceparent`
    * (W3C) is the page's span for it: the run, and every line it logs, join that trace.
@@ -473,7 +473,8 @@ export const api = {
     change("/api/plugins/run", { command, traceparent }, PluginRunStarted),
   /** The page's spans as they end: `nit --debug` prints them. Says whether it's watching. */
   reportSpans: (spans: FinishedSpan[]) => call<{ debug: boolean }>("POST", "/api/plugins/spans", { spans }),
-  pluginLog: (name: string) => call<PluginLog>("GET", `/api/plugins/${encodeURIComponent(name)}/log`),
+  pluginLog: (name: string, review?: string | null) =>
+    request<PluginLog>("GET", `${at(review)}/api/plugins/${encodeURIComponent(name)}/log`),
   /**
    * The review's security scan, started when its patch has none kept; `again` scans even so, and
    * `download` lets Trivy download its database first. It settles on the live connection.
@@ -482,7 +483,16 @@ export const api = {
   /** Every security scanner Settings lists, on and installed or not. */
   securityScanners: (review: string | null) => request<Scanners>("GET", `${at(review)}/api/security/scanners`),
   /** Turns a plugin that failed too often back on. */
-  turnPluginOn: (name: string) => call<{ on: boolean }>("POST", `/api/plugins/${encodeURIComponent(name)}/on`, {}),
+  turnPluginOn: (name: string, review?: string | null) =>
+    request<{ on: boolean }>("POST", `${at(review)}/api/plugins/${encodeURIComponent(name)}/on`, {}),
+  /** Shows the plugins folder in your file manager, made first when there's none. */
+  openPluginsFolder: (review?: string | null) => request<{ ok: true }>("POST", `${at(review)}/api/plugins/folder`, {}),
+  /** Shows a plugin's folder in your file manager. */
+  openPluginFolder: (name: string, review?: string | null) =>
+    request<{ ok: true }>("POST", `${at(review)}/api/plugins/${encodeURIComponent(name)}/folder`, {}),
+  /** Opens a plugin's plugin.lua in your editor, at its error's line when it can't be read. */
+  openPluginSource: (name: string, review?: string | null) =>
+    request<{ ok: true }>("POST", `${at(review)}/api/plugins/${encodeURIComponent(name)}/source`, {}),
 
   symbols: (path: string, prev?: string, includeOld = true) =>
     ask<{ new: Sym[] | null; old: Sym[] | null }>(`/api/symbols?${q({ path, prev, old: includeOld ? undefined : 0 })}`),

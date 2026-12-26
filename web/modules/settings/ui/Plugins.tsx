@@ -1,0 +1,403 @@
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, use, useState } from "react";
+import { IPluginsService } from "~/modules/plugins/plugins-service";
+import { PluginLog } from "~/modules/plugins/ui/PluginStatus";
+import { timeOfDay } from "~/shared/lib/date";
+import { reasonOf } from "~/shared/server/answers";
+import { api, pageReview } from "~/shared/server/api";
+import type { PluginCommand, PluginInfo } from "~/shared/server/nit";
+import { pluginsQuery, queryClient } from "~/shared/server/query";
+import { useService } from "~/shared/state/service";
+import { setState } from "~/shared/state/state";
+import { Button } from "~/ui/Button";
+import { EmptyLine } from "~/ui/EmptyState";
+import { Page as FileIcon, FolderOpen, NavArrowRight, PuzzlePiece, WarningCircle } from "~/ui/icons";
+import { SidePanel, SidePanelActions, SidePanelBody } from "~/ui/SidePanel";
+import { Kbd } from "~/ui/Tooltip";
+import { useWork } from "~/ui/use-work";
+import { Unread } from "./controls/CheckAgain";
+import { Find, Page, Pending, Section, useSettingsRepo } from "./controls/layout";
+import { SavedSwitch } from "./controls/Setting";
+import { Lines } from "./LanguageServers";
+
+/** Opens a plugin in its drawer over Plugins; null closes it. */
+export const openPlugin = (name: string | null) => setState({ settingsPage: "plugins", settingsDrawer: name });
+
+/** Every review has your plugins: with none, there is nothing to ask. */
+const NO_REVIEW = "Run nit in a repository to see your plugins.";
+
+const commandsOf = (n: number) => `${n} command${n === 1 ? "" : "s"}`;
+
+/** Where a command is offered, as its plugin.lua says. */
+const WHERE: Record<PluginCommand["when"], string> = { review: "In a review", global: "Anywhere" };
+
+/** The smallest plugin.lua there is, for the empty page. */
+const EXAMPLE = `return nit.plugin({
+  name = "hello",
+  version = "0.1.0",
+  commands = {
+    { id = "hello.say", title = "Say hello", run = function(ctx)
+      ctx:log("info", "hello")
+    end },
+  },
+})`;
+
+/**
+ * Asks for the plugins again, and in a review offers their commands again: a plugin turned on, off
+ * or fixed changes what the palette has.
+ */
+function useReread() {
+  const plugins = useService(IPluginsService);
+  const { review } = useSettingsRepo();
+  return () =>
+    Promise.all([
+      pageReview ? plugins.load() : null,
+      queryClient.invalidateQueries({ queryKey: pluginsQuery(review).queryKey }),
+    ]);
+}
+
+/** Turns a plugin on or off in config.toml (`[plugins.<name>] on`), then reads the plugins again. */
+function useSwitch(plugin: PluginInfo) {
+  const reread = useReread();
+  return async (on: boolean) => {
+    await api.setConfig(`plugins.${plugin.name}.on`, on);
+    await reread();
+  };
+}
+
+/** The plugins folder in your file manager, made first when there's none. */
+function OpenFolder({ tone = "secondary" }: { tone?: "primary" | "secondary" }) {
+  const { review } = useSettingsRepo();
+  return (
+    <Button size="sm" tone={tone} onClick={() => api.openPluginsFolder(review)}>
+      <FolderOpen width={14} height={14} />
+      Open plugins folder
+    </Button>
+  );
+}
+
+/**
+ * Your plugins: each with what it's for, its switch, and the way into its drawer, where its
+ * commands, its log and its files are. One that is off or broken says why on its row.
+ */
+export function Plugins() {
+  const { review } = useSettingsRepo();
+  const q = useQuery(pluginsQuery(review));
+  const query = use(Find);
+  const plugins = [...(q.data?.plugins ?? [])].sort((a, b) => a.label.localeCompare(b.label));
+  return (
+    <Page
+      title="Plugins"
+      about="Commands of your own, in the palette and on your keys."
+      action={review && plugins.length ? <OpenFolder /> : null}
+    >
+      {review === null ? (
+        <Section>
+          <div data-row={query ? undefined : ""}>
+            <EmptyLine>{NO_REVIEW}</EmptyLine>
+          </div>
+        </Section>
+      ) : q.isError ? (
+        <Section>
+          <Unread label="Plugins" find="plugins" onCheck={() => void q.refetch()} />
+        </Section>
+      ) : !q.data ? (
+        <Section>
+          <Pending labels={["Plugins"]} />
+        </Section>
+      ) : plugins.length ? (
+        <Section>
+          <Lines>
+            {plugins.map((p) => (
+              <PluginLine key={p.name} plugin={p} />
+            ))}
+          </Lines>
+        </Section>
+      ) : (
+        <Section>
+          {/* A search finds the plugins you have, not the lack of them. */}
+          <div data-row={query ? undefined : ""}>
+            <NoPlugins />
+          </div>
+        </Section>
+      )}
+    </Page>
+  );
+}
+
+/** No plugins: what one is, the smallest there is, and where it goes. */
+function NoPlugins() {
+  return (
+    <div className="flex flex-col items-start gap-3 rounded-card bg-canvas p-5 ring ring-line-soft">
+      <div className="flex items-center gap-3">
+        <span className="flex size-9 items-center justify-center rounded-control bg-accent-tint text-accent-ink">
+          <PuzzlePiece aria-hidden width={18} height={18} />
+        </span>
+        <div>
+          <p className="text-body font-medium text-ink">No plugins yet</p>
+          <p className="text-caption text-ink-3">
+            A plugin is a folder with a plugin.lua in it, in nit's plugins folder.
+          </p>
+        </div>
+      </div>
+      <pre className="w-full overflow-x-auto overscroll-x-none rounded-control bg-field p-3 font-mono text-caption leading-5 text-ink-2">
+        {EXAMPLE}
+      </pre>
+      <OpenFolder tone="primary" />
+    </div>
+  );
+}
+
+/** A plugin's initial on its own tint, so rows tell apart at a glance; red when it can't be read. */
+function PluginMark({ plugin, size }: { plugin: PluginInfo; size: "row" | "drawer" }) {
+  // Its name picks one of eight hues round the theme's accent, the same every time.
+  const hue = [...plugin.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 8;
+  const tinted = plugin.state === "on" || plugin.state === "off";
+  const style = tinted
+    ? {
+        background: `color-mix(in oklch, oklch(from var(--color-accent) l c calc(h + ${hue * 45})) 18%, transparent)`,
+        color: `oklch(from var(--color-accent-ink) l c calc(h + ${hue * 45}))`,
+      }
+    : undefined;
+  return (
+    <span
+      aria-hidden
+      style={style}
+      className={`flex shrink-0 items-center justify-center rounded-control font-semibold ${
+        size === "row" ? "size-8 text-body" : "size-10 text-title"
+      } ${tinted ? "" : plugin.state === "broken" ? "bg-red-tint text-red-ink" : "bg-inset text-ink-3"}`}
+    >
+      {(plugin.label[0] ?? "?").toUpperCase()}
+    </span>
+  );
+}
+
+/** What a row says under its name: why it is off or broken, else what it's for. */
+function rowLine(plugin: PluginInfo): { text: string; tone: string } {
+  if (plugin.state === "broken") return { text: "Its plugin.lua can't be read.", tone: "text-red-ink" };
+  if (plugin.state === "off") return { text: "nit turned it off: it failed too often.", tone: "text-orange-ink" };
+  if (plugin.state === "disabled") return { text: "Off. Its commands aren't offered.", tone: "text-ink-3" };
+  return { text: plugin.description || commandsOf(plugin.commands.length), tone: "text-ink-3" };
+}
+
+/** One plugin: its mark, name and version, what it's for, its switch, and the way into its drawer. */
+function PluginLine({ plugin }: { plugin: PluginInfo }) {
+  const query = use(Find);
+  const flip = useSwitch(plugin);
+  const words = `plugins ${plugin.label} ${plugin.name} ${plugin.description} ${plugin.commands.map((c) => c.title).join(" ")}`;
+  if (query && !words.toLowerCase().includes(query)) return null;
+  const said = rowLine(plugin);
+  return (
+    <div data-row className="group/line relative flex min-h-14 items-center gap-3 px-2 py-2 hover:bg-hover">
+      <PluginMark plugin={plugin} size="row" />
+      {/* The whole row opens the drawer; the switch sits above it. */}
+      <button
+        type="button"
+        onClick={() => openPlugin(plugin.name)}
+        aria-label={`${plugin.label} details`}
+        className="flex min-w-0 flex-1 flex-col rounded-chip text-left outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:shadow-focus-field"
+      >
+        <span className="flex items-baseline gap-2">
+          <span className="truncate text-body font-medium text-ink">{plugin.label}</span>
+          {plugin.version ? <span className="font-mono text-caption text-ink-3">{plugin.version}</span> : null}
+        </span>
+        <span className={`truncate text-caption ${said.tone}`}>{said.text}</span>
+      </button>
+      <span className="relative flex shrink-0 items-center gap-2">
+        <SavedSwitch label={`${plugin.label} plugin`} on={plugin.state !== "disabled"} save={flip} />
+        <NavArrowRight aria-hidden width={16} height={16} className="text-ink-3 group-hover/line:text-ink-2" />
+      </span>
+    </div>
+  );
+}
+
+/**
+ * One plugin, in a drawer over Settings → Plugins: what it is and why it's off or broken, its
+ * commands with where they're offered and their keys, its log; at its foot its files, and the
+ * way back for one that is off, broken or turned off.
+ */
+export function PluginDrawer({ name }: { name: string | null }) {
+  const { review } = useSettingsRepo();
+  const q = useQuery(pluginsQuery(review));
+  // The plugin stays drawn while the drawer leaves.
+  const [shown, setShown] = useState(name);
+  if (name !== null && name !== shown) setShown(name);
+  const plugin = shown ? q.data?.plugins.find((p) => p.name === shown) : undefined;
+  return (
+    <SidePanel
+      open={name !== null}
+      onOpenChange={(isOpen) => !isOpen && openPlugin(null)}
+      title={plugin?.label ?? shown ?? ""}
+      about={plugin?.version || undefined}
+      width="w-[560px]"
+    >
+      <SidePanelBody className="px-5 pt-4 pb-6">
+        {plugin ? (
+          <PluginBody plugin={plugin} />
+        ) : review === null ? (
+          <EmptyLine>{NO_REVIEW}</EmptyLine>
+        ) : q.data ? (
+          <EmptyLine>You have no plugin called {shown}.</EmptyLine>
+        ) : (
+          <Section>
+            <Pending labels={["Commands"]} />
+          </Section>
+        )}
+      </SidePanelBody>
+      {plugin ? <DrawerActions plugin={plugin} /> : null}
+    </SidePanel>
+  );
+}
+
+function PluginBody({ plugin }: { plugin: PluginInfo }) {
+  const { review } = useSettingsRepo();
+  return (
+    <>
+      <div className="flex items-start gap-3">
+        <PluginMark plugin={plugin} size="drawer" />
+        <div className="min-w-0 pt-0.5">
+          {plugin.state === "broken" ? (
+            <p className="text-body text-pretty text-ink-2">
+              Its commands are unknown until its plugin.lua reads cleanly.
+            </p>
+          ) : (
+            <>
+              <p className="text-body text-pretty text-ink-2">{plugin.description || "It has no description."}</p>
+              <p className="mt-0.5 text-caption text-ink-3">{commandsOf(plugin.commands.length)}</p>
+            </>
+          )}
+        </div>
+      </div>
+      <Notice plugin={plugin} />
+      {plugin.state === "broken" ? null : (
+        <Section title="Commands" about="In the palette under its name. Change their keys in Keyboard shortcuts.">
+          <Lines>
+            {plugin.commands.map((c) => (
+              <CommandLine key={c.id} command={c} canRun={plugin.state === "on"} />
+            ))}
+          </Lines>
+          {plugin.commands.length ? null : <EmptyLine>It adds no commands.</EmptyLine>}
+        </Section>
+      )}
+      {plugin.problems.length ? (
+        <Section title="Left out" about="Commands its plugin.lua has that nit couldn't take, and why.">
+          <ul data-row className="flex flex-col gap-1.5 px-2 text-caption text-pretty text-ink-2">
+            {plugin.problems.map((p) => (
+              <li key={p} className="flex gap-2">
+                <WarningCircle aria-hidden width={14} height={14} className="mt-px shrink-0 text-orange" />
+                {p}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+      {plugin.state === "broken" ? null : (
+        <Section title="Log" about="What it wrote last, the newest at the bottom.">
+          <div data-row>
+            <PluginLog plugin={plugin.name} review={review} />
+          </div>
+        </Section>
+      )}
+    </>
+  );
+}
+
+/** Why a plugin isn't on, in the tone of how much it matters, with the error that says where. */
+function Notice({ plugin }: { plugin: PluginInfo }) {
+  if (plugin.state === "on") return null;
+  const tones = {
+    off: "bg-orange-tint text-orange-ink",
+    broken: "bg-red-tint text-red-ink",
+    disabled: "bg-inset text-ink-2",
+  } as const;
+  const said: Record<typeof plugin.state, ReactNode> = {
+    off: (
+      <>
+        {plugin.error ?? "nit turned it off: it failed too often."}
+        {plugin.offAt ? ` That was at ${timeOfDay(plugin.offAt)}.` : null} Its commands don't run until you turn it back
+        on.
+      </>
+    ),
+    broken: "Its plugin.lua can't be read, so its commands are left out. Fix it, then check again.",
+    disabled: "You turned it off: its commands aren't offered and its scanners don't run.",
+  };
+  return (
+    <div
+      role={plugin.state === "disabled" ? "note" : "alert"}
+      className={`mt-4 rounded-control px-3 py-2.5 ${tones[plugin.state]}`}
+    >
+      <p className="text-caption text-pretty">{said[plugin.state]}</p>
+      {plugin.state === "broken" && plugin.error ? (
+        <p className="mt-1.5 font-mono text-micro leading-5 whitespace-pre-wrap wrap-anywhere">{plugin.error}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** A command: its title, where it's offered and its key; in a review, Run tries it. */
+function CommandLine({ command, canRun }: { command: PluginCommand; canRun: boolean }) {
+  const plugins = useService(IPluginsService);
+  return (
+    <div data-row className="flex min-h-10 items-center gap-3 px-2">
+      <span className="min-w-0 flex-1 truncate text-body text-ink">{command.title}</span>
+      <span className="shrink-0 text-caption text-ink-3">{WHERE[command.when]}</span>
+      <CommandKey id={command.id} keys={command.keys} />
+      {pageReview && canRun ? (
+        <Button size="sm" tone="ghost" aria-label={`Run ${command.title}`} onClick={() => plugins.run(command.id)}>
+          Run
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** A command's key: yours in a review, where its command is offered; the one it asks for outside one. */
+function CommandKey({ id, keys }: { id: string; keys: string[] }) {
+  if (pageReview) return <Kbd action={id} />;
+  return keys[0] ? <Kbd k={keys[0]} /> : null;
+}
+
+/**
+ * At the drawer's foot, always there: the plugin's folder and its plugin.lua, and the way back for
+ * one that isn't on: Turn on (you turned it off), Turn back on (nit did), Check again (broken).
+ */
+function DrawerActions({ plugin }: { plugin: PluginInfo }) {
+  const plugins = useService(IPluginsService);
+  const { review } = useSettingsRepo();
+  const reread = useReread();
+  const flip = useSwitch(plugin);
+  const work = useWork();
+  const back: Record<Exclude<PluginInfo["state"], "on">, { label: string; run: () => Promise<unknown> }> = {
+    disabled: { label: "Turn on", run: () => flip(true) },
+    off: { label: "Turn back on", run: () => plugins.turnOn(plugin.name, review).then(reread) },
+    broken: { label: "Check again", run: reread },
+  };
+  const way = plugin.state === "on" ? null : back[plugin.state];
+  const open = (run: () => Promise<unknown>) => work.start(run);
+  return (
+    <SidePanelActions>
+      {work.error ? (
+        <span role="alert" className="mr-auto min-w-0 truncate px-1.5 text-caption text-red-ink">
+          {reasonOf(work.error)}
+        </span>
+      ) : null}
+      <Button size="sm" tone="ghost" onClick={() => open(() => api.openPluginFolder(plugin.name, review))}>
+        <FolderOpen width={14} height={14} />
+        Reveal folder
+      </Button>
+      <Button
+        size="sm"
+        tone={way ? "secondary" : "primary"}
+        onClick={() => open(() => api.openPluginSource(plugin.name, review))}
+      >
+        <FileIcon width={14} height={14} />
+        Open plugin.lua
+      </Button>
+      {way ? (
+        <Button size="sm" tone="primary" loading={work.isSlow} onClick={() => open(way.run)}>
+          {way.label}
+        </Button>
+      ) : null}
+    </SidePanelActions>
+  );
+}

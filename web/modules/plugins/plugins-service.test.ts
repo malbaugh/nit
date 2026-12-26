@@ -14,6 +14,7 @@ const LINEAR: PluginInfo = {
   description: "",
   state: "on",
   error: null,
+  offAt: null,
   problems: [],
   commands: [{ id: "linear.open", title: "Open the issue", keys: ["g l"], when: "review" }],
 };
@@ -39,7 +40,13 @@ function setUp(answer: Effect.Effect<{ run: PluginRun }, Refused> = Effect.succe
   const traceparents: (string | undefined)[] = [];
   const spans: FinishedSpan[] = [];
   const server = {
-    plugins: async () => ({ plugins: [LINEAR, { ...LINEAR, name: "broken", state: "broken", commands: [] }] }),
+    plugins: async () => ({
+      plugins: [
+        LINEAR,
+        { ...LINEAR, name: "broken", state: "broken", commands: [] },
+        { ...LINEAR, name: "notes", state: "disabled", commands: [{ ...LINEAR.commands[0], id: "notes.add" }] },
+      ],
+    }),
     runPlugin: (command: string, traceparent?: string) => {
       asked.push(command);
       traceparents.push(traceparent);
@@ -56,7 +63,7 @@ function setUp(answer: Effect.Effect<{ run: PluginRun }, Refused> = Effect.succe
   return { plugins, registry, asked, traceparents, spans, runs: () => state.get().pluginRuns };
 }
 
-test("each plugin command becomes an action in the Plugins group, on its keys", async () => {
+test("each plugin command becomes an action in the Plugins group, on its keys; one you turned off offers none", async () => {
   const { plugins, registry, asked } = setUp();
   await plugins.load();
   const [action] = registry.actions;

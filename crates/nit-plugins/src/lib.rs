@@ -10,11 +10,11 @@ mod worker;
 use nit_app::types::{now_ms, PluginFault, PluginFaultKind, PluginRun, PluginRunState};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 pub use spec::{Command, Scanner, Spec, When};
@@ -54,8 +54,10 @@ pub struct PluginInfo {
     pub version: String,
     pub description: String,
     pub state: PluginState,
-    /// Why it's broken.
+    /// Why it's broken, or why nit turned it off.
     pub error: Option<String>,
+    /// When nit turned it off for failing too often.
+    pub off_at: Option<i64>,
     /// Commands left out of its spec, and why.
     pub problems: Vec<String>,
     pub commands: Vec<Command>,
@@ -68,6 +70,8 @@ pub enum PluginState {
     On,
     /// It crashed too often.
     Off,
+    /// You turned it off: `on = false` under `[plugins.<name>]` in config.toml.
+    Disabled,
     /// Its spec can't be read.
     Broken,
 }
@@ -120,6 +124,8 @@ pub struct Plugins {
     /// `nit --debug` is watching: every log line, effect and page span is printed too.
     debug: AtomicBool,
     me: Weak<Plugins>,
+    /// Whether your config has a plugin on; every one is until it's set.
+    switch: OnceLock<Box<IsOn>>,
     inner: Mutex<Inner>,
 }
 
@@ -130,7 +136,8 @@ struct Inner {
     /// Loaded plugins, with the spec they were loaded from.
     workers: HashMap<String, ([u8; 32], Worker)>,
     crashes: HashMap<String, VecDeque<Instant>>,
-    off: HashSet<String>,
+    /// Plugins nit turned off for crashing, with when.
+    off: HashMap<String, i64>,
     logs: HashMap<String, VecDeque<LogLine>>,
     runs: HashMap<String, Live>,
 }
@@ -167,6 +174,7 @@ impl Plugins {
             print: Box::new(print),
             debug: AtomicBool::new(false),
             me: me.clone(),
+            switch: OnceLock::new(),
             inner: Mutex::default(),
         })
     }
@@ -178,6 +186,44 @@ impl Plugins {
         config
             .parent()
             .map_or_else(|| PathBuf::from("plugins"), |d| d.join("plugins"))
+    }
+
+    /// Where your config says whether a plugin is on (`[plugins.<name>] on`), asked each time.
+    /// Set once; until then every plugin is on.
+    pub fn follow(&self, is_on: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        let _ = self.switch.set(Box::new(is_on));
+    }
+
+    fn is_on(&self, name: &str) -> bool {
+        self.switch.get().is_none_or(|is_on| is_on(name))
+    }
+
+    /// The folder plugins are found in.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// `name`'s folder, when it is one of your plugins: a name can't reach outside the plugins folder.
+    #[must_use]
+    pub fn folder_of(&self, name: &str) -> Option<PathBuf> {
+        let plain = !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']);
+        let folder = self.dir.join(name);
+        (plain && folder.join("plugin.lua").is_file()).then_some(folder)
+    }
+
+    /// `name`'s plugin.lua, with the line its error is on when it can't be read; line 1 otherwise.
+    #[must_use]
+    pub fn source_of(&self, name: &str) -> Option<(PathBuf, u32)> {
+        let file = self.folder_of(name)?.join("plugin.lua");
+        let line = self
+            .list()
+            .into_iter()
+            .find(|p| p.name == name && p.state != PluginState::Off)
+            .and_then(|p| p.error)
+            .and_then(|e| line_of_error(&e))
+            .unwrap_or(1);
+        Some((file, line))
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -204,10 +250,17 @@ impl Plugins {
             .filter_map(|name| {
                 self.refresh(&mut inner, name);
                 let read = inner.specs.get(name)?;
+                let off_at = inner.off.get(name).copied();
                 let (state, error, spec) = match &read.spec {
-                    Ok(spec) if inner.off.contains(name) => (PluginState::Off, None, Some(spec)),
+                    Err(why) if self.is_on(name) => (PluginState::Broken, Some(why.clone()), None),
+                    Err(why) => (PluginState::Disabled, Some(why.clone()), None),
+                    Ok(spec) if !self.is_on(name) => (PluginState::Disabled, None, Some(spec)),
+                    Ok(spec) if off_at.is_some() => (
+                        PluginState::Off,
+                        Some(stopped_fault(&label(name), self.limits.crashes).message),
+                        Some(spec),
+                    ),
                     Ok(spec) => (PluginState::On, None, Some(spec)),
-                    Err(why) => (PluginState::Broken, Some(why.clone()), None),
                 };
                 Some(PluginInfo {
                     name: name.clone(),
@@ -216,6 +269,7 @@ impl Plugins {
                     description: spec.map_or_default(|s| s.description.clone()),
                     state,
                     error,
+                    off_at,
                     problems: spec.map_or_default(|s| s.problems.clone()),
                     commands: spec.map_or_default(|s| s.commands.clone()),
                 })
@@ -302,8 +356,14 @@ impl Plugins {
             progress: None,
             fault: None,
         };
+        if !self.is_on(&name) {
+            return Err(NoCommand(format!(
+                "{} is turned off in your settings",
+                label(&name)
+            )));
+        }
         self.record(&mut inner, &name, &Of::run(&run), "info", "started");
-        if inner.off.contains(&name) {
+        if inner.off.contains_key(&name) {
             run.state = PluginRunState::Failed;
             run.fault = Some(stopped_fault(&run.label, self.limits.crashes));
             publish(&run);
@@ -473,7 +533,7 @@ impl Plugins {
         if crashes.len() < self.limits.crashes {
             return false;
         }
-        inner.off.insert(name.to_string());
+        inner.off.insert(name.to_string(), now_ms());
         inner.workers.remove(name);
         true
     }
@@ -482,7 +542,7 @@ impl Plugins {
     pub fn turn_on(&self, name: &str) -> bool {
         let mut inner = self.inner();
         inner.crashes.remove(name);
-        let was_off = inner.off.remove(name);
+        let was_off = inner.off.remove(name).is_some();
         if was_off {
             self.record(&mut inner, name, &Of::default(), "info", "turned back on");
         }
@@ -700,6 +760,15 @@ fn fault(kind: PluginFaultKind, message: &str, retry_after: Option<f64>) -> Plug
         message: message.to_string(),
         retry_at,
     }
+}
+
+/// Whether a plugin is on, by its name.
+type IsOn = dyn Fn(&str) -> bool + Send + Sync;
+
+/// The line a Luau error is on: `demo/plugin.lua:20: …` is on 20.
+fn line_of_error(error: &str) -> Option<u32> {
+    let (_, after) = error.split_once("plugin.lua:")?;
+    after.split(':').next()?.parse().ok()
 }
 
 fn stopped_fault(label: &str, crashes: usize) -> PluginFault {

@@ -34,8 +34,9 @@ export interface IPluginsService {
   /** The plugin's last command again. */
   retry(plugin: string): void;
   dismiss(plugin: string): void;
-  turnOn(plugin: string): Promise<void>;
-  log(plugin: string): Promise<PluginLogLine[]>;
+  /** `review` is the one to ask through, for Settings on its own page; the page's review for none. */
+  turnOn(plugin: string, review?: string | null): Promise<void>;
+  log(plugin: string, review?: string | null): Promise<PluginLogLine[]>;
 }
 
 export const IPluginsService = createServiceId<IPluginsService>("pluginsService");
@@ -87,7 +88,7 @@ export class PluginsService extends Disposable implements IPluginsService {
 
   async load() {
     const { plugins } = await this._server.plugins();
-    const usable = plugins.filter((p) => p.state !== "broken");
+    const usable = plugins.filter((p) => p.state !== "broken" && p.state !== "disabled");
     this._named = new Map(usable.flatMap((p) => p.commands.map((c) => [c.id, { label: p.label, title: c.title }])));
     // The old ones go first: the registry refuses an id it holds.
     this._actions.clear();
@@ -129,13 +130,13 @@ export class PluginsService extends Disposable implements IPluginsService {
     });
   }
 
-  async turnOn(plugin: string) {
-    await this._server.turnPluginOn(plugin);
+  async turnOn(plugin: string, review?: string | null) {
+    await this._server.turnPluginOn(plugin, review);
     this.dismiss(plugin);
   }
 
-  async log(plugin: string) {
-    return (await this._server.pluginLog(plugin)).lines;
+  async log(plugin: string, review?: string | null) {
+    return (await this._server.pluginLog(plugin, review)).lines;
   }
 
   private _ended(run: PluginRun) {

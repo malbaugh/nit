@@ -70,7 +70,7 @@ export function useLanguageServers(review: string | null) {
 }
 
 /** Opens a language in its drawer over Language servers; null closes it. */
-export const openLanguage = (id: string | null) => setState({ settingsPage: "language-servers", settingsLanguage: id });
+export const openLanguage = (id: string | null) => setState({ settingsPage: "language-servers", settingsDrawer: id });
 
 /** Whether the search is for this language: by its name, its server or its files. */
 function useIsFound() {

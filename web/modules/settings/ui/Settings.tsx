@@ -22,7 +22,7 @@ import {
   getState,
   type SettingsPage,
   setState,
-  settingsLanguageOf,
+  settingsDrawerOf,
   settingsPageOf,
   settingsWord,
   useStore,
@@ -44,6 +44,7 @@ import {
   NavArrowLeft,
   Page,
   PlugTypeA,
+  PuzzlePiece,
   Search,
   ShieldCheck,
   Sparks,
@@ -61,6 +62,7 @@ import { useConfig } from "./controls/Setting";
 import { LanguageDrawer } from "./LanguageDrawer";
 import { LanguageServers } from "./LanguageServers";
 import { Pro } from "./LicenseSettings";
+import { PluginDrawer, Plugins } from "./Plugins";
 import { About } from "./pages/About";
 import { Appearance } from "./pages/Appearance";
 import { Ai } from "./pages/ai/Ai";
@@ -84,6 +86,7 @@ const PAGES = Object.entries({
   ai: { group: "Tools", title: "AI", icon: <Sparks />, body: <Ai /> },
   mcp: { group: "Tools", title: "MCP", icon: <PlugTypeA />, body: <Mcp /> },
   "language-servers": { group: "Tools", title: "Language servers", icon: <Code />, body: <LanguageServers /> },
+  plugins: { group: "Tools", title: "Plugins", icon: <PuzzlePiece />, body: <Plugins /> },
   security: { group: "Tools", title: "Security", icon: <ShieldCheck />, body: <Security /> },
   connections: { group: "Tools", title: "Connections", icon: <Link />, body: <Connections /> },
   commands: { group: "Tools", title: "Commands", icon: <Terminal />, body: <Commands /> },
@@ -284,27 +287,27 @@ export function SettingsDialog({
   // address holds it and the store follows; a link to a page ("nit Pro") sets the store, and the
   // address follows that.
   const stored = useStore((s) => s.settingsPage);
-  // A language open in its drawer, over Language servers.
-  const language = useStore((s) => (s.settingsPage === "language-servers" ? s.settingsLanguage : null));
+  // A language's or a plugin's drawer, over its page.
+  const drawer = useStore((s) => s.settingsDrawer);
   const goStandalone = standalone?.go;
   const standalonePage = standalone ? settingsPageOf(standalone.page) : null;
   // From the first draw: the store only follows the address once this has drawn.
   const page = standalonePage ?? stored;
-  const standaloneLanguage = standalone ? settingsLanguageOf(standalone.page) : null;
+  const standaloneDrawer = standalone ? settingsDrawerOf(standalone.page) : null;
   const setPage = (id: SettingsPage) =>
-    goStandalone ? goStandalone(id) : setState({ settingsPage: id, settingsLanguage: null });
+    goStandalone ? goStandalone(id) : setState({ settingsPage: id, settingsDrawer: null });
   useEffect(() => {
-    if (standalonePage) setState({ settingsPage: standalonePage, settingsLanguage: standaloneLanguage });
-  }, [standalonePage, standaloneLanguage]);
+    if (standalonePage) setState({ settingsPage: standalonePage, settingsDrawer: standaloneDrawer });
+  }, [standalonePage, standaloneDrawer]);
   const followLink = useEffectEvent(() => {
-    const { settingsPage, settingsLanguage } = getState();
-    const linked = settingsWord(settingsPage, settingsLanguage);
-    if (goStandalone && standalonePage && linked !== settingsWord(standalonePage, standaloneLanguage))
+    const { settingsPage, settingsDrawer } = getState();
+    const linked = settingsWord(settingsPage, settingsDrawer);
+    if (goStandalone && standalonePage && linked !== settingsWord(standalonePage, standaloneDrawer))
       goStandalone(linked);
   });
   // A link (Settings → Pro from a toast, a language's drawer) changes the stored page: the standalone page goes there too.
   // biome-ignore lint/correctness/useExhaustiveDependencies: run when the stored page changes; what it reads is read then
-  useEffect(() => followLink(), [stored, language]);
+  useEffect(() => followLink(), [stored, drawer]);
   const [filter, setFilter] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const pages = useRef<HTMLElement>(null);
@@ -329,7 +332,7 @@ export function SettingsDialog({
 
   const community = useIsAiLocked();
   const go = (id: SettingsPage) => {
-    if (id !== page || language) setPage(id);
+    if (id !== page || drawer) setPage(id);
     setFilter("");
   };
   const close = () => {
@@ -473,7 +476,8 @@ export function SettingsDialog({
                   </div>
                 ) : null}
               </main>
-              <LanguageDrawer id={language} />
+              <LanguageDrawer id={page === "language-servers" ? drawer : null} />
+              <PluginDrawer name={page === "plugins" ? drawer : null} />
             </div>
           </div>
         </Dialog.Popup>

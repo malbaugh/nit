@@ -61,7 +61,7 @@ function setUp(search = "") {
     overlay: null,
     settingsOpen: false,
     settingsPage: "appearance",
-    settingsLanguage: null,
+    settingsDrawer: null,
     beside: null,
     page: "files",
     narrow: false,
