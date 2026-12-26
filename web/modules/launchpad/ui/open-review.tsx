@@ -1,4 +1,3 @@
-import { useParams } from "@tanstack/react-router";
 import { useActor } from "@xstate/react";
 import { useEffect } from "react";
 import { createCallbackLogic, type EventObject, setup, types } from "xstate";
@@ -11,14 +10,20 @@ import { AllReviews } from "~/ui/EmptyState";
 import { Loader } from "~/ui/Loader";
 
 export type OpenReview = {
-  /** Asks nit for the review, saying each step as the server does. */
-  ask: (onStep: (event: LoadEvent) => void) => Promise<{ id: string }>;
+  /**
+   * Asks nit for the review, saying each step as the server does: its id, and where in it to go
+   * (`?open=src/x.ts&line=12`), when somewhere.
+   */
+  ask: (onStep: (event: LoadEvent) => void) => Promise<{ id: string; at?: string }>;
   /** It opened after you had left it. */
   onOpenedLate?: () => void;
   onFail?: (error: unknown) => void;
 };
 
-type Said = { type: "STEP"; step: LoadEvent } | { type: "OPENED"; id: string } | { type: "FAILED"; error: unknown };
+type Said =
+  | { type: "STEP"; step: LoadEvent }
+  | { type: "OPENED"; id: string; at?: string }
+  | { type: "FAILED"; error: unknown };
 
 /** Asks for the review and reports it. One that was left has nobody to take anywhere. */
 const ask = createCallbackLogic<EventObject, OpenReview, Said>(({ sendBack, input }) => {
@@ -26,7 +31,7 @@ const ask = createCallbackLogic<EventObject, OpenReview, Said>(({ sendBack, inpu
   input
     .ask((step) => sendBack({ type: "STEP", step }))
     .then(
-      ({ id }) => (isLeft ? input.onOpenedLate?.() : sendBack({ type: "OPENED", id })),
+      ({ id, at }) => (isLeft ? input.onOpenedLate?.() : sendBack({ type: "OPENED", id, at })),
       (error: unknown) => sendBack({ type: "FAILED", error }),
     );
   return () => {
@@ -58,7 +63,7 @@ export const openReviewMachine = setup({
       OPEN: types<OpenReview & { at: number }>(),
       LEAVE: types<object>(),
       STEP: types<{ step: LoadEvent }>(),
-      OPENED: types<{ id: string }>(),
+      OPENED: types<{ id: string; at?: string }>(),
       FAILED: types<{ error: unknown }>(),
     },
   },
@@ -82,7 +87,7 @@ export const openReviewMachine = setup({
       on: {
         STEP: ({ context, event }) => ({ context: { steps: stepped(context.steps, event.step) } }),
         OPENED: ({ context, event }, enq) => {
-          enq(goToReview, event.id, context.steps.slice(context.had.length), context.go);
+          enq(goToReview, event.id, context.steps.slice(context.had.length), context.go, event.at);
           return { target: "leaving" };
         },
         FAILED: ({ event, input }, enq) => {
@@ -120,26 +125,34 @@ const pageLoaded = (): LoadStep[] => [
   { label: "Loading nit", startedAt: 0, done: true, ms: Math.round(performance.now()) },
 ];
 
+/** What a link names, for a title: `acme/shop #7` for a pull request, else `acme/shop`. */
+export function linkTitle(pathname: string) {
+  const [, , owner = "", repo = "", ...page] = pathname.split("/");
+  // GitLab puts its pages under `-/`.
+  const [kind, number] = page[0] === "-" ? page.slice(1) : page;
+  const repository = `${owner}/${repo.replace(/\.git$/, "")}`;
+  return /^(pull|pulls|merge_requests)$/.test(kind ?? "") && /^\d+$/.test(number ?? "")
+    ? `${repository} #${number}`
+    : repository;
+}
+
 /**
- * A link to a pull request (`nit://github.com/acme/shop/pull/7`): its review opens in this tab,
- * in the folder nit last reviewed its repository in, as the Launchpad's Review does.
+ * A link to a page of a repository (`nit://github.com/acme/shop/blob/main/x.ts#L12`, or a pull
+ * request's): its review opens in this tab, at the file and line it names. Which folder it opens
+ * in is the server's to say (`daemon/links.rs`).
  */
-export function OpenPull() {
-  const { host, owner, repo, number } = useParams({ from: "/$host/$owner/$repo/pull/$number" });
+export function OpenLink() {
   const [now, send] = useActor(openReviewMachine, {
     input: { go: (path) => location.replace(path), had: pageLoaded() },
   });
+  const link = `${location.pathname}${location.hash}`;
   useEffect(() => {
-    send({
-      type: "OPEN",
-      at: performance.now(),
-      ask: (onStep) => api.openPull(host, `${owner}/${repo}`, Number(number), onStep),
-    });
-  }, [send, host, owner, repo, number]);
+    send({ type: "OPEN", at: performance.now(), ask: (onStep) => api.openLink(link, onStep) });
+  }, [send, link]);
   return now.matches("failed") ? (
     <ErrorScreen
       error={now.context.error}
-      title={`${owner}/${repo} #${number} didn't open`}
+      title={`${linkTitle(location.pathname)} didn't open`}
       actions={<AllReviews tone="primary" />}
     />
   ) : (

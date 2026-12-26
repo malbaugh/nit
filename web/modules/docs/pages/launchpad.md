@@ -25,6 +25,21 @@ Pull requests that ask for your review are listed too. nit asks GitHub for them 
 | `kbd:Mod+z` | Undo |
 | `kbd:r` | Ask GitHub again |
 
-## Open a pull request from GitHub
+## Open a page of GitHub in nit
 
-On a Mac, put `nit://` in front of a pull request's address to open it in nit, as in `nit://github.com/acme/shop/pull/7`. The Open in nit bookmark, in Settings → Connections, does this from the pull request's page.
+On a Mac, put `nit://` in place of `https://` in the address of a repository's page to open it in nit:
+
+| Link | Opens |
+| --- | --- |
+| `nit://github.com/acme/shop` | The repository, at its default branch |
+| `nit://github.com/acme/shop/tree/main/src` | Its code at a branch, a tag or a commit |
+| `nit://github.com/acme/shop/blob/main/src/total.ts#L12` | A file, at its line |
+| `nit://github.com/acme/shop/commit/1a2b3c4` | What a commit changed |
+| `nit://github.com/acme/shop/compare/main...feat` | What a branch changes |
+| `nit://github.com/acme/shop/pull/7` | A pull request's review |
+
+The Open in nit bookmark, in Settings → Connections, does this from the page you're on.
+
+A pull request opens in the folder you last reviewed its repository in. Everything else, and a pull request of a repository you haven't reviewed on this computer, opens in nit's own copy of the repository: a clone that downloads only the files you read, kept in nit's data folder and brought up to date each time a link opens it. Your own folders aren't touched. A copy is for reading, so changes such as reverting a hunk or applying a suggestion are turned off there. nit removes a copy no link has opened for 30 days.
+
+nit copies from GitHub, GitLab, Bitbucket and Codeberg, and from any host of a repository you have reviewed. For a private repository on GitHub, sign in to GitHub in Settings → Connections first.

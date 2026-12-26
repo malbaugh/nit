@@ -393,9 +393,9 @@ export const api = {
     told<{ id: string }>("POST", "/api/open?progress", onStep, { clone, target }),
   /** Has a pull request's commits fetched before you open it. */
   openAhead: (clone: string, target: string) => request("POST", "/api/open/ahead", { clone, target }),
-  /** Opens a pull request a link names, in the folder nit last reviewed its repository in. */
-  openPull: (host: string, repo: string, number: number, onStep: (e: LoadEvent) => void) =>
-    told<{ id: string }>("POST", "/api/open-pull?progress", onStep, { host, repo, number }),
+  /** Opens the review a link to a page of a repository names (`/github.com/acme/shop/blob/main/x.ts#L3`). */
+  openLink: (link: string, onStep: (e: LoadEvent) => void) =>
+    told<{ id: string; at: string }>("POST", "/api/open-link?progress", onStep, { link }),
   agent: () => ask<{ run: AgentRun | null }>("/api/agent"),
   applyAgent: (ids?: string[]) => call<{ run: AgentRun }>("POST", "/api/agent/apply", { ids }),
   coreview: (lens: Lens = "general", scope: "new" | "all" = "new") =>

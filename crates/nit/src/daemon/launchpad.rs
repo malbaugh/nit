@@ -273,40 +273,12 @@ pub(super) struct OpenBody {
 }
 
 /// Whether `spec` is a review of `repo` (`acme/shop`) on `host`.
-fn reviews(spec: &Spec, host: &str, repo: &str) -> bool {
+pub(super) fn reviews(spec: &Spec, host: &str, repo: &str) -> bool {
     spec.host.as_deref() == Some(host)
         && spec
             .repo
             .as_deref()
             .is_some_and(|r| r.eq_ignore_ascii_case(repo))
-}
-
-/// Opens a pull request a link names (`nit://github.com/acme/shop/pull/7`), in the folder nit
-/// last reviewed its repository in, as the Launchpad's Review does.
-pub(super) async fn open_pull(
-    State(d): State<Arc<Daemon>>,
-    Query(told): Query<Told>,
-    Json(pr): Json<PullLinkBody>,
-) -> Response {
-    let specs = specs();
-    let Some(spec) = specs.iter().find(|s| reviews(s, &pr.host, &pr.repo)) else {
-        return fail(
-            404,
-            format!(
-                "nit hasn't reviewed {} on this computer yet. Run nit {} in its folder once: its links open there after that.",
-                pr.repo, pr.number
-            ),
-        )
-        .into_response();
-    };
-    open_in(d, spec.clone.clone(), Some(pr.number.to_string()), &told).await
-}
-
-#[derive(Deserialize)]
-pub(super) struct PullLinkBody {
-    host: String,
-    repo: String,
-    number: u64,
 }
 
 /// Opens a review from the Launchpad, in a clone nit has reviewed before.
@@ -413,6 +385,12 @@ pub(super) struct Told {
     progress: Option<String>,
 }
 
+impl Told {
+    pub(super) fn wants_progress(&self) -> bool {
+        self.progress.is_some()
+    }
+}
+
 /// The review of `target` in `clone`, opened: its id, or why it couldn't be, in one line. A page
 /// that follows is told each step on the way.
 async fn open_in(d: Arc<Daemon>, clone: PathBuf, target: Option<String>, told: &Told) -> Response {
@@ -420,7 +398,7 @@ async fn open_in(d: Arc<Daemon>, clone: PathBuf, target: Option<String>, told: &
         let spec = resolve(&clone, target.as_deref(), None, None, say).await?;
         d.open(spec).await
     };
-    if told.progress.is_some() {
+    if told.wants_progress() {
         return server::told(move |say| async move {
             match open(&*say).await {
                 Ok(open) => json!({"id": open.spec.id}),

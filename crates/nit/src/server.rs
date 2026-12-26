@@ -26,6 +26,10 @@ mod state;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use axum::extract::{Request, State};
+use axum::http::Method;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 
@@ -149,5 +153,63 @@ pub fn router(state: Shared) -> Router {
         .route("/api/viewed", post(review::set_viewed))
         .merge(agent::routes())
         .fallback(get(page::page))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            read_only_in_copies,
+        ))
         .with_state(state)
+}
+
+/// Whether a request changes the folder under review: its files, its git state or its packages.
+fn writes(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && (matches!(
+            path,
+            "/api/revert"
+                | "/api/packages/install"
+                | "/api/agent/apply"
+                | "/api/agent/undo"
+                | "/api/learn"
+        ) || (path.starts_with("/api/drafts/") && path.ends_with("/apply"))
+            || (path.starts_with("/api/conflicts/") && path != "/api/conflicts/check"))
+}
+
+/// A review in nit's copy of a repository (`nit_repo::copies`) is for reading: what would change
+/// its folder is refused, as the copy is moved to the next commit a link names.
+async fn read_only_in_copies(State(s): State<Shared>, req: Request, next: Next) -> Response {
+    if writes(req.method(), req.uri().path()) && nit_repo::copies::holds(&s.root) {
+        return fail(
+            403,
+            "This is nit's copy of the repository, for reading: nothing is written in it. Clone the repository to change it.",
+        )
+        .into_response();
+    }
+    next.run(req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_changes_the_folder_is_told_from_what_reads_it() {
+        for path in [
+            "/api/revert",
+            "/api/drafts/d1/apply",
+            "/api/conflicts/resolve",
+            "/api/agent/apply",
+            "/api/learn",
+        ] {
+            assert!(writes(&Method::POST, path), "{path}");
+        }
+        assert!(!writes(&Method::GET, "/api/revert"));
+        for path in [
+            "/api/conflicts/check",
+            "/api/drafts/d1/reply",
+            "/api/coreview",
+            "/api/viewed",
+        ] {
+            assert!(!writes(&Method::POST, path), "{path}");
+        }
+    }
 }

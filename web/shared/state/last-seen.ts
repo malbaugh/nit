@@ -119,14 +119,14 @@ const KEY = "nit.opened";
 const doneOf = (steps: LoadStep[]) => steps.filter((s) => s.done).map((s) => ({ ...s, startedAt: 0 }));
 
 /** Goes to the review `id`, with the steps it took to open it. `location.replace` for a page that only led there. */
-export function goToReview(id: string, steps: LoadStep[], go: (path: string) => void) {
+export function goToReview(id: string, steps: LoadStep[], go: (path: string) => void, at = "") {
   const path = `/r/${id}/`;
   try {
     sessionStorage.setItem(KEY, JSON.stringify({ path, steps: doneOf(steps) } satisfies Opened));
   } catch {
     // No storage: the page's loader starts from its own first step.
   }
-  go(path);
+  go(`${path}${at}`);
 }
 
 /** The steps this page was handed, once: a reload has a wait of its own. */

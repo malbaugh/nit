@@ -2,9 +2,9 @@
 //! state (store, settings, keychain, licence) is `nit-app`.
 
 pub mod changes;
+pub mod forge_link;
 pub mod help;
 pub mod hosts;
-pub mod pull_link;
 pub mod selfcmd;
 
 /// nit's version, the same as `package.json`'s.

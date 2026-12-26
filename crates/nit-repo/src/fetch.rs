@@ -68,6 +68,19 @@ impl Origin {
     }
 }
 
+/// What git is given, by the environment, to read `remote` on GitHub with `token`: every fetch,
+/// clone and checkout of nit's copy of it (`copies.rs`), the files git fetches on its own included.
+pub(crate) fn signed_in(remote: &Remote, token: &str) -> Vec<(String, String)> {
+    let Some(direct) = Origin::on_github(remote, token).direct else {
+        return Vec::new();
+    };
+    let count = std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    direct.config(count)
+}
+
 impl Direct {
     async fn fetch(&self, root: &Path, tips: &[String], refspecs: &[&str]) -> Option<Output> {
         let count = std::env::var("GIT_CONFIG_COUNT")

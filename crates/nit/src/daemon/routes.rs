@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use super::{address, launchpad, license, notify, update, Daemon, LINK_TTL};
+use crate::app::forge_link::ForgeLink;
 use crate::app::hosts;
-use crate::app::pull_link::PullLink;
 use crate::server::{self, fail};
 use nit_app::sync::lock;
 use nit_app::term::{self, NitError};
@@ -60,7 +60,7 @@ pub(super) fn router(d: Arc<Daemon>) -> Router {
         .route("/api/launchpad/{id}/read", post(launchpad::read_review))
         .route("/api/open", post(launchpad::open_here))
         .route("/api/open/ahead", post(launchpad::open_ahead))
-        .route("/api/open-pull", post(launchpad::open_pull))
+        .route("/api/open-link", post(super::links::open_link))
         .route("/api/update", post(update::update_now))
         .route("/api/about", get(update::about))
         .route("/api/log", get(update::log_tail))
@@ -266,10 +266,10 @@ pub(super) async fn auth(
 async fn dispatch(State(d): State<Arc<Daemon>>, mut req: Request) -> Response {
     let path = req.uri().path().to_owned();
     let Some(rest) = path.strip_prefix("/r/") else {
-        // A link to a pull request (`nit://github.com/acme/shop/pull/7`): the page that opens it,
-        // at the one address for it.
-        if let Some(pr) = PullLink::parse(&path) {
-            let at = pr.path();
+        // A link to a page of a repository (`nit://github.com/acme/shop/pull/7`): the page that
+        // opens it, at the one address for it.
+        if let Some(link) = ForgeLink::parse(&path) {
+            let at = link.path();
             return if at == path {
                 server::index(&d.settings).into_response()
             } else {

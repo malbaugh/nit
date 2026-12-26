@@ -40,6 +40,11 @@ export interface Nit {
   /** The first folder on its PATH, so a test can put a program there. */
   binDir: string;
   /**
+   * Puts `repo` on the forge nit copies repositories from (`NIT_TEST_FORGE`), as GitHub would
+   * have it, so a link to it opens in nit's copy.
+   */
+  publish(repo: Repo): void;
+  /**
    * Opens a review of `repo` against `base` (main) and returns the link that signs a browser in
    * and lands on it: it works once, within two minutes.
    */
@@ -85,6 +90,7 @@ export async function startNit(github: string): Promise<Nit> {
     XDG_CONFIG_HOME: config,
     GH_CONFIG_DIR: join(home, "gh"),
     NIT_TEST_GITHUB: github,
+    NIT_TEST_FORGE: join(home, "forge"),
     NIT_NO_OPEN: "1",
     NIT_NO_UPDATE_CHECK: "1",
   };
@@ -96,6 +102,12 @@ export async function startNit(github: string): Promise<Nit> {
     home,
     configDir: join(config, "nit"),
     binDir: bin,
+    publish(repo) {
+      const bare = join(home, "forge", `${repo.name}.git`);
+      mkdirSync(dirname(bare), { recursive: true });
+      execFileSync("git", ["clone", "-q", "--bare", repo.dir, bare], { env: { ...process.env, ...GIT_ENV } });
+      execFileSync("git", ["config", "uploadpack.allowFilter", "true"], { cwd: bare });
+    },
     review(repo, base = "main") {
       const said = nit(repo.dir, [base]);
       const link = said.match(/http:\/\/\S+\/auth\/\S+/)?.[0];

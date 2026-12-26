@@ -6,7 +6,7 @@
 //!
 //! This app is also started on its own, with no server to read (`respond`): by macOS, when you
 //! click a notification after nit's server stopped; by you, from Spotlight or the Dock; by a page
-//! whose server stopped (`nit://start`); by a link to a pull request
+//! whose server stopped (`nit://start`); by a link to a page of a repository
 //! (`nit://github.com/acme/shop/pull/7`). It starts nit's server, opens what was clicked (the
 //! Launchpad, when you opened the app; the review, for a link; nothing for the page, which is
 //! there already), and ends. Opened while nit runs, this process opens the Launchpad, or the
@@ -29,7 +29,7 @@ use objc2_foundation::{
 use serde_json::{json, Value};
 
 use super::{link, MenuBar};
-use crate::app::pull_link::PullLink;
+use crate::app::forge_link::ForgeLink;
 
 // UNUserNotificationCenter and its kin, reached by name: no binding crate is needed for five
 // classes, and the framework is linked here.
@@ -311,24 +311,24 @@ define_class!(
             self.end();
         }
 
-        /// A link to a pull request (`nit://github.com/acme/shop/pull/7`): its review, opened in
-        /// your browser. A page whose server stopped asks for nit (`nit://start`): started, and
-        /// nothing opened.
+        /// A link to a page of a repository (`nit://github.com/acme/shop/pull/7`): its review,
+        /// opened in your browser. A page whose server stopped asks for nit (`nit://start`):
+        /// started, and nothing opened.
         #[unsafe(method(application:openURLs:))]
         fn asked(&self, _app: &AnyObject, urls: &AnyObject) {
             self.ivars().answered.set(true);
             let count: usize = unsafe { msg_send![urls, count] };
-            let pulls: Vec<PullLink> = (0..count)
+            let links: Vec<ForgeLink> = (0..count)
                 .filter_map(|i| {
                     let url: Retained<NSURL> = unsafe { msg_send![urls, objectAtIndex: i] };
-                    PullLink::parse(&url.absoluteString()?.to_string())
+                    ForgeLink::parse(&url.absoluteString()?.to_string())
                 })
                 .collect();
-            if pulls.is_empty() {
+            if links.is_empty() {
                 reach(self.mtm(), "/");
             }
-            for pr in pulls {
-                open(self.mtm(), &pr.path());
+            for link in links {
+                open(self.mtm(), &link.address());
             }
             self.end();
         }

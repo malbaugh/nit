@@ -60,6 +60,31 @@ pub struct Spec {
 }
 
 impl Spec {
+    /// The review of `root` (a worktree of `clone`, or `clone` itself) against `base`, with no
+    /// pull request: its other parts are filled in as it loads.
+    pub(super) fn of(root: PathBuf, clone: PathBuf, base: String) -> Self {
+        Self {
+            id: review_id(&root, &base),
+            root,
+            clone,
+            base,
+            pr: None,
+            title: None,
+            head: None,
+            base_name: None,
+            key: String::new(),
+            branch: String::new(),
+            repo: None,
+            host: None,
+            opened_at: now_ms(),
+            archived_at: None,
+            behind: None,
+            reused: false,
+            base_assumed: false,
+            pr_base: None,
+        }
+    }
+
     /// This review as its folder now is, on `branch`: one opened for a pull request whose folder
     /// has moved to another branch is no longer that pull request's (a review is kept by folder).
     #[must_use]
@@ -149,6 +174,16 @@ pub(super) fn remember(spec: &Spec) {
     save(&specs);
 }
 
+/// Forgets the reviews whose folders were in `folders`, removed with them.
+pub(super) fn forget_in(folders: &[PathBuf]) {
+    let mut specs = specs();
+    let before = specs.len();
+    specs.retain(|s| !folders.iter().any(|f| s.root.starts_with(f)));
+    if specs.len() != before {
+        save(&specs);
+    }
+}
+
 /// Archives the review `id`, or brings it back. False when nit doesn't remember it.
 pub(super) fn archive(id: &str, archived: bool) -> bool {
     let mut specs = specs();
@@ -207,24 +242,14 @@ pub async fn resolve(
         None => git::resolve_base(&root, arg).await?,
     };
     Ok(Spec {
-        id: review_id(&root, &base),
-        root,
-        clone: here,
-        base,
         pr: opened.as_ref().map(|o| o.number).or(forced_pr),
         title: opened.as_ref().map(|o| o.title.clone()),
         head: opened.as_ref().map(|o| o.head.clone()),
         base_name: opened.as_ref().map(|o| o.base_name.clone()),
-        key: String::new(),
-        branch: String::new(),
-        repo: None,
-        host: None,
-        opened_at: now_ms(),
-        archived_at: None,
         reused: opened.as_ref().is_some_and(|o| o.reused),
         base_assumed: opened.as_ref().is_some_and(|o| o.base_assumed),
-        pr_base: None,
         behind: opened.and_then(|o| o.behind),
+        ..Spec::of(root, here, base)
     })
 }
 

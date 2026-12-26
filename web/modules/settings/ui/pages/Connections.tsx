@@ -79,8 +79,8 @@ function GitHub() {
 }
 
 /**
- * A bookmark that opens the pull request on the GitHub page you're on in nit, through nit's
- * Mac app (`nit://github.com/…`): where there is no app, there is no row.
+ * A bookmark that opens the GitHub page you're on in nit, through nit's Mac app
+ * (`nit://github.com/…`): where there is no app, there is no row.
  */
 function OpenFromGitHub() {
   const scheme = appScheme();
@@ -93,10 +93,10 @@ function OpenFromGitHub() {
   return (
     <Row
       label="Open from GitHub"
-      doc="Drag to your bookmarks bar. On a pull request, it opens the review in nit."
-      find="bookmark bookmarklet deep link nit:// open pull request browser"
+      doc="Drag to your bookmarks bar. On a repository, a file, a commit or a pull request, it opens that in nit."
+      find="bookmark bookmarklet deep link nit:// open pull request repository file browser"
     >
-      {/* biome-ignore lint/a11y/useValidAnchor: its javascript: address is set above, where React lets it be; clicked here, it says to open a pull request first */}
+      {/* biome-ignore lint/a11y/useValidAnchor: its javascript: address is set above, where React lets it be; clicked here, it says to open a repository first */}
       <a
         ref={link}
         title="Drag to your bookmarks bar"

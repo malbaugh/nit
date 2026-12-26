@@ -290,7 +290,7 @@ fn own_worktree(main: &Path, branch: &str) -> PathBuf {
     ))
 }
 
-fn slug(s: &str) -> String {
+pub(crate) fn slug(s: &str) -> String {
     let lower = s.to_lowercase();
     let mut out = String::new();
     for ch in lower.chars() {

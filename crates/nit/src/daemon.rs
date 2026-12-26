@@ -17,6 +17,7 @@
 pub mod app_bundle;
 mod launchpad;
 mod license;
+mod links;
 #[cfg(target_os = "macos")]
 mod menubar;
 pub mod notify;
@@ -729,6 +730,7 @@ pub async fn run(service: bool, takeover: bool) -> anyhow::Result<()> {
     #[cfg(not(target_os = "macos"))]
     notify::desktop(&d);
     tokio::spawn(license::check_license(Arc::clone(&d.license)));
+    tokio::task::spawn_blocking(links::tidy);
     // One icon in the menu bar, and one sender of notifications: a nit with a data folder of its
     // own (a second copy, as a test or an agent runs) puts up neither beside yours, unless told to
     // (`NIT_MENU_BAR=1`, to try them).

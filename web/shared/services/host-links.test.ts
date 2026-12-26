@@ -77,20 +77,25 @@ test("nit's link to a pull request is its address on the forge after nit's schem
   expect(nitLink("https://github.com/acme/shop/pull/7x", "nit")).toBeNull();
 });
 
-test("the bookmark opens the pull request on the page in nit, and says what it needs anywhere else", () => {
-  const run = (host: string, pathname: string) => {
+test("the bookmark opens the page of a repository you're on in nit, and says what it needs anywhere else", () => {
+  const run = (host: string, pathname: string, hash = "") => {
     const went: string[] = [];
     const said: string[] = [];
     const code = decodeURIComponent(bookmarklet("nit").slice("javascript:".length));
-    new Function("location", "alert", code)({ host, pathname, assign: (to: string) => went.push(to) }, (m: string) =>
-      said.push(m),
+    new Function("location", "alert", code)(
+      { host, pathname, hash, assign: (to: string) => went.push(to) },
+      (m: string) => said.push(m),
     );
     return { went, said };
   };
-  expect(run("github.com", "/acme/shop/pull/7/files").went).toEqual(["nit://github.com/acme/shop/pull/7"]);
-  const elsewhere = run("github.com", "/acme/shop/issues/7");
+  expect(run("github.com", "/acme/shop/pull/7/files").went).toEqual(["nit://github.com/acme/shop/pull/7/files"]);
+  expect(run("github.com", "/acme/shop/blob/main/src/x.ts", "#L12").went).toEqual([
+    "nit://github.com/acme/shop/blob/main/src/x.ts#L12",
+  ]);
+  expect(run("github.com", "/acme/shop").went).toEqual(["nit://github.com/acme/shop"]);
+  const elsewhere = run("github.com", "/acme");
   expect(elsewhere.went).toEqual([]);
-  expect(elsewhere.said).toEqual(["Open a pull request first: this opens it in nit."]);
+  expect(elsewhere.said).toEqual(["Open a repository first: this opens it in nit."]);
 });
 
 test("a GitHub pull request's owner has a picture on its host, an organisation or a person alike", () => {

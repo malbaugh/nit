@@ -69,11 +69,16 @@ export const settings = createRoute({
   component: lazyRouteComponent(() => import("./modules/settings/ui/SettingsPage"), "SettingsPage"),
 });
 
-/** A link to a pull request (`nit://github.com/acme/shop/pull/7`): opens its review. */
-const pull = createRoute({
+/**
+ * A link to a page of a repository (`nit://github.com/acme/shop/blob/main/x.ts#L12`): opens the
+ * review that shows it. The repository's own page, and any page under it.
+ */
+const openLink = lazyRouteComponent(() => import("./modules/launchpad/ui/open-review"), "OpenLink");
+const repository = createRoute({ getParentRoute: () => root, path: "/$host/$owner/$repo", component: openLink });
+const repositoryPage = createRoute({
   getParentRoute: () => root,
-  path: "/$host/$owner/$repo/pull/$number",
-  component: lazyRouteComponent(() => import("./modules/launchpad/ui/open-review"), "OpenPull"),
+  path: "/$host/$owner/$repo/$",
+  component: openLink,
 });
 
 /**
@@ -96,7 +101,7 @@ const review = createRoute({
 export const createPages = (context: RouteContext) =>
   createRouter({
     context,
-    routeTree: root.addChildren([launchpad, settings, pull, review]),
+    routeTree: root.addChildren([launchpad, settings, repository, repositoryPage, review]),
     // A link's page is loaded as you point at it. How long that is fresh is the queries' to say.
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,

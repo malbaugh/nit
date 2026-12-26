@@ -92,11 +92,12 @@ export function nitLink(pullRequest: string, scheme: string) {
 }
 
 /**
- * A bookmark that opens the pull request on the page in nit. A page of the pull request's files
- * or commits opens it too; any other page says what it needs.
+ * A bookmark that opens the page of a repository you're on in nit: the repository, its code at a
+ * branch, a file and its line, a commit, a comparison or a pull request. Off a repository's page
+ * it says what it needs; a page of one nit doesn't open (its issues) is for nit to say.
  */
 export function bookmarklet(scheme: string) {
-  const open = `const m=location.pathname.match(/^\\/[^/]+\\/[^/]+\\/pull\\/\\d+/);m?location.assign("${scheme}://"+location.host+m[0]):alert("Open a pull request first: this opens it in nit.")`;
+  const open = `/^\\/[^/]+\\/[^/]+/.test(location.pathname)?location.assign("${scheme}://"+location.host+location.pathname+location.hash):alert("Open a repository first: this opens it in nit.")`;
   return `javascript:(()=>{${open}})()`;
 }
 
