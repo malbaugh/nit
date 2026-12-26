@@ -15,9 +15,28 @@ Your settings are in `~/.config/nit/config.toml`. You can edit it by hand: nit r
 - Notifications: when nit tells you something, like someone asking for your review.
 - AI and MCP: which AI nit uses, and what your agent's tools may do.
 - Languages: the languages nit reads, and the language servers it can ask.
+- Security: the scanners that check each review, and the least severe finding shown., below.
 - Connections: your GitHub account, how often nit checks it, viewed marks in step with the pull request, and the Open in nit bookmark.
 - Commands: your editor, which `key:open-in-editor` opens, and how pull requests are checked out.
 - About: your version, updates and every release's notes.
+
+## Security scanners
+
+nit scans each review with the scanners you have installed: Trivy, Semgrep, OSV-Scanner, Gitleaks, Grype and Snyk. They run in the review's own checkout, so your repository's own config for each applies, like Trivy's `trivy.yaml` and `.trivyignore`. What they find in the changed files shows in the bottom bar and under the lines, each with the scanner's name.
+
+- Settings → Security lists each scanner. Turn one off with its switch. One you don't have shows the command that installs it.
+- Before Trivy downloads its vulnerability database the first time, about 2 GB, nit asks.
+- On a review with a pull request, GitHub's Dependabot and code scanning alerts show too. See [The pull request](#pull-request).
+- In the file it's `[security]`: `severity` (`low`, `medium`, `high` or `critical`), `github`, and `on` under each scanner's own table, like `[security.semgrep]`. Trivy's table also takes `scanners`: `vuln`, `secret` and `misconfig`.
+- A scanner nit doesn't know comes from a plugin of yours: one that prints SARIF. A repository's files can't add one.
+
+```toml
+[security]
+severity = "medium"
+
+[security.snyk]
+on = false
+```
 
 ## Themes from your editor
 

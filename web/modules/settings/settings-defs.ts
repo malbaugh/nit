@@ -257,16 +257,10 @@ export const SETTINGS = {
     find: "github mark viewed sync checkbox",
     control: SWITCH,
   }),
-  trivy: pref("trivy", "trivy.on", {
-    label: "Scan with Trivy",
-    doc: "Each review is scanned for vulnerable dependencies, secrets and misconfigurations, when Trivy is installed. Your repository's trivy.yaml and .trivyignore apply.",
-    find: "trivy security scan vulnerabilities cve secrets misconfiguration",
-    control: SWITCH,
-  }),
-  trivySeverity: pref("trivySeverity", "trivy.severity", {
+  securitySeverity: pref("securitySeverity", "security.severity", {
     label: "Show findings from",
-    doc: "The least severe finding Trivy shows.",
-    find: "trivy severity critical high medium low",
+    doc: "The least severe finding a scanner shows. GitHub's alerts too.",
+    find: "security scanner severity critical high medium low trivy semgrep",
     control: {
       type: "select",
       options: [

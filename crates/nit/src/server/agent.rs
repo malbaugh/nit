@@ -52,8 +52,8 @@ impl Engine for AppState {
         super::intel::introduced(self).await
     }
 
-    async fn trivy(self: Arc<Self>) -> Option<nit_app::types::TrivyScan> {
-        super::trivy::settled(&self).await
+    async fn security(self: Arc<Self>) -> Option<nit_app::types::SecurityScan> {
+        super::security::settled(&self).await
     }
 
     fn scope(&self) -> (String, String) {
@@ -451,13 +451,10 @@ async fn found(s: &Arc<AppState>) -> String {
     review_block(&tools::first_turn::brief(&engine).await.found)
 }
 
-/// What Trivy found in the change, which `found` waited for: the agent decides whether each
-/// matters.
-fn trivy_found(s: &AppState) -> Vec<nit_app::types::TrivyFinding> {
-    s.trivy
-        .now()
-        .filter(|scan| scan.state == nit_app::types::TrivyState::Done)
-        .map_or_default(|scan| scan.findings)
+/// What the security scanners found in the change, which `found` waited for: the agent decides
+/// whether each matters.
+fn security_found(s: &AppState) -> Vec<nit_app::types::SecurityFinding> {
+    s.security.now().map_or_default(|scan| scan.findings)
 }
 
 /// The drafts proposed by a co-review that are still waiting on the reviewer.
@@ -576,7 +573,7 @@ pub(super) async fn coreview(
             since: since.map(|(commit, _)| commit),
             earlier,
             gaps,
-            trivy: trivy_found(&s),
+            security: security_found(&s),
         })),
     };
     launch(&s, request).await

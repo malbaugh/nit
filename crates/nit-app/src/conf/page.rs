@@ -243,8 +243,7 @@ pub(super) const PREFS: &[(&str, &str)] = &[
     ("acpEffort", "ai.acp.effort"),
     ("pollSeconds", "github.poll-seconds"),
     ("syncViewed", "github.sync-viewed"),
-    ("trivy", "trivy.on"),
-    ("trivySeverity", "trivy.severity"),
+    ("securitySeverity", "security.severity"),
 ];
 
 /// The `Prefs` fields `prefs` sets from the config's own types rather than through `PREFS`.

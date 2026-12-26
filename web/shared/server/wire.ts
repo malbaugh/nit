@@ -190,9 +190,10 @@ export type CoReview = {
    */
   structure: Structure;
   /**
-   * What it made of each of Trivy's findings it was given: whether it matters in this code.
+   * What it made of each of the scanners' findings it was given: whether it matters in this
+   * code.
    */
-  trivy: Array<TrivyVerdict>;
+  security: Array<SecurityVerdict>;
 };
 
 /**
@@ -527,8 +528,8 @@ export type LiveEvent =
     run: PluginRun;
   }
   | {
-    "type": "trivy";
-    scan: TrivyScan;
+    "type": "security";
+    scan: SecurityScan;
   };
 
 /**
@@ -749,13 +750,9 @@ export type Prefs = {
    */
   syncViewed: boolean;
   /**
-   * Trivy scans each review when it's installed.
+   * The least severe security finding shown, from any scanner.
    */
-  trivy: boolean;
-  /**
-   * The least severe Trivy finding shown.
-   */
-  trivySeverity: "low" | "medium" | "high" | "critical";
+  securitySeverity: "low" | "medium" | "high" | "critical";
 };
 
 /**
@@ -887,6 +884,122 @@ export type Reviewer = "auto" | "nit" | "claude" | "codex" | "acp";
  */
 export type RunState = "running" | "done" | "stopped" | "failed" | "undone";
 
+/**
+ * One scanner's run in a review's scan.
+ */
+export type ScannerRun = {
+  /**
+   * `trivy`, `gitleaks`; a plugin's `<plugin>.<id>`; GitHub's `dependabot` and
+   * `code-scanning`. Each finding names its scanner by it.
+   */
+  id: string;
+  /**
+   * What the page calls it: `Trivy`, `Dependabot`.
+   */
+  name: string;
+  source: ScannerSource;
+  state: ScannerState;
+  /**
+   * How long it took, once it ended.
+   */
+  tookMs: number | null;
+  /**
+   * Its findings in the changed files.
+   */
+  found: number;
+  /**
+   * `failed`, `no_access`, `disabled`: what went wrong, in plain words.
+   */
+  error: string | null;
+  /**
+   * The way out, as a command to run: `missing`, the one that installs it; `no_access`, the
+   * one that gives your sign-in the scope.
+   */
+  fix: string | null;
+  /**
+   * Where to read more: how to install it, or the page that turns GitHub's alerts on.
+   */
+  link: string | null;
+};
+
+/**
+ * Where a scanner comes from.
+ */
+export type ScannerSource = "nit" | "plugin" | "github";
+
+export type ScannerState = "off" | "missing" | "needs_database" | "running" | "done" | "failed" | "no_access" | "disabled";
+
+/**
+ * One thing a scanner found, on the lines it names.
+ */
+export type SecurityFinding = {
+  /**
+   * The scanner that found it, by its id.
+   */
+  scanner: string;
+  path: string;
+  line: number;
+  end: number;
+  severity: SecurityLevel;
+  /**
+   * Its rule: a CVE, a secret's kind, a misconfiguration's id.
+   */
+  rule: string;
+  title: string;
+  /**
+   * Where it's explained, when the scanner says.
+   */
+  url: string | null;
+};
+
+export type SecurityLevel = "critical" | "high" | "medium" | "low";
+
+/**
+ * The review's security scan, as the page shows it: every scanner nit knows or a plugin adds,
+ * each with how its run stands, GitHub's alerts beside them, and what they found together.
+ */
+export type SecurityScan = {
+  /**
+   * Counts each change to the review's scan, from when the server started in ms since 1970:
+   * news can pass the answer that started it, and the page keeps the later one.
+   */
+  seq: number;
+  /**
+   * The patch and settings it was for: a scan for another patch is an old one.
+   */
+  key: string;
+  /**
+   * When it started, in ms since the epoch.
+   */
+  startedAt: number;
+  /**
+   * Each scanner, in the order Settings lists them.
+   */
+  scanners: Array<ScannerRun>;
+  /**
+   * What they found in the changed files (in every file with `[security] everything`), worst
+   * first.
+   */
+  findings: Array<SecurityFinding>;
+  /**
+   * Findings in files the change doesn't touch, not listed.
+   */
+  outside: number;
+};
+
+/**
+ * A co-review's word on one scanner's finding, matched to it by scanner, path and rule: a
+ * scanner can't tell whether the code reaches what it found, and the co-review read whether it
+ * does.
+ */
+export type SecurityVerdict = {
+  scanner: string;
+  path: string;
+  rule: string;
+  matters: boolean;
+  why: string;
+};
+
 export type Severity = "important" | "nit";
 
 export type Side = "additions" | "deletions";
@@ -914,76 +1027,6 @@ export type StructureNote = {
 export type Traced = {
   what: string;
   evidence: Array<string>;
-};
-
-/**
- * One thing Trivy found, on the lines it names.
- */
-export type TrivyFinding = {
-  path: string;
-  line: number;
-  end: number;
-  severity: TrivyLevel;
-  /**
-   * Its rule: a CVE, a secret's kind, a misconfiguration's id.
-   */
-  rule: string;
-  title: string;
-  /**
-   * Where it's explained, when Trivy says.
-   */
-  url: string | null;
-};
-
-export type TrivyLevel = "critical" | "high" | "medium" | "low";
-
-/**
- * The review's Trivy scan, as the page shows it.
- */
-export type TrivyScan = {
-  /**
-   * Counts each change to the review's scan, from when the server started in ms since 1970:
-   * news can pass the answer that started it, and the page keeps the later one.
-   */
-  seq: number;
-  state: TrivyState;
-  /**
-   * The patch and settings it was for: a scan for another patch is an old one.
-   */
-  key: string;
-  /**
-   * When it started, in ms since the epoch.
-   */
-  startedAt: number;
-  /**
-   * How long it took, once it ended.
-   */
-  tookMs: number | null;
-  /**
-   * What it found in the changed files (in every file with `[trivy] everything`), worst first.
-   */
-  findings: Array<TrivyFinding>;
-  /**
-   * Findings in files the change doesn't touch, not listed.
-   */
-  outside: number;
-  /**
-   * `failed`: Trivy's own words.
-   */
-  error: string | null;
-};
-
-export type TrivyState = "off" | "missing" | "needs_database" | "running" | "done" | "failed";
-
-/**
- * A co-review's word on one of Trivy's findings, matched to it by path and rule: Trivy can't
- * tell whether the code reaches what it found, and the co-review read whether it does.
- */
-export type TrivyVerdict = {
-  path: string;
-  rule: string;
-  matters: boolean;
-  why: string;
 };
 
 /**
@@ -1036,6 +1079,5 @@ export const DEFAULT_PREFS: Prefs = {
   "acpEffort": "",
   "pollSeconds": 30,
   "syncViewed": true,
-  "trivy": true,
-  "trivySeverity": "low"
+  "securitySeverity": "low"
 };

@@ -16,11 +16,11 @@ import {
 } from "~/modules/review/navigation-service";
 import { IReviewService, ReviewService } from "~/modules/review/review-service";
 import { IViewedService, ViewedService } from "~/modules/review/viewed-service";
+import { ISecurityService, SecurityService } from "~/modules/security/security-service";
 import { HoverService, IHoverService } from "~/modules/symbols/hover-service";
 import { ILookupService, LookupService } from "~/modules/symbols/lookup-service";
 import { packageOf } from "~/modules/symbols/packages";
 import { ITokenLinkService, TokenLinkService } from "~/modules/symbols/token-link-service";
-import { ITrivyService, TrivyService } from "~/modules/trivy/trivy-service";
 import { IUpdateService, UpdateService } from "~/modules/updates/update-service";
 import { onceShown } from "~/shared/lib/event";
 import { noop } from "~/shared/lib/lifecycle";
@@ -124,7 +124,7 @@ export function createServices(kept: Kept): ServiceCollection {
   const actionRegistry = services.set(IActionRegistry, new ActionRegistry());
   actionRegistry.registerActions(actions);
   const plugins = services.set(IPluginsService, new PluginsService(store, api, actionRegistry));
-  const trivy = services.set(ITrivyService, new TrivyService(store, api));
+  const security = services.set(ISecurityService, new SecurityService(store, api));
   services.set(
     ILiveService,
     new LiveService(
@@ -152,7 +152,7 @@ export function createServices(kept: Kept): ServiceCollection {
           drafts.addArrived(e.drafts);
         },
         plugin: (e) => plugins.handleEvent(e.run),
-        trivy: (e) => trivy.handleEvent(e.scan),
+        security: (e) => security.handleEvent(e.scan),
         // A pass is the agent's; a job (and its streamed answer) is the job service's.
         job: (e) => jobs.handleEvent(e),
         delta: (e) => jobs.handleEvent(e),
@@ -199,6 +199,6 @@ export function createServices(kept: Kept): ServiceCollection {
   // Plugins run on a review's server too.
   if (base) plugins.load().catch(noop);
   // Loading starts a scan: a page drawn ahead of a click waits until it's seen.
-  if (base) onceShown(() => void trivy.load().catch(noop));
+  if (base) onceShown(() => void security.load().catch(noop));
   return services;
 }

@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-pub use spec::{Command, Spec, When};
+pub use spec::{Command, Scanner, Spec, When};
 use worker::{Host, Job, Outcome, Reason, Stop, Worker};
 
 /// Lines kept of each plugin's log.
@@ -220,6 +220,22 @@ impl Plugins {
                     commands: spec.map_or_default(|s| s.commands.clone()),
                 })
             })
+            .collect()
+    }
+
+    /// The security scanners your plugins add, from those that are on, by their spec as it is
+    /// now.
+    pub fn scanners(&self) -> Vec<Scanner> {
+        let on: Vec<String> = self
+            .list()
+            .into_iter()
+            .filter(|p| p.state == PluginState::On)
+            .map(|p| p.name)
+            .collect();
+        let inner = self.inner();
+        on.iter()
+            .filter_map(|name| inner.specs.get(name)?.spec.as_ref().ok())
+            .flat_map(|spec| spec.scanners.clone())
             .collect()
     }
 

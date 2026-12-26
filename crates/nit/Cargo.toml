@@ -43,7 +43,7 @@ mime_guess.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 async-trait.workspace = true
-# Stops a Trivy scan's whole process group (`server/trivy.rs`).
+# Stops a security scanner's whole process group (`server/security/sarif.rs`).
 rustix.workspace = true
 # Hands a request to the review it names (`daemon.rs`).
 tower = { version = "0.5", default-features = false, features = ["util"] }

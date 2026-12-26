@@ -426,14 +426,12 @@ pub struct Prefs {
     pub poll_seconds: u64,
     /// Files marked viewed are kept the same here and on the pull request.
     pub sync_viewed: bool,
-    /// Trivy scans each review when it's installed.
-    pub trivy: bool,
-    /// The least severe Trivy finding shown.
+    /// The least severe security finding shown, from any scanner.
     #[cfg_attr(
         any(test, feature = "testing"),
         ts(type = "\"low\" | \"medium\" | \"high\" | \"critical\"")
     )]
-    pub trivy_severity: String,
+    pub security_severity: String,
 }
 
 impl Default for Prefs {
@@ -475,8 +473,7 @@ impl Default for Prefs {
             acp_effort: String::new(),
             poll_seconds: 30,
             sync_viewed: true,
-            trivy: true,
-            trivy_severity: "low".into(),
+            security_severity: "low".into(),
         }
     }
 }
@@ -758,16 +755,19 @@ pub struct CoReview {
     pub resolved: Vec<ResolvedNote>,
     /// What it thought of how the change is built.
     pub structure: Structure,
-    /// What it made of each of Trivy's findings it was given: whether it matters in this code.
-    pub trivy: Vec<TrivyVerdict>,
+    /// What it made of each of the scanners' findings it was given: whether it matters in this
+    /// code.
+    pub security: Vec<SecurityVerdict>,
 }
 
-/// A co-review's word on one of Trivy's findings, matched to it by path and rule: Trivy can't
-/// tell whether the code reaches what it found, and the co-review read whether it does.
+/// A co-review's word on one scanner's finding, matched to it by scanner, path and rule: a
+/// scanner can't tell whether the code reaches what it found, and the co-review read whether it
+/// does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct TrivyVerdict {
+pub struct SecurityVerdict {
+    pub scanner: String,
     pub path: String,
     pub rule: String,
     pub matters: bool,
@@ -1026,81 +1026,142 @@ pub enum LiveEvent {
     Plugin {
         run: PluginRun,
     },
-    /// The review's Trivy scan started, ended, or can't run.
-    Trivy {
-        scan: TrivyScan,
+    /// The review's security scan changed: a scanner started, ended, or can't run.
+    Security {
+        scan: SecurityScan,
     },
 }
 
-/// The review's Trivy scan, as the page shows it.
+/// The review's security scan, as the page shows it: every scanner nit knows or a plugin adds,
+/// each with how its run stands, GitHub's alerts beside them, and what they found together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct TrivyScan {
+pub struct SecurityScan {
     /// Counts each change to the review's scan, from when the server started in ms since 1970:
     /// news can pass the answer that started it, and the page keeps the later one.
     pub seq: u64,
-    pub state: TrivyState,
     /// The patch and settings it was for: a scan for another patch is an old one.
     pub key: String,
     /// When it started, in ms since the epoch.
     pub started_at: i64,
-    /// How long it took, once it ended.
-    pub took_ms: Option<u64>,
-    /// What it found in the changed files (in every file with `[trivy] everything`), worst first.
-    pub findings: Vec<TrivyFinding>,
+    /// Each scanner, in the order Settings lists them.
+    pub scanners: Vec<ScannerRun>,
+    /// What they found in the changed files (in every file with `[security] everything`), worst
+    /// first.
+    pub findings: Vec<SecurityFinding>,
     /// Findings in files the change doesn't touch, not listed.
     pub outside: usize,
-    /// `failed`: Trivy's own words.
+}
+
+impl SecurityScan {
+    /// Whether any scanner is still running.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.scanners
+            .iter()
+            .any(|s| s.state == ScannerState::Running)
+    }
+}
+
+/// One scanner's run in a review's scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ScannerRun {
+    /// `trivy`, `gitleaks`; a plugin's `<plugin>.<id>`; GitHub's `dependabot` and
+    /// `code-scanning`. Each finding names its scanner by it.
+    pub id: String,
+    /// What the page calls it: `Trivy`, `Dependabot`.
+    pub name: String,
+    pub source: ScannerSource,
+    pub state: ScannerState,
+    /// How long it took, once it ended.
+    pub took_ms: Option<u64>,
+    /// Its findings in the changed files.
+    pub found: usize,
+    /// `failed`, `no_access`, `disabled`: what went wrong, in plain words.
     pub error: Option<String>,
+    /// The way out, as a command to run: `missing`, the one that installs it; `no_access`, the
+    /// one that gives your sign-in the scope.
+    pub fix: Option<String>,
+    /// Where to read more: how to install it, or the page that turns GitHub's alerts on.
+    pub link: Option<String>,
+}
+
+/// Where a scanner comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ScannerSource {
+    /// One nit knows by name, found on your PATH.
+    Nit,
+    /// One a plugin of yours adds.
+    Plugin,
+    /// GitHub's own alerts on the pull request's repository.
+    Github,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
-pub enum TrivyState {
-    /// `[trivy] on = false`.
+pub enum ScannerState {
+    /// Turned off in `[security]`.
     Off,
-    /// Trivy isn't on the PATH.
+    /// Not on your PATH.
     Missing,
     /// Trivy hasn't downloaded its database yet: nit asks before the first download.
     NeedsDatabase,
     Running,
     Done,
     Failed,
+    /// GitHub: your sign-in can't read these alerts.
+    NoAccess,
+    /// GitHub: the repository has these alerts off.
+    Disabled,
 }
 
-/// One thing Trivy found, on the lines it names.
+impl ScannerState {
+    /// Whether the run has settled: a co-review waits for no more of it.
+    #[must_use]
+    pub fn settled(self) -> bool {
+        self != Self::Running
+    }
+}
+
+/// One thing a scanner found, on the lines it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct TrivyFinding {
+pub struct SecurityFinding {
+    /// The scanner that found it, by its id.
+    pub scanner: String,
     pub path: String,
     pub line: u32,
     pub end: u32,
-    pub severity: TrivyLevel,
+    pub severity: SecurityLevel,
     /// Its rule: a CVE, a secret's kind, a misconfiguration's id.
     pub rule: String,
     pub title: String,
-    /// Where it's explained, when Trivy says.
+    /// Where it's explained, when the scanner says.
     pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
-pub enum TrivyLevel {
+pub enum SecurityLevel {
     Critical,
     High,
     Medium,
     Low,
 }
 
-impl TrivyLevel {
+impl SecurityLevel {
     /// Every level, the most severe first.
     pub const ALL: [Self; 4] = [Self::Critical, Self::High, Self::Medium, Self::Low];
 
-    /// The level as Trivy names it: in `--severity`, and in its rules' tags.
+    /// The level in capitals: as Trivy's `--severity` and its rules' tags name it.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -1109,6 +1170,19 @@ impl TrivyLevel {
             Self::Medium => "MEDIUM",
             Self::Low => "LOW",
         }
+    }
+
+    /// A level as a scanner or GitHub writes it, in any case; `None` for one nit doesn't know.
+    #[must_use]
+    pub fn read(word: &str) -> Option<Self> {
+        let word = word.trim();
+        Self::ALL
+            .into_iter()
+            .find(|l| l.name().eq_ignore_ascii_case(word))
+            .or_else(|| {
+                word.eq_ignore_ascii_case("moderate")
+                    .then_some(Self::Medium)
+            })
     }
 }
 

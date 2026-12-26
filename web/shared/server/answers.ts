@@ -61,41 +61,68 @@ export type PluginRun = typeof PluginRun.Type;
 
 export const PluginRunStarted = Schema.Struct({ run: PluginRun });
 
-export const TrivyLevel = Schema.Literals(["critical", "high", "medium", "low"]);
-export type TrivyLevel = typeof TrivyLevel.Type;
+export const SecurityLevel = Schema.Literals(["critical", "high", "medium", "low"]);
+export type SecurityLevel = typeof SecurityLevel.Type;
 
-/** One thing Trivy found (`nit_app::types::TrivyFinding`). */
-export const TrivyFinding = Schema.Struct({
+/** One thing a scanner found (`nit_app::types::SecurityFinding`). */
+export const SecurityFinding = Schema.Struct({
+  /** The scanner that found it, by its id. */
+  scanner: Schema.String,
   path: Schema.String,
   line: Schema.Number,
   end: Schema.Number,
-  severity: TrivyLevel,
+  severity: SecurityLevel,
   /** A CVE, a secret's kind, a misconfiguration's id. */
   rule: Schema.String,
   title: Schema.String,
   url: Schema.NullOr(Schema.String),
 });
-export type TrivyFinding = typeof TrivyFinding.Type;
+export type SecurityFinding = typeof SecurityFinding.Type;
 
-/** The review's Trivy scan (`nit_app::types::TrivyScan`). */
-export const TrivyScan = Schema.Struct({
+export const ScannerState = Schema.Literals([
+  "off",
+  "missing",
+  "needs_database",
+  "running",
+  "done",
+  "failed",
+  "no_access",
+  "disabled",
+]);
+export type ScannerState = typeof ScannerState.Type;
+
+/** One scanner's run in a scan (`nit_app::types::ScannerRun`). */
+export const ScannerRun = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  source: Schema.Literals(["nit", "plugin", "github"]),
+  state: ScannerState,
+  tookMs: Schema.NullOr(Schema.Number),
+  found: Schema.Number,
+  /** What went wrong, in plain words. */
+  error: Schema.NullOr(Schema.String),
+  /** The way out, as a command: the install, or the scope for GitHub. */
+  fix: Schema.NullOr(Schema.String),
+  link: Schema.NullOr(Schema.String),
+});
+export type ScannerRun = typeof ScannerRun.Type;
+
+/** The review's security scan (`nit_app::types::SecurityScan`). */
+export const SecurityScan = Schema.Struct({
   /** Counts each change to the scan: news can pass the answer that started it, and the later one counts. */
   seq: Schema.Number,
-  /** `needs_database`: Trivy hasn't its vulnerability database yet, and nit asks before it downloads it. */
-  state: Schema.Literals(["off", "missing", "needs_database", "running", "done", "failed"]),
   /** The patch and settings it was for. */
   key: Schema.String,
   startedAt: Schema.Number,
-  tookMs: Schema.NullOr(Schema.Number),
-  /** In the changed files, worst first. */
-  findings: Schema.Array(TrivyFinding),
+  scanners: Schema.Array(ScannerRun),
+  /** Every scanner's, in the changed files, worst first. */
+  findings: Schema.Array(SecurityFinding),
   /** Findings in files the change leaves alone. */
   outside: Schema.Number,
-  error: Schema.NullOr(Schema.String),
 });
-export type TrivyScan = typeof TrivyScan.Type;
+export type SecurityScan = typeof SecurityScan.Type;
 
-export const TrivyAnswer = Schema.Struct({ scan: Schema.NullOr(TrivyScan) });
+export const ScanAnswer = Schema.Struct({ scan: Schema.NullOr(SecurityScan) });
 
 const RunStateSchema = Schema.Literals(["running", "done", "stopped", "failed", "undone"]);
 
@@ -124,9 +151,11 @@ export type SchemasMatchTheWire = AllTrue<
     Same<PostResult, GitHub.Posted>,
     Same<PluginFault, Wire.PluginFault>,
     Same<PluginRun, Wire.PluginRun>,
-    Same<TrivyLevel, Wire.TrivyLevel>,
-    Same<TrivyFinding, Wire.TrivyFinding>,
-    Same<TrivyScan, Wire.TrivyScan>,
+    Same<SecurityLevel, Wire.SecurityLevel>,
+    Same<SecurityFinding, Wire.SecurityFinding>,
+    Same<ScannerRun, Wire.ScannerRun>,
+    Same<SecurityScan, Wire.SecurityScan>,
+    Same<typeof ScanAnswer.Type, Nit.ScanAnswer>,
     Same<typeof RunStateSchema.Type, RunState>,
   ]
 >;

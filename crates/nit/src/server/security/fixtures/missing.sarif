@@ -1,0 +1,18 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": { "driver": { "name": "in-house" } },
+      "results": [
+        { "rule": { "id": "no-eval" }, "message": { "text": "eval of input\nsecond line" },
+          "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "src/a.ts" } } }] },
+        { "message": { "text": "A hard-coded password" },
+          "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "src/b.ts" }, "region": { "startLine": 0 } } }] },
+        { "ruleId": "no-location", "message": { "text": "Somewhere" } },
+        { "ruleId": "empty-uri", "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "" } } }] },
+        { "ruleId": "quiet", "level": "none", "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "src/a.ts" } } }] }
+      ]
+    },
+    { "tool": { "driver": { "name": "empty" } } }
+  ]
+}

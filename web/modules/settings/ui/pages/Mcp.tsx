@@ -31,7 +31,7 @@ const MCP_AGENTS: { value: string; label: string; add: string; skill: string; by
 ];
 
 /** A command in a field: a click copies it. */
-function CopyCommand({ command }: { command: string }) {
+export function CopyCommand({ command }: { command: string }) {
   const clipboard = useService(IClipboardService);
   return (
     <Tooltip side="top" label="Copy the command">

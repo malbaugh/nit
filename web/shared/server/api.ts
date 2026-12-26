@@ -14,7 +14,7 @@ import {
   PostResult,
   Refused,
   rememberAsked,
-  TrivyAnswer,
+  ScanAnswer,
   Unsure,
 } from "./answers";
 import type { Impact, Rating, SearchResult, Symbol as Sym, TokenDiff } from "./code";
@@ -45,6 +45,7 @@ import type {
   References,
   RemovedMatch,
   ReviewMap,
+  Scanners,
   ServerPlaces,
   Waiting,
 } from "./nit";
@@ -450,10 +451,12 @@ export const api = {
   reportSpans: (spans: FinishedSpan[]) => call<{ debug: boolean }>("POST", "/api/plugins/spans", { spans }),
   pluginLog: (name: string) => call<PluginLog>("GET", `/api/plugins/${encodeURIComponent(name)}/log`),
   /**
-   * The review's Trivy scan, started when its patch has none kept; `again` scans even so, and
+   * The review's security scan, started when its patch has none kept; `again` scans even so, and
    * `download` lets Trivy download its database first. It settles on the live connection.
    */
-  scanTrivy: (again: boolean, download = false) => change("/api/trivy/scan", { again, download }, TrivyAnswer),
+  scanSecurity: (again: boolean, download = false) => change("/api/security/scan", { again, download }, ScanAnswer),
+  /** Every security scanner Settings lists, on and installed or not. */
+  securityScanners: (review: string | null) => request<Scanners>("GET", `${at(review)}/api/security/scanners`),
   /** Turns a plugin that failed too often back on. */
   turnPluginOn: (name: string) => call<{ on: boolean }>("POST", `/api/plugins/${encodeURIComponent(name)}/on`, {}),
 

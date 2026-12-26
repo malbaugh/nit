@@ -23,14 +23,14 @@ import { otherThanPullRequest } from "~/modules/review/base";
 import { lineDiffOf, rowIndexOf, rows, rowsBetween, rowText } from "~/modules/review/lines";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
+import { notesOf } from "~/modules/security/security-service";
+import { SecurityNote } from "~/modules/security/ui/SecurityNote";
 import { IHoverService } from "~/modules/symbols/hover-service";
 import { ILookupService } from "~/modules/symbols/lookup-service";
 import { useOutline } from "~/modules/symbols/outline-model";
 import { openPackage } from "~/modules/symbols/packages";
 import { ITokenLinkService, isLinkModifier } from "~/modules/symbols/token-link-service";
 import { PeekAnnotation } from "~/modules/symbols/ui/Peek";
-import { notesOf } from "~/modules/trivy/trivy-service";
-import { TrivyNote } from "~/modules/trivy/ui/TrivyNote";
 import { onDom } from "~/shared/lib/event";
 import { basename } from "~/shared/lib/words";
 import type { At } from "~/shared/server/api";
@@ -70,7 +70,7 @@ type Meta =
   | { asking: true }
   | { ask: string }
   | { ci: string }
-  | { trivy: number }
+  | { security: number }
   | { note: number };
 
 // CodeView only updates a controlled item when its version changes.
@@ -314,9 +314,9 @@ function useAnnotations(file: FileDiffMetadata) {
   const threads = useStore((s) => readyGitHub(s)?.threads ?? null);
   const otherBase = useStore(otherThanPullRequest);
   const checkNotes = useStore((s) => readyGitHub(s)?.annotations ?? null);
-  // The lines Trivy found something on in this file: a key, so a scan of other files redraws nothing.
-  const trivyEnds = useStore((s) =>
-    s.trivy?.state === "done" ? [...notesOf(s.trivy.findings, file.name).keys()].join(",") : "",
+  // The lines a scanner found something on in this file: a key, so a scan of other files redraws nothing.
+  const securityEnds = useStore((s) =>
+    s.security ? [...notesOf(s.security.findings, file.name).keys()].join(",") : "",
   );
   // What the last co-review said about this file short of a comment, on the lines it was about.
   const report = useStore((s) => s.data?.coreview ?? null);
@@ -342,11 +342,13 @@ function useAnnotations(file: FileDiffMetadata) {
       // What CI said about lines of this file (on the PR's head commit, so the new side).
       ...(checkNotes ?? []).filter((a) => a.path === file.name).map((a) => note("additions", a.end, { ci: a.id })),
       ...notes.map((n, i) => note("additions", n.line, { note: i })),
-      // What Trivy found in this file as it stands, so on the new side.
-      ...(trivyEnds ? trivyEnds.split(",").map((end) => note("additions", Number(end), { trivy: Number(end) })) : []),
+      // What the scanners found in this file as it stands, so on the new side.
+      ...(securityEnds
+        ? securityEnds.split(",").map((end) => note("additions", Number(end), { security: Number(end) }))
+        : []),
       ...(peekAt ? [note(peekAt.side, peekAt.line, { peek: true })] : []),
     ];
-  }, [draftsHere, file, peekAt, threads, otherBase, checkNotes, suggesting, asking, asks, notes, trivyEnds]);
+  }, [draftsHere, file, peekAt, threads, otherBase, checkNotes, suggesting, asking, asks, notes, securityEnds]);
 
   const render = ({ metadata: m }: DiffLineAnnotation<Meta>) => {
     if ("asking" in m) return <AskAnnotation />;
@@ -359,7 +361,7 @@ function useAnnotations(file: FileDiffMetadata) {
         </MessageSlot>
       );
     if ("ci" in m) return <CheckAnnotationRow id={m.ci} />;
-    if ("trivy" in m) return <TrivyNote path={file.name} end={m.trivy} />;
+    if ("security" in m) return <SecurityNote path={file.name} end={m.security} />;
     if ("note" in m) return notes[m.note] ? <CoReviewNoteRow note={notes[m.note]} /> : null;
     if ("thread" in m) return <ThreadAnnotation id={m.thread} />;
     return <DraftAnnotation id={m.id} />;

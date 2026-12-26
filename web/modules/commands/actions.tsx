@@ -39,8 +39,8 @@ import {
 import { INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf, IReviewService, revertHere } from "~/modules/review/review-service";
 import { hasAdjacentFile, IViewedService } from "~/modules/review/viewed-service";
+import { ISecurityService, isScanning } from "~/modules/security/security-service";
 import { hasLookupLine, ILookupService } from "~/modules/symbols/lookup-service";
-import { ITrivyService } from "~/modules/trivy/trivy-service";
 import { IUpdateService, knownOffer } from "~/modules/updates/update-service";
 import { scheduleAtNextFrame } from "~/shared/lib/async";
 import { reasonOf } from "~/shared/server/answers";
@@ -515,22 +515,22 @@ export const actions: Action[] = [
     run: (services) => void services.get(IAgentService).apply(),
   }),
   {
-    id: "trivy-scan",
+    id: "security-scan",
     group: "Review",
-    label: "Scan with Trivy",
+    label: "Scan for security problems",
     keys: [],
     icon: <ShieldWarning />,
-    when: () => getState().trivy?.state !== "running",
-    run: (services) => void services.get(ITrivyService).scan(),
+    when: () => !isScanning(getState().security),
+    run: (services) => void services.get(ISecurityService).scan(),
   },
   {
-    id: "trivy-findings",
+    id: "security-findings",
     group: "Review",
-    label: "Show Trivy findings",
+    label: "Show security findings",
     keys: [],
     icon: <ShieldWarning />,
-    when: () => getState().trivy !== null,
-    run: (services) => services.get(ITrivyService).show(true),
+    when: () => getState().security !== null,
+    run: (services) => services.get(ISecurityService).show(true),
   },
   pro({
     id: "coreview",

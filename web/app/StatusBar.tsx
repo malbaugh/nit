@@ -8,8 +8,8 @@ import { onPullRequest } from "~/modules/pull-request/review-post-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { RatingButton } from "~/modules/review/ui/RatingView";
 import { IViewedService, listedOf } from "~/modules/review/viewed-service";
+import { SecurityStatus } from "~/modules/security/ui/SecurityStatus";
 import { IntelStatus } from "~/modules/symbols/ui/IntelStatus";
-import { TrivyStatus } from "~/modules/trivy/ui/TrivyStatus";
 import { UpdateBadge } from "~/modules/updates/ui/UpdateBadge";
 import { ago } from "~/shared/lib/date";
 import { count } from "~/shared/lib/words";
@@ -47,7 +47,7 @@ export function StatusBar() {
       </div>
       <div className="flex min-w-0 flex-1 items-center overflow-hidden">{inFile ? <LineHistory /> : null}</div>
       <div className="flex shrink-0 items-center">
-        <TrivyStatus />
+        <SecurityStatus />
         <PluginStatus />
         <Running />
         <CoReviewStatus />

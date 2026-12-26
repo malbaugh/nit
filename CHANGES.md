@@ -7,6 +7,9 @@ What each release brings, newest first. nit shows it after it updates, and befor
 If you run nit on Linux, update to this one.
 
 - `nit mcp` no longer has the old `code` tool, which took an `op` and did everything. Its own tools do the same, one job each: `review` to choose a review, `impact` for what a change can break, `diff` for what changed, `read` for a file, `symbol` for a name's definition, uses and callers, `search` for text or code by its shape, `checks` for CI and `source` for a dependency's code. Use those instead.
+- Security scanners: each review is scanned with the ones you have installed, among Trivy, Semgrep, OSV-Scanner, Gitleaks, Grype and Snyk. What they find shows in the bottom bar and under the changed lines, each with the scanner's name. A plugin can add a scanner of its own. Turn each on or off in Settings → Security, which also shows how to install one you don't have.
+- On a review with a pull request, GitHub's Dependabot and code scanning alerts for the changed files show beside them. If GitHub won't give them, nit says why and how to fix it.
+- A co-review decides whether the code reaches each scanner's finding, one finding at a time.
 - nit's own Zinc Dark and Zinc Light are the default themes. A theme you chose stays.
 - The peek of a name's references resizes from its bottom edge and keeps that height, and Enlarge makes it as tall as it goes.
 - A pull request's checks fold into one line, open on their own when one fails or is running.

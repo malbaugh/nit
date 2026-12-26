@@ -20,6 +20,14 @@ Tick a file or a whole part to mark it viewed.
 
 Comments already on the pull request show in the diff, on their lines. `key:next-comment` and `key:prev-comment` move between them, `key:reply` replies, and `key:resolve` resolves a thread or opens it again.
 
+## GitHub security alerts
+
+GitHub's Dependabot alerts and code scanning alerts for the changed files show beside what your own scanners find, marked as GitHub's. nit only reads them.
+
+- Code scanning needs your sign-in's `security_events` scope. Without it, nit shows the command that adds it: `gh auth refresh -s security_events`.
+- If the alerts are off for the repository, nit says so, with a link to the repository's security settings.
+- Turn them off in Settings → Security.
+
 ## New commits
 
 When the branch gets new commits, a bar says the review is out of date. Refresh in that bar, or `key:reload`, reads them.

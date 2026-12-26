@@ -133,8 +133,9 @@ pub struct ReviewDone {
     pub earlier: Vec<Draft>,
     /// Changed behaviour no test in the change touches, by nit's own reading (`untested`).
     pub gaps: Vec<nit_app::types::Unchecked>,
-    /// Trivy's findings the reviewer was given, for what it made of each (`findings::trivy_verdicts`).
-    pub trivy: Vec<nit_app::types::TrivyFinding>,
+    /// The scanners' findings the reviewer was given, for what it made of each
+    /// (`findings::security_verdicts`).
+    pub security: Vec<nit_app::types::SecurityFinding>,
 }
 
 impl Finish {
@@ -501,7 +502,7 @@ impl Inner {
             since,
             earlier,
             gaps,
-            trivy,
+            security,
         } = done;
         let existing = self.store.drafts().map_err(|e| e.to_string())?;
         let files = git::ls_files(&self.root).await;
@@ -530,7 +531,7 @@ impl Inner {
         report.head = head;
         report.since = since;
         report.untested = gaps;
-        report.trivy = findings::trivy_verdicts(out, &drafts, &trivy);
+        report.security = findings::security_verdicts(out, &drafts, &security);
         // Taken off the diff: what they asked for is done. One accepted since is yours to keep.
         for d in resolved_by(out, &earlier) {
             let still = self.store.draft(&d.id).ok().flatten();

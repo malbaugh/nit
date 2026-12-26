@@ -38,6 +38,7 @@ import {
   Page,
   PlugTypeA,
   Search,
+  ShieldCheck,
   Sparks,
   Terminal,
   WarningTriangle,
@@ -60,6 +61,7 @@ import { Connections } from "./pages/Connections";
 import { Diff } from "./pages/Diff";
 import { Mcp } from "./pages/Mcp";
 import { Notifications } from "./pages/Notifications";
+import { Security } from "./pages/Security";
 
 type PageEntry = { group?: string; title: string; icon: ReactNode; body: ReactNode };
 
@@ -74,6 +76,7 @@ const PAGES = Object.entries({
   ai: { group: "Tools", title: "AI", icon: <Sparks />, body: <Ai /> },
   mcp: { group: "Tools", title: "MCP", icon: <PlugTypeA />, body: <Mcp /> },
   languages: { group: "Tools", title: "Languages", icon: <Code />, body: <Languages /> },
+  security: { group: "Tools", title: "Security", icon: <ShieldCheck />, body: <Security /> },
   connections: { group: "Tools", title: "Connections", icon: <Link />, body: <Connections /> },
   commands: { group: "Tools", title: "Commands", icon: <Terminal />, body: <Commands /> },
   about: { title: "About", icon: <InfoCircle />, body: <About /> },

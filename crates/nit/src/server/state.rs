@@ -131,8 +131,8 @@ pub struct AppState {
     pub plugins: Arc<nit_plugins::Plugins>,
     /// What this review tells the nit that holds it.
     pub nit: Arc<crate::notes::Nit>,
-    /// Trivy's scan of the review (`trivy.rs`).
-    pub trivy: super::trivy::Scans,
+    /// The security scanners' scan of the review (`security.rs`).
+    pub security: super::security::Scans,
     /// Set when nit stops serving (a restart): every live connection closes, so pages reconnect
     /// to whichever nit serves next.
     pub stopping: tokio::sync::watch::Sender<bool>,
@@ -255,7 +255,7 @@ impl AppState {
             repo,
             plugins,
             nit,
-            trivy: super::trivy::Scans::default(),
+            security: super::security::Scans::default(),
             stopping: tokio::sync::watch::Sender::new(false),
             last_used: Mutex::new(Instant::now()),
             sockets: AtomicUsize::new(0),

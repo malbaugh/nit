@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 use crate::fetch::Origin;
 use crate::git::{self, Host, Remote};
 
+pub mod alerts;
 pub mod api;
 #[cfg(test)]
 mod page;
@@ -698,11 +699,11 @@ mod tests {
         assert_eq!(names, sorted);
     }
 
-    type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+    pub(super) type Seen = Arc<std::sync::Mutex<Vec<String>>>;
 
     /// A stand-in GitHub: each request gets the first reply whose needle its URL and body
     /// contain. Returns the API pointed at it and every request it saw.
-    async fn github(replies: Vec<(&'static str, u16, Value)>) -> (Api, Seen) {
+    pub(super) async fn github(replies: Vec<(&'static str, u16, Value)>) -> (Api, Seen) {
         let seen: Seen = Arc::default();
         let log = Arc::clone(&seen);
         let replies = Arc::new(replies);

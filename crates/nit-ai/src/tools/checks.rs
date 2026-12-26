@@ -1,5 +1,5 @@
 //! CI as an agent reads it: the pull request's checks, the errors the change introduces, and
-//! Trivy's scan.
+//! the security scanners' scan.
 
 use std::fmt::Write;
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::Engine;
-use nit_app::types::{TrivyFinding, TrivyScan, TrivyState};
+use nit_app::types::{ScannerRun, ScannerState, SecurityFinding, SecurityScan};
 
 /// How many lines of an annotation's message, after its first, a failed check shows.
 const ANNOTATION_LINES: usize = 40;
@@ -206,10 +206,10 @@ pub(super) fn checks(github: &Value) -> String {
 
 /// CI's checks and the errors the change introduces; with neither, a line saying so.
 pub(super) async fn checks_and_errors(engine: &Arc<dyn Engine>) -> String {
-    let (github, local, trivy) = tokio::join!(
+    let (github, local, security) = tokio::join!(
         engine.github(),
         engine.introduced(),
-        Arc::clone(engine).trivy()
+        Arc::clone(engine).security()
     );
     let local = introduced(&github, &local);
     let ci = checks(&github);
@@ -218,70 +218,87 @@ pub(super) async fn checks_and_errors(engine: &Arc<dyn Engine>) -> String {
     } else {
         ci + &local
     };
-    ci + &trivy_section(trivy.as_ref())
+    ci + &security_section(security.as_ref())
 }
 
-/// How many of Trivy's findings the first answer lists; `checks` lists them all.
-const MOST_TRIVY: usize = 15;
+/// How many of the scanners' findings the first answer lists; `checks` lists them all.
+const MOST_FINDINGS: usize = 15;
 
-/// Trivy's scan as the reviewer's first answer has it: one item, since Trivy can't tell whether
-/// the code reaches what it found and the reviewer can.
-pub(super) fn trivy_item(scan: Option<&TrivyScan>) -> Option<String> {
+/// The scanners' findings as the reviewer's first answer has them: one item, since a scanner
+/// can't tell whether the code reaches what it found and the reviewer can.
+pub(super) fn security_item(scan: Option<&SecurityScan>) -> Option<String> {
     let scan = scan?;
-    if scan.state != TrivyState::Done || scan.findings.is_empty() {
+    if scan.findings.is_empty() {
         return None;
     }
     let n = scan.findings.len();
-    let more = n.saturating_sub(MOST_TRIVY);
-    let mut lines = trivy_lines(&scan.findings[..n.min(MOST_TRIVY)]);
+    let more = n.saturating_sub(MOST_FINDINGS);
+    let mut lines = finding_lines(scan, &scan.findings[..n.min(MOST_FINDINGS)]);
     if more > 0 {
         let _ = write!(lines, "\n   and {more} more: checks lists them all.");
     }
     Some(format!(
-        "Trivy found {n} in the changed files. It can't tell whether this code reaches them, so decide each: is the vulnerable call made, with input someone else controls; is the secret real, and does anything read it; does the misconfiguration apply where this runs? One that matters is a finding on the changed line that brings it in or makes it reachable, with its rule in the body. One that doesn't is cleared, with its rule in the concern and why it doesn't apply.\n   {lines}"
+        "The security scanners found {n} in the changed files. A scanner can't tell whether this code reaches what it found, so decide each: is the vulnerable call made, with input someone else controls; is the secret real, and does anything read it; does the misconfiguration apply where this runs? One that matters is a finding on the changed line that brings it in or makes it reachable, with its rule in the body. One that doesn't is cleared, with its rule in the concern and why it doesn't apply.\n   {lines}"
     ))
 }
 
-/// Trivy's scan as `checks` answers it: every finding, or why there are none.
-fn trivy_section(scan: Option<&TrivyScan>) -> String {
+/// The scan as `checks` answers it: each scanner's state, then every finding.
+fn security_section(scan: Option<&SecurityScan>) -> String {
     let Some(scan) = scan else {
         return String::new();
     };
-    let said = match scan.state {
-        TrivyState::Off => "Trivy is off in nit's settings.".to_owned(),
-        TrivyState::Missing => "Trivy isn't installed, so nothing scanned the change.".to_owned(),
-        TrivyState::NeedsDatabase => "Trivy hasn't downloaded its database yet, and nit asks the person before it does, so nothing scanned the change.".to_owned(),
-        TrivyState::Running => "Trivy is still scanning.".to_owned(),
-        TrivyState::Failed => format!(
-            "Trivy failed: {}",
-            scan.error.as_deref().unwrap_or("it gave no reason")
-        ),
-        TrivyState::Done if scan.findings.is_empty() => {
-            "Trivy found nothing in the changed files.".to_owned()
-        }
-        TrivyState::Done => format!(
-            "Trivy found {} in the changed files:\n   {}",
+    let states: Vec<String> = scan.scanners.iter().map(scanner_said).collect();
+    let found = if scan.findings.is_empty() {
+        "Nothing found in the changed files.".to_owned()
+    } else {
+        format!(
+            "{} found in the changed files:\n   {}",
             scan.findings.len(),
-            trivy_lines(&scan.findings)
-        ),
+            finding_lines(scan, &scan.findings)
+        )
     };
     let outside = if scan.outside > 0 {
         format!(" {} more in files the change leaves alone.", scan.outside)
     } else {
         String::new()
     };
-    format!("\n\n== Trivy\n{said}{outside}")
+    format!(
+        "\n\n== Security scanners\n{}\n{found}{outside}",
+        states.join("\n")
+    )
 }
 
-/// One line a finding: severity, rule, title and place.
-fn trivy_lines(findings: &[TrivyFinding]) -> String {
+/// One scanner's state in a line.
+fn scanner_said(run: &ScannerRun) -> String {
+    let name = &run.name;
+    let why = run.error.as_deref().unwrap_or("it gave no reason");
+    match run.state {
+        ScannerState::Off => format!("{name} is off in nit's settings."),
+        ScannerState::Missing => format!("{name} isn't installed."),
+        ScannerState::NeedsDatabase => format!("{name} hasn't downloaded its database yet, and nit asks the person before it does, so it didn't scan."),
+        ScannerState::Running => format!("{name} is still scanning."),
+        ScannerState::Done => format!("{name} found {}.", run.found),
+        ScannerState::Failed => format!("{name} failed: {why}"),
+        ScannerState::NoAccess | ScannerState::Disabled => format!("{name} can't be read: {why}"),
+    }
+}
+
+/// One line a finding: severity, scanner, rule, title and place.
+fn finding_lines(scan: &SecurityScan, findings: &[SecurityFinding]) -> String {
+    let name = |id: &str| {
+        scan.scanners
+            .iter()
+            .find(|s| s.id == id)
+            .map_or_else(|| id.to_owned(), |s| s.name.clone())
+    };
     findings
         .iter()
         .map(|f| {
             format!(
-                "{} {}: {} ({}:{})",
+                "{} {} ({}): {} ({}:{})",
                 f.severity.name(),
                 f.rule,
+                name(&f.scanner),
                 f.title,
                 f.path,
                 f.line
@@ -381,21 +398,25 @@ mod tests {
         );
     }
 
-    fn trivy_scan(state: &str, findings: usize) -> Option<TrivyScan> {
+    fn security_scan(state: &str, findings: usize) -> Option<SecurityScan> {
         let found: Vec<Value> = (1..=findings)
-            .map(|i| json!({"path": "package-lock.json", "line": i, "end": i, "severity": if i == 1 { "critical" } else { "high" },
-                "rule": format!("CVE-{i}"), "title": format!("lodash {i}"), "url": null}))
+            .map(|i| json!({"scanner": if i == 2 { "gitleaks" } else { "trivy" }, "path": "package-lock.json", "line": i, "end": i,
+                "severity": if i == 1 { "critical" } else { "high" }, "rule": format!("CVE-{i}"), "title": format!("lodash {i}"), "url": null}))
             .collect();
-        serde_json::from_value(json!({"seq": 1, "state": state, "key": "k", "startedAt": 0, "tookMs": 900, "findings": found, "outside": 2,
-            "error": if state == "failed" { json!("no database") } else { Value::Null }}))
+        let run = |id: &str, name: &str| {
+            json!({"id": id, "name": name, "source": "nit", "state": state, "tookMs": 900, "found": findings,
+            "error": if state == "failed" { json!("no database") } else { Value::Null }, "fix": null, "link": null})
+        };
+        serde_json::from_value(json!({"seq": 1, "key": "k", "startedAt": 0, "scanners": [run("trivy", "Trivy"), run("gitleaks", "Gitleaks")],
+            "findings": found, "outside": 2}))
         .ok()
     }
 
     #[test]
-    fn trivys_findings_are_one_item_to_decide_listing_the_first_fifteen() {
-        let item = trivy_item(trivy_scan("done", 17).as_ref()).unwrap();
-        assert!(item.starts_with("Trivy found 17 in the changed files. It can't tell whether this code reaches them, so decide each"), "{item}");
-        assert!(item.contains("\n   CRITICAL CVE-1: lodash 1 (package-lock.json:1)\n   HIGH CVE-2: lodash 2 (package-lock.json:2)"), "{item}");
+    fn the_scanners_findings_are_one_item_to_decide_listing_the_first_fifteen() {
+        let item = security_item(security_scan("done", 17).as_ref()).unwrap();
+        assert!(item.starts_with("The security scanners found 17 in the changed files. A scanner can't tell whether this code reaches what it found, so decide each"), "{item}");
+        assert!(item.contains("\n   CRITICAL CVE-1 (Trivy): lodash 1 (package-lock.json:1)\n   HIGH CVE-2 (Gitleaks): lodash 2 (package-lock.json:2)"), "{item}");
         assert!(
             item.contains("HIGH CVE-15") && !item.contains("CVE-16"),
             "{item}"
@@ -405,34 +426,33 @@ mod tests {
             "{item}"
         );
         for quiet in [
-            trivy_scan("done", 0),
-            trivy_scan("running", 0),
-            trivy_scan("missing", 0),
+            security_scan("done", 0),
+            security_scan("running", 0),
+            security_scan("missing", 0),
             None,
         ] {
-            assert_eq!(trivy_item(quiet.as_ref()), None, "{quiet:?}");
+            assert_eq!(security_item(quiet.as_ref()), None, "{quiet:?}");
         }
     }
 
     #[test]
-    fn checks_lists_every_trivy_finding_or_says_why_there_are_none() {
-        let all = trivy_section(trivy_scan("done", 17).as_ref());
+    fn checks_lists_every_finding_and_each_scanners_state() {
+        let all = security_section(security_scan("done", 17).as_ref());
         assert!(
-            all.starts_with(
-                "\n\n== Trivy\nTrivy found 17 in the changed files:\n   CRITICAL CVE-1"
-            ),
+            all.starts_with("\n\n== Security scanners\nTrivy found 17.\nGitleaks found 17.\n17 found in the changed files:\n   CRITICAL CVE-1 (Trivy)"),
             "{all}"
         );
         assert!(
             all.contains("CVE-17") && all.ends_with(" 2 more in files the change leaves alone."),
             "{all}"
         );
-        let said = |state: &str| trivy_section(trivy_scan(state, 0).as_ref());
-        assert!(said("done").contains("Trivy found nothing in the changed files."));
-        assert!(said("missing").contains("Trivy isn't installed"));
-        assert!(said("off").contains("Trivy is off"));
+        let said = |state: &str| security_section(security_scan(state, 0).as_ref());
+        assert!(said("done").contains("Nothing found in the changed files."));
+        assert!(said("missing").contains("Trivy isn't installed."));
+        assert!(said("off").contains("Gitleaks is off"));
         assert!(said("running").contains("Trivy is still scanning."));
         assert!(said("failed").contains("Trivy failed: no database"));
-        assert_eq!(trivy_section(None), "");
+        assert!(said("no_access").contains("Trivy can't be read: it gave no reason"));
+        assert_eq!(security_section(None), "");
     }
 }

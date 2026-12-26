@@ -501,3 +501,43 @@ async fn a_command_that_isnt_there_is_refused() {
         .run("ghost.open", "r1", None, f.publish())
         .is_err());
 }
+
+#[tokio::test]
+async fn a_plugin_adds_scanners_with_their_commands_and_a_wrong_one_is_left_out_saying_why() {
+    let f = fixture();
+    write(
+        &f.root,
+        "acme/plugin.lua",
+        r#"return nit.plugin({
+	name = "acme",
+	scanners = {
+		{ id = "acme.rules", name = "Acme rules", command = { "acme-scan", "--sarif", "." } },
+		{ id = "other.rules", name = "Theirs", command = { "x" } },
+		{ id = "acme.empty", name = "Empty" },
+		{ id = "acme.rules", name = "Again", command = { "y" } },
+	},
+})"#,
+    );
+    assert_eq!(
+        f.plugins.scanners(),
+        [Scanner {
+            id: "acme.rules".into(),
+            name: "Acme rules".into(),
+            command: vec!["acme-scan".into(), "--sarif".into(), ".".into()],
+        }]
+    );
+    let acme = f
+        .plugins
+        .list()
+        .into_iter()
+        .find(|p| p.name == "acme")
+        .unwrap();
+    assert_eq!(
+        acme.problems,
+        [
+            "scanners[2] is left out: its id \"other.rules\" must start with \"acme.\"",
+            "scanners[3] is left out: it has no command: a list of words, like { \"my-scanner\", \"--sarif\" }",
+            "acme.rules is declared twice: the second is left out",
+        ]
+    );
+}

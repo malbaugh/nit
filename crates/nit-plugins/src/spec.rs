@@ -17,6 +17,8 @@ pub struct Spec {
     pub version: String,
     pub description: String,
     pub commands: Vec<Command>,
+    /// Security scanners it adds, beside those nit knows.
+    pub scanners: Vec<Scanner>,
     /// What's wrong but doesn't stop it: a misspelt field, a command left out.
     pub problems: Vec<String>,
 }
@@ -29,6 +31,18 @@ pub struct Command {
     pub title: String,
     pub keys: Vec<String>,
     pub when: When,
+}
+
+/// A security scanner a plugin adds: a program nit runs in the review's checkout, as it runs
+/// the scanners it knows, which prints its findings as SARIF.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scanner {
+    /// `<plugin>.<id>`: the plugin's name, a dot, and the scanner's own.
+    pub id: String,
+    /// What the page calls it.
+    pub name: String,
+    /// The program, by name on your PATH or by its full path, then its arguments.
+    pub command: Vec<String>,
 }
 
 /// Where a command can run.
@@ -50,6 +64,7 @@ const FIELDS: &[&str] = &[
     "nit",
     "description",
     "commands",
+    "scanners",
     "options",
     "permissions",
     "panels",
@@ -64,6 +79,7 @@ const FIELDS: &[&str] = &[
     "exports",
 ];
 const COMMAND_FIELDS: &[&str] = &["id", "title", "keys", "when", "menus", "run"];
+const SCANNER_FIELDS: &[&str] = &["id", "name", "command"];
 const OPTION_FIELDS: &[&str] = &[
     "key",
     "type",
@@ -164,6 +180,22 @@ fn gather(t: &Table, name: &str, source: &str) -> mlua::Result<Spec> {
             }
         }
     }
+    let mut scanners: Vec<Scanner> = vec![];
+    if let Some(list) = t.get::<Option<Table>>("scanners")? {
+        for (i, c) in list.sequence_values::<Table>().enumerate() {
+            let c = c?;
+            let at = format!("scanners[{}]", i + 1);
+            problems.extend(unknown(&c, SCANNER_FIELDS, &at, source)?);
+            match scanner(&c, name) {
+                Ok(found) if scanners.iter().any(|s| s.id == found.id) => problems.push(format!(
+                    "{} is declared twice: the second is left out",
+                    found.id
+                )),
+                Ok(found) => scanners.push(found),
+                Err(why) => problems.push(format!("{at} is left out: {why}")),
+            }
+        }
+    }
     if let Some(list) = t.get::<Option<Table>>("options")? {
         for (i, o) in list.sequence_values::<Table>().enumerate() {
             problems.extend(unknown(
@@ -190,8 +222,44 @@ fn gather(t: &Table, name: &str, source: &str) -> mlua::Result<Spec> {
         version: t.get::<Option<String>>("version")?.unwrap_or_default(),
         description: t.get::<Option<String>>("description")?.unwrap_or_default(),
         commands,
+        scanners,
         problems,
     })
+}
+
+fn scanner(c: &Table, plugin: &str) -> Result<Scanner, String> {
+    let text = |key: &str| {
+        c.get::<Option<String>>(key)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    };
+    let id = text("id").ok_or("it has no id")?;
+    let own = id
+        .strip_prefix(plugin)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|rest| !rest.is_empty());
+    if !own {
+        return Err(format!("its id \"{id}\" must start with \"{plugin}.\""));
+    }
+    let name = text("name").ok_or("it has no name")?;
+    let command: Vec<String> = match c.get::<Value>("command") {
+        Ok(Value::Table(list)) => list
+            .sequence_values::<String>()
+            .collect::<mlua::Result<_>>()
+            .map_err(|_| {
+                "its command must be a list of words, like { \"my-scanner\", \"--sarif\" }"
+            })?,
+        _ => {
+            return Err(
+                "it has no command: a list of words, like { \"my-scanner\", \"--sarif\" }".into(),
+            )
+        }
+    };
+    if command.first().is_none_or(|p| p.trim().is_empty()) {
+        return Err("its command is empty".into());
+    }
+    Ok(Scanner { id, name, command })
 }
 
 fn command(c: &Table, plugin: &str) -> Result<Command, String> {

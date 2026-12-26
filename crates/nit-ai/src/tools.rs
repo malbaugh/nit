@@ -29,7 +29,7 @@ use rmcp::model::Tool;
 use serde_json::Value;
 
 use crate::guidelines::Guidelines;
-use nit_app::types::TrivyScan;
+use nit_app::types::SecurityScan;
 
 /// Where a name is written: the place a question about its declaration, callers or type is
 /// asked from.
@@ -87,9 +87,9 @@ pub trait Engine: Send + Sync {
     async fn introduced(&self) -> Value {
         Value::Null
     }
-    /// Trivy's scan of the patch as it is now, waited for while it runs; none where nothing
-    /// scans.
-    async fn trivy(self: Arc<Self>) -> Option<TrivyScan> {
+    /// The security scanners' scan of the patch as it is now, waited for while they run; none
+    /// where nothing scans.
+    async fn security(self: Arc<Self>) -> Option<SecurityScan> {
         None
     }
     /// The branch under review and its base, for saying a review has no changes.

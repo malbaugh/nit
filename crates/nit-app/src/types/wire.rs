@@ -4,7 +4,7 @@ use crate::typescript::Declarations;
 
 use super::{
     AgentRun, AiRuns, AskThread, AuthStatus, CoReview, CodeChange, FileCategory, FileContents, Job,
-    LiveEvent, PatchFile, Prefs, ReviewData, Side, TrivyVerdict,
+    LiveEvent, PatchFile, Prefs, ReviewData, SecurityVerdict, Side,
 };
 
 #[cfg(test)]
@@ -23,7 +23,7 @@ pub fn declarations() -> Declarations {
         .add::<PatchFile>()
         .add::<AskThread>()
         .add::<CoReview>()
-        .add::<TrivyVerdict>()
+        .add::<SecurityVerdict>()
         .add::<Prefs>()
         .add::<AuthStatus>()
         .add::<AiRuns>()

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::checks::{checks, introduced, trivy_item};
+use super::checks::{checks, introduced, security_item};
 use super::diff::{changed_lines, has_extension};
 use super::impact::{out_of_order, radius};
 use super::text::{capped, MOST};
@@ -60,13 +60,13 @@ pub async fn brief(engine: &Arc<dyn Engine>) -> FirstTurn {
         items.extend(restated_items(&f.name, &restated));
     }
     let changed = nit_code::patch::changed_paths(&patch);
-    let (impact, github, local, guidelines, every, trivy) = tokio::join!(
+    let (impact, github, local, guidelines, every, security) = tokio::join!(
         Arc::clone(engine).intel(Question::Impact),
         engine.github(),
         engine.introduced(),
         crate::guidelines::load_guidelines(engine.root(), &base, &changed),
         crate::guidelines::every_guideline(engine.root(), &base),
-        Arc::clone(engine).trivy()
+        Arc::clone(engine).security()
     );
     let files = crate::guidelines::rules_for_files(&guidelines);
     if !files.is_empty() {
@@ -99,7 +99,7 @@ pub async fn brief(engine: &Arc<dyn Engine>) -> FirstTurn {
                 .map_or_default(|s| format!(" ({s})"))
         ));
     }
-    items.extend(trivy_item(trivy.as_ref()));
+    items.extend(security_item(security.as_ref()));
     let mut out = String::new();
     if !items.is_empty() {
         out.push_str("== Check and report these (nit found them; each is a claim to verify)\n");

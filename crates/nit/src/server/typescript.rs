@@ -20,6 +20,8 @@ pub(crate) fn declare(types: &mut Declarations) {
         .add::<super::intel::IntelStatus>()
         .add::<super::plugins::PluginList>()
         .add::<super::plugins::PluginLog>()
+        .add::<super::security::ScanAnswer>()
+        .add::<super::security::Scanners>()
         .add::<nit_app::conf::page::Listing>()
         .add::<super::intel::Introduced>()
         .add::<super::conflicts::Conflicts>()

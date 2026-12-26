@@ -1,7 +1,7 @@
 // Written by `cargo test -p nit nit_ts` from crates/nit/src: change the Rust, never this file.
 import type { Impact, Rating } from "./code";
 import type { Branch, ConflictOperation, ConflictSide, ConflictVersion, FileExperts, Made, MergeConflict, PackagesProblem, Remade, UnmergedKind } from "./repo";
-import type { FileCategory, Side } from "./wire";
+import type { FileCategory, ScannerSource, SecurityScan, Side } from "./wire";
 
 /**
  * `/api/about`: this nit, a newer release if one is out, and whether it starts at login.
@@ -792,6 +792,47 @@ export type ReviewMap = {
  * it, or applying comments.
  */
 export type RunningWork = "review" | "ask" | "guide" | "learn" | "apply";
+
+/**
+ * `/api/security/scan`: the review's scan as it stands.
+ */
+export type ScanAnswer = { scan: SecurityScan | null };
+
+/**
+ * One scanner as Settings lists it.
+ */
+export type ScannerSetting = {
+  id: string;
+  name: string;
+  source: ScannerSource;
+  /**
+   * What it looks for, in a few words.
+   */
+  about: string;
+  /**
+   * The config.toml key that turns it on and off; none for a plugin's, which its plugin turns
+   * off.
+   */
+  key: string | null;
+  on: boolean;
+  /**
+   * Found on your PATH; GitHub's always are.
+   */
+  installed: boolean;
+  /**
+   * The command that installs it, when nit knows one.
+   */
+  install: string | null;
+  /**
+   * Where its own install guide is.
+   */
+  link: string | null;
+};
+
+/**
+ * `/api/security/scanners`: every scanner Settings lists, with whether it is on and installed.
+ */
+export type Scanners = { scanners: Array<ScannerSetting> };
 
 /**
  * What only a language server answers (`/api/type-definition`, `/api/implementations`,

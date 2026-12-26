@@ -1,0 +1,48 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Trivy",
+          "rules": [
+            {
+              "id": "CVE-1",
+              "shortDescription": { "text": "braces: unbounded input\nmore" },
+              "helpUri": "https://avd.example/cve-1",
+              "properties": { "tags": ["vulnerability", "security", "HIGH"] }
+            },
+            {
+              "id": "CVE-2",
+              "shortDescription": { "text": "lodash: prototype pollution" },
+              "properties": { "tags": ["vulnerability", "security", "MEDIUM"] }
+            },
+            {
+              "id": "DS-0026",
+              "shortDescription": { "text": "No HEALTHCHECK defined" },
+              "helpUri": "http://plain.example",
+              "properties": { "tags": ["misconfiguration", "security", "LOW"] }
+            },
+            {
+              "id": "aws-access-key-id",
+              "shortDescription": { "text": "AWS Access Key ID" },
+              "properties": { "tags": ["secret", "security", "CRITICAL"] }
+            }
+          ]
+        }
+      },
+      "results": [
+        { "ruleId": "CVE-2", "ruleIndex": 1, "level": "warning", "message": { "text": "Package: lodash" },
+          "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "package-lock.json" }, "region": { "startLine": 33, "endLine": 37 } } }] },
+        { "ruleId": "CVE-1", "ruleIndex": 0, "level": "error", "message": { "text": "Package: braces" },
+          "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "package-lock.json" }, "region": { "startLine": 18, "endLine": 22 } } }] },
+        { "ruleId": "CVE-1", "ruleIndex": 0, "level": "error", "message": { "text": "Package: braces" },
+          "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "package-lock.json" }, "region": { "startLine": 18, "endLine": 22 } } }] },
+        { "ruleId": "DS-0026", "ruleIndex": 2, "level": "note", "message": { "text": "Add HEALTHCHECK" },
+          "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "Dockerfile" }, "region": { "startLine": 1 } } }] },
+        { "ruleId": "aws-access-key-id", "ruleIndex": 3, "level": "error", "message": { "text": "Secret AWS Access Key ID" },
+          "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "config/dev.env" }, "region": { "startLine": 3, "endLine": 3 } } }] }
+      ]
+    }
+  ]
+}

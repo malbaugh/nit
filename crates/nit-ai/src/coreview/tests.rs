@@ -182,12 +182,17 @@ fn a_general_review_reads_each_part_from_every_angle() {
     );
 }
 
-pub(super) fn scanned(path: &str, rule: &str) -> nit_app::types::TrivyFinding {
-    nit_app::types::TrivyFinding {
+pub(super) fn scanned(path: &str, rule: &str) -> nit_app::types::SecurityFinding {
+    found_by("trivy", path, rule)
+}
+
+pub(super) fn found_by(scanner: &str, path: &str, rule: &str) -> nit_app::types::SecurityFinding {
+    nit_app::types::SecurityFinding {
+        scanner: scanner.into(),
         path: path.into(),
         line: 3,
         end: 3,
-        severity: nit_app::types::TrivyLevel::High,
+        severity: nit_app::types::SecurityLevel::High,
         rule: rule.into(),
         title: "t".into(),
         url: None,

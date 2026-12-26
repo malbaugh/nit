@@ -127,7 +127,7 @@ pub struct Config {
     pub updates: Updates,
     pub server: Server,
     pub notifications: Notifications,
-    pub trivy: Trivy,
+    pub security: Security,
     /// Your keys for the page's actions, by action id, in nit's notation: "c", "C" for ⇧C,
     /// "Mod+j" (⌘ on a Mac, Ctrl elsewhere), "g d" for one key after another.
     pub keys: BTreeMap<String, Vec<String>>,
@@ -434,8 +434,8 @@ impl Default for Notifications {
 }
 
 choice!(
-    /// The least severe finding Trivy shows.
-    TrivySeverity {
+    /// The least severe security finding shown.
+    SecuritySeverity {
         Low,
         Medium,
         High,
@@ -465,44 +465,104 @@ impl TrivyScanner {
     }
 }
 
-impl From<TrivySeverity> for crate::types::TrivyLevel {
-    fn from(severity: TrivySeverity) -> Self {
+impl From<SecuritySeverity> for crate::types::SecurityLevel {
+    fn from(severity: SecuritySeverity) -> Self {
         match severity {
-            TrivySeverity::Critical => Self::Critical,
-            TrivySeverity::High => Self::High,
-            TrivySeverity::Medium => Self::Medium,
-            TrivySeverity::Low => Self::Low,
+            SecuritySeverity::Critical => Self::Critical,
+            SecuritySeverity::High => Self::High,
+            SecuritySeverity::Medium => Self::Medium,
+            SecuritySeverity::Low => Self::Low,
         }
     }
 }
 
-/// Trivy, the security scanner: when it's installed, each review is scanned and what it finds is
-/// shown on the changed lines. It reads the repository's own `trivy.yaml` and `.trivyignore`.
+/// Security scanners: each one nit knows that is on your PATH scans every review, and what they
+/// find shows on the changed lines. A scanner nit doesn't know comes from a plugin of yours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Security {
+    /// The least severe finding shown, from any scanner.
+    pub severity: SecuritySeverity,
+    /// Show findings in files the change doesn't touch too.
+    pub everything: bool,
+    /// On a review with a pull request, show GitHub's Dependabot and code scanning alerts for the
+    /// changed files.
+    pub github: bool,
+    pub trivy: Trivy,
+    pub semgrep: Scanner,
+    pub osv_scanner: Scanner,
+    pub gitleaks: Scanner,
+    pub grype: Scanner,
+    pub snyk: Scanner,
+}
+
+impl Default for Security {
+    fn default() -> Self {
+        Self {
+            severity: SecuritySeverity::Low,
+            everything: false,
+            github: true,
+            trivy: Trivy::default(),
+            semgrep: Scanner::default(),
+            osv_scanner: Scanner::default(),
+            gitleaks: Scanner::default(),
+            grype: Scanner::default(),
+            snyk: Scanner::default(),
+        }
+    }
+}
+
+impl Security {
+    /// Whether the scanner nit knows as `id` (its key here) is on; one nit doesn't know is.
+    #[must_use]
+    pub fn on(&self, id: &str) -> bool {
+        match id {
+            "trivy" => self.trivy.on,
+            "semgrep" => self.semgrep.on,
+            "osv-scanner" => self.osv_scanner.on,
+            "gitleaks" => self.gitleaks.on,
+            "grype" => self.grype.on,
+            "snyk" => self.snyk.on,
+            "github" => self.github,
+            _ => true,
+        }
+    }
+}
+
+/// A scanner nit knows: it scans each review when it's on your PATH.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Scanner {
+    /// Scan each review when it's installed.
+    pub on: bool,
+}
+
+impl Default for Scanner {
+    fn default() -> Self {
+        Self { on: true }
+    }
+}
+
+/// Trivy: it reads the repository's own `trivy.yaml` and `.trivyignore`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", default)]
 pub struct Trivy {
     /// Scan each review when Trivy is installed.
     pub on: bool,
-    /// The least severe finding shown.
-    pub severity: TrivySeverity,
     /// What to look for: known vulnerabilities in dependencies, secrets, misconfigurations,
     /// licenses.
     pub scanners: Vec<TrivyScanner>,
-    /// Show findings in files the change doesn't touch too.
-    pub everything: bool,
 }
 
 impl Default for Trivy {
     fn default() -> Self {
         Self {
             on: true,
-            severity: TrivySeverity::Low,
             scanners: vec![
                 TrivyScanner::Vuln,
                 TrivyScanner::Secret,
                 TrivyScanner::Misconfig,
             ],
-            everything: false,
         }
     }
 }

@@ -1,0 +1,25 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "osv-scanner",
+          "rules": [
+            { "id": "GHSA-crit", "shortDescription": { "text": "Remote code execution" }, "properties": { "security-severity": "9.8" } },
+            { "id": "GHSA-high", "shortDescription": { "text": "Path traversal" }, "properties": { "security-severity": 7.5 } },
+            { "id": "GHSA-med", "shortDescription": { "text": "ReDoS" }, "properties": { "security-severity": "5.3" } },
+            { "id": "GHSA-low", "shortDescription": { "text": "Information exposure" }, "properties": { "security-severity": "2.1" } }
+          ]
+        }
+      },
+      "results": [
+        { "ruleId": "GHSA-crit", "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "file:///work/repo/web/package-lock.json" }, "region": { "startLine": 9 } } }] },
+        { "ruleId": "GHSA-high", "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "./go%20mod/go.sum" }, "region": { "startLine": 4, "endLine": 2 } } }] },
+        { "ruleId": "GHSA-med", "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "/work/repo/Cargo.lock" } } }] },
+        { "ruleId": "GHSA-low", "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "Cargo.lock" }, "region": { "startLine": 12 } } }] },
+        { "ruleId": "GHSA-crit", "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "file:///elsewhere/package-lock.json" }, "region": { "startLine": 1 } } }] }
+      ]
+    }
+  ]
+}

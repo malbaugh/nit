@@ -2,7 +2,7 @@ import type { FileDiffMetadata } from "@pierre/diffs";
 import type { AgentNews, AnswerAt } from "~/modules/ai/agent-news";
 import type { Problem } from "~/modules/report/report";
 import type { LoadStep } from "../lib/work";
-import type { PluginRun, TrivyScan } from "../server/answers";
+import type { PluginRun, SecurityScan } from "../server/answers";
 import type { GitHubState, ReviewEvent } from "../server/github";
 import type { Place } from "../server/nit";
 import type { Desk, Stale } from "../server/types";
@@ -26,6 +26,7 @@ const SETTINGS_PAGES = [
   "ai",
   "mcp",
   "languages",
+  "security",
   "connections",
   "commands",
   "about",
@@ -200,10 +201,10 @@ export type State = {
   job: Job | null;
   /** Each plugin's command running now, or the one that failed and why, by plugin. */
   pluginRuns: Record<string, PluginRun>;
-  /** The review's Trivy scan, once there is one. */
-  trivy: TrivyScan | null;
-  /** Trivy's findings are open in the status bar. */
-  trivyOpen: boolean;
+  /** The review's security scan, once there is one. */
+  security: SecurityScan | null;
+  /** The scanners' findings are open in the status bar. */
+  securityOpen: boolean;
   /** The lines an "Ask Claude" box is open on, before or between questions; `thread` shows that
    * conversation (one reopened from the list). */
   asking: { path: string; side: Side; start: number; end: number; thread?: string } | null;
@@ -291,8 +292,8 @@ const initialState: State = {
   fileScope: null,
   job: null,
   pluginRuns: {},
-  trivy: null,
-  trivyOpen: false,
+  security: null,
+  securityOpen: false,
   asking: null,
   view: "review",
   changesOf: null,

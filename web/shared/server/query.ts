@@ -383,6 +383,14 @@ export const notificationsQuery = queryOptions({
 export const learnedQuery = (review: string | null) =>
   queryOptions({ queryKey: ["learned", review ?? ""], queryFn: () => api.learned(review), ...LOADED });
 
+/** Every security scanner Settings lists: whether each is on, and installed. */
+export const securityScannersQuery = (review: string | null) =>
+  queryOptions({
+    queryKey: ["security-scanners", review ?? ""],
+    queryFn: () => api.securityScanners(review),
+    ...LOADED,
+  });
+
 /** Every language nit reads, and how the server of each stands; with no repository, nit's own reading alone. */
 export const languagesQuery = (review: string | null) =>
   queryOptions({
@@ -412,6 +420,7 @@ export const askForSettings = (review: string | null) =>
       queryClient.query(aiRunsQuery),
       queryClient.query(agentsQuery),
       queryClient.query(languagesQuery(review)),
+      queryClient.query(securityScannersQuery(review)),
       ...(review ? [queryClient.query(learnedQuery(review))] : []),
     ],
     SETTINGS_MS,

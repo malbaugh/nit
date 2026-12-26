@@ -33,6 +33,14 @@ pub(super) fn routes() -> Router<Arc<Daemon>> {
                 })
             }),
         )
+        .route(
+            "/api/security/scanners",
+            get(
+                |axum::extract::State(d): axum::extract::State<Arc<Daemon>>| {
+                    crate::server::security::listed(Arc::clone(&d.plugins))
+                },
+            ),
+        )
 }
 
 impl Scope for Arc<Daemon> {

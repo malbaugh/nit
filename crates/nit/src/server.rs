@@ -21,12 +21,12 @@ mod plugins;
 mod rating;
 mod review;
 mod search;
+pub(crate) mod security;
 pub mod servers;
 pub mod settings;
 mod shape;
 mod sides;
 mod state;
-mod trivy;
 #[cfg(test)]
 pub(crate) mod typescript;
 pub mod watch;
@@ -140,7 +140,7 @@ where
         .merge(conflicts::routes())
         .merge(people::routes())
         .merge(plugins::routes())
-        .merge(trivy::routes())
+        .merge(security::routes())
         .merge(writing(is_copy))
         .fallback(get(page::page))
         .with_state(state)

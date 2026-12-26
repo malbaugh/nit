@@ -350,24 +350,26 @@ fn draft(f: &Finding, at: Place, anchor: Vec<String>, files: &[String]) -> Draft
     }
 }
 
-/// What the co-review made of each of Trivy's findings it was given, matched by the rule it was
+/// What the co-review made of each scanner's finding it was given, matched by the rule it was
 /// asked to name: one that a proposal names matters, in the proposal's words; one it cleared
 /// doesn't, for the reason it gave (the cleared item at the finding's own path first). A finding
-/// it said nothing of gets no verdict. Read from its whole answer, not the account it keeps.
+/// it said nothing of gets no verdict. Each verdict is one finding's, by its scanner, path and
+/// rule: two scanners that found the same rule each get theirs. Read from its whole answer, not
+/// the account it keeps.
 #[must_use]
-pub fn trivy_verdicts(
+pub fn security_verdicts(
     out: &Findings,
     drafts: &[Draft],
-    scanned: &[nit_app::types::TrivyFinding],
-) -> Vec<nit_app::types::TrivyVerdict> {
+    scanned: &[nit_app::types::SecurityFinding],
+) -> Vec<nit_app::types::SecurityVerdict> {
     let names = |text: &str, rule: &str| text.to_lowercase().contains(&rule.to_lowercase());
     let cleared = &out.cleared;
-    let mut verdicts: Vec<nit_app::types::TrivyVerdict> = Vec::new();
+    let mut verdicts: Vec<nit_app::types::SecurityVerdict> = Vec::new();
     for f in scanned {
         if f.rule.trim().is_empty()
             || verdicts
                 .iter()
-                .any(|v| v.path == f.path && v.rule == f.rule)
+                .any(|v| v.scanner == f.scanner && v.path == f.path && v.rule == f.rule)
         {
             continue;
         }
@@ -385,7 +387,8 @@ pub fn trivy_verdicts(
                 .map(|c| (false, note(&c.why)))
         };
         if let Some((matters, why)) = proposal.or_else(let_go) {
-            verdicts.push(nit_app::types::TrivyVerdict {
+            verdicts.push(nit_app::types::SecurityVerdict {
+                scanner: f.scanner.clone(),
                 path: f.path.clone(),
                 rule: f.rule.clone(),
                 matters,
@@ -427,7 +430,8 @@ mod tests {
 
     use super::*;
     use crate::coreview::tests::{
-        at, finding, found, guidelines, place, run, run_merged, scanned, typed, FILE, PATCH,
+        at, finding, found, found_by, guidelines, place, run, run_merged, scanned, typed, FILE,
+        PATCH,
     };
     use crate::coreview::MAX_FINDINGS;
     use crate::schema::{Findings, Kind};
@@ -658,7 +662,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_trivy_finding_a_proposal_names_matters_and_one_it_cleared_doesnt() {
+    async fn a_scanners_finding_a_proposal_names_matters_and_one_it_cleared_doesnt() {
         let files = vec!["src/pay.ts".to_owned(), "src/checkout.ts".to_owned()];
         let (drafts, _) = run(
             vec![finding(json!({"body": "renderEmail passes the user's name to _.template, so CVE-2021-23337 reaches it."}))],
@@ -671,7 +675,7 @@ mod tests {
             {"path": "Dockerfile", "line": 1, "concern": "runs as root (DS-0002)", "why": "elsewhere", "evidence": []},
             {"path": "Dockerfile", "line": 1, "concern": "DS-0002", "why": "The image is only for local tests.", "evidence": []},
         ]});
-        let verdicts = trivy_verdicts(
+        let verdicts = security_verdicts(
             &typed(out),
             &drafts,
             &[
@@ -698,13 +702,50 @@ mod tests {
     }
 
     #[test]
-    fn a_trivy_finding_cleared_at_its_own_path_takes_that_reason() {
+    fn a_finding_cleared_at_its_own_path_takes_that_reason() {
         let out = json!({"cleared": [
             {"path": "a/package-lock.json", "line": 2, "concern": "CVE-1", "why": "not here", "evidence": []},
             {"path": "b/package-lock.json", "line": 2, "concern": "CVE-1", "why": "b never calls it", "evidence": []},
         ]});
-        let verdicts = trivy_verdicts(&typed(out), &[], &[scanned("b/package-lock.json", "CVE-1")]);
+        let verdicts =
+            security_verdicts(&typed(out), &[], &[scanned("b/package-lock.json", "CVE-1")]);
         assert_eq!(verdicts[0].why, "b never calls it");
+    }
+
+    #[test]
+    fn each_scanners_finding_gets_its_own_verdict_by_scanner_path_and_rule() {
+        let out = json!({"cleared": [
+            {"path": "package-lock.json", "line": 2, "concern": "CVE-1", "why": "only the build calls it", "evidence": []},
+        ]});
+        let verdicts = security_verdicts(
+            &typed(out),
+            &[],
+            &[
+                found_by("trivy", "package-lock.json", "CVE-1"),
+                found_by("dependabot", "package-lock.json", "CVE-1"),
+                found_by("trivy", "package-lock.json", "CVE-1"),
+                found_by("gitleaks", "a.env", "generic-api-key"),
+            ],
+        );
+        let said: Vec<(&str, &str, &str, bool)> = verdicts
+            .iter()
+            .map(|v| {
+                (
+                    v.scanner.as_str(),
+                    v.path.as_str(),
+                    v.rule.as_str(),
+                    v.matters,
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("trivy", "package-lock.json", "CVE-1", false),
+                ("dependabot", "package-lock.json", "CVE-1", false),
+            ],
+            "once per scanner; one it said nothing of has none"
+        );
     }
 
     #[test]
