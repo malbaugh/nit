@@ -48,7 +48,7 @@ export function HoverCard() {
           >
             <Enlarge width={12} height={12} />
           </IconButton>
-          <Markdown source={c.markdown} />
+          <Markdown source={c.markdown} isCodeInline />
           {c.packages ? <PackagesWarning problem={c.packages} /> : null}
         </div>
       ) : null}

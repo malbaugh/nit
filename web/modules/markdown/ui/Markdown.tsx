@@ -105,6 +105,8 @@ type Drawing = {
   suggestionBase: string[] | null;
   /** Given, a place named in code (`src/pay.ts:13`) is a link that goes there. */
   onPlace?: (path: string, line: number) => void;
+  /** Code blocks are the text's own lines, without a header to name or copy them: a hover's signature. */
+  isCodeInline: boolean;
 };
 
 const DIFF = new Set(["diff", "patch"]);
@@ -218,7 +220,7 @@ function drawElement(node: SafeElement, key: number, d: Drawing): ReactNode {
           </CodeFrame>
         );
       return (
-        <CodeFrame key={key} lang={lang} source={source}>
+        <CodeFrame key={key} lang={lang} source={d.isCodeInline ? undefined : source}>
           <CodeBlock source={source} lang={lang} />
         </CodeFrame>
       );
@@ -287,8 +289,11 @@ export function Markdown({
   streaming = false,
   suggestionBase = null,
   onPlace,
+  isCodeInline = false,
 }: {
   source: string;
+  /** Code blocks without their header (language, Copy): where the code is the text itself, as in a hover. */
+  isCodeInline?: boolean;
   onToggleTask?: (index: number) => void;
   /** Given, a place named in code is a link that goes there (see `Drawing`). */
   onPlace?: (path: string, line: number) => void;
@@ -298,7 +303,14 @@ export function Markdown({
   streaming?: boolean;
 }) {
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const nodes = markdownNodes(source, { id: `${id}-`, streaming, onToggleTask, suggestionBase, onPlace });
+  const nodes = markdownNodes(source, {
+    id: `${id}-`,
+    streaming,
+    onToggleTask,
+    suggestionBase,
+    onPlace,
+    isCodeInline,
+  });
   return nodes ? <div className="md">{nodes}</div> : <p className="md whitespace-pre-wrap">{source}</p>;
 }
 
@@ -314,8 +326,10 @@ export function markdownNodes(
     onToggleTask,
     suggestionBase = null,
     onPlace,
+    isCodeInline = false,
   }: {
     id?: string;
+    isCodeInline?: boolean;
     streaming?: boolean;
     onToggleTask?: (index: number) => void;
     suggestionBase?: string[] | null;
@@ -324,5 +338,5 @@ export function markdownNodes(
 ) {
   const html = wordsHtml(source, streaming);
   if (html === null) return null;
-  return draw(safeHtml(html), { id, tasks: 0, boxes: new Set(), onToggleTask, suggestionBase, onPlace });
+  return draw(safeHtml(html), { id, tasks: 0, boxes: new Set(), onToggleTask, suggestionBase, onPlace, isCodeInline });
 }
