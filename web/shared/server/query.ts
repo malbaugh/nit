@@ -415,8 +415,8 @@ export const serverCheckQuery = (entry: ServerEntry, was: string | null, review:
 const SETTINGS_MS = 500;
 
 /**
- * What Settings shows from its first draw, for `review`'s repository. It is one long page: an answer
- * that came in after it would move everything below.
+ * What Settings shows from its first draw, for `review`'s repository: every page's answers, so a
+ * page you go to is drawn whole, not filled in as answers come.
  */
 export const askForSettings = (review: string | null) =>
   settledWithin(

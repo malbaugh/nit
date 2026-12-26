@@ -3,9 +3,8 @@ import { Popover } from "@base-ui/react/popover";
 import { docsUrl, openDocs } from "@docs/toc";
 import { HotkeysProvider, useHotkeys } from "@tanstack/react-hotkeys";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useIsAiLocked } from "~/modules/ai/license-service";
-import { onDom } from "~/shared/lib/event";
 import { roundFrom } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
@@ -309,13 +308,10 @@ export function SettingsDialog({
   const search = useRef<HTMLInputElement>(null);
   const pages = useRef<HTMLElement>(null);
   const side = useRef<HTMLElement>(null);
-  // The dialog puts it on the page after this first runs: state, so what scrolls it hears when it is there.
-  const [main, setMain] = useState<HTMLElement | null>(null);
   const query = filter.trim().toLowerCase();
   const attention = useAttention(open);
-  const { shown, show } = usePageScroll(query ? null : main, page);
 
-  // Closed any way (Back too), the next time starts with every page.
+  // Closed any way (Back too), the next time starts without the search.
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -333,7 +329,6 @@ export function SettingsDialog({
   const community = useIsAiLocked();
   const go = (id: SettingsPage) => {
     if (id !== page || language) setPage(id);
-    show(id);
     setFilter("");
   };
   const close = () => {
@@ -344,8 +339,8 @@ export function SettingsDialog({
   const item = (id: SettingsPage) => ({
     id: `settings-nav-${id}`,
     type: "button" as const,
-    tabIndex: shown === id ? 0 : -1,
-    "aria-current": !query && shown === id ? ("page" as const) : undefined,
+    tabIndex: page === id ? 0 : -1,
+    "aria-current": !query && page === id ? ("page" as const) : undefined,
     onClick: () => go(id),
   });
   /** The page before or after this one; from the list itself, focus goes with it. */
@@ -354,7 +349,7 @@ export function SettingsDialog({
       PAGES[
         roundFrom(
           PAGES.length,
-          PAGES.findIndex((p) => p.id === shown),
+          PAGES.findIndex((p) => p.id === page),
           d,
         )
       ].id;
@@ -404,7 +399,7 @@ export function SettingsDialog({
                 <div className="shrink-0 @[720px]/settings:hidden">
                   <Select
                     label="Page"
-                    value={PAGES.find((p) => p.id === shown)?.id ?? page}
+                    value={page}
                     options={PAGES.map((p) => ({ value: p.id, label: p.title }))}
                     onChange={go}
                   />
@@ -459,13 +454,13 @@ export function SettingsDialog({
                   </div>
                 </nav>
               </aside>
+              {/* One page at a time, each from its top; a search shows what matches on every page. */}
               <main
-                key={query ? "search" : "all"}
-                ref={setMain}
+                key={query ? "search" : page}
                 className={`group/main @container/page flex-1 scrolls pb-16 ${PANEL}`}
               >
                 <Find value={query}>
-                  {PAGES.map((p) => (
+                  {PAGES.filter((p) => query || p.id === page).map((p) => (
                     <div key={p.id} data-settings-page={p.id}>
                       {p.body}
                     </div>
@@ -484,69 +479,4 @@ export function SettingsDialog({
       </Dialog.Portal>
     </Dialog.Root>
   );
-}
-
-/** Where a page's bar sits once you've scrolled into the page. */
-const REACHED = 48;
-
-/** What you do to scroll by hand: from then on the list follows the scroll. */
-const BY_HAND = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
-
-const pagesIn = (scroller: HTMLElement) => [...scroller.querySelectorAll<HTMLElement>("[data-settings-page]")];
-
-/**
- * Settings is one long page: `wanted` scrolls to its part, and the part you've scrolled to is `shown`.
- * Until you scroll by hand, the part asked for stays at the top while the answers above it come in
- * and change their height. `scroller` is null until it is on the page, and while a search has it.
- */
-export function usePageScroll(scroller: HTMLElement | null, wanted: string) {
-  const [shown, setShown] = useState(wanted);
-  // A new object each time, so asking for the part you left again scrolls back to it.
-  const [asked, setAsked] = useState({ page: wanted });
-  const held = useRef(true);
-
-  useLayoutEffect(() => {
-    const target = scroller?.querySelector<HTMLElement>(`[data-settings-page="${asked.page}"]`);
-    if (!scroller || !target) return;
-    held.current = true;
-    const jump = () => {
-      if (held.current) scroller.scrollTo({ top: target.offsetTop });
-    };
-    jump();
-    const resized = new ResizeObserver(jump);
-    for (const page of pagesIn(scroller)) resized.observe(page);
-    return () => resized.disconnect();
-  }, [scroller, asked]);
-
-  useEffect(() => {
-    if (!scroller) return;
-    const release = () => {
-      held.current = false;
-    };
-    const follow = () => {
-      if (held.current) return;
-      const pages = pagesIn(scroller);
-      // At the end the last part is the one on screen, though it may be too short to reach the top.
-      const isAtEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-      const at = isAtEnd ? pages.at(-1) : pages.findLast((p) => p.offsetTop <= scroller.scrollTop + REACHED);
-      if (at?.dataset.settingsPage) setShown(at.dataset.settingsPage);
-    };
-    const listening = BY_HAND.map((type) => onDom(scroller, type, release, { passive: true }));
-    listening.push(onDom(scroller, "scroll", follow, { passive: true }));
-    return () => {
-      for (const l of listening) l.dispose();
-    };
-  }, [scroller]);
-
-  const show = (page: string) => {
-    setShown(page);
-    setAsked({ page });
-  };
-  // Back, Forward and a link into Settings ask through the address.
-  const [address, setAddress] = useState(wanted);
-  if (address !== wanted) {
-    setAddress(wanted);
-    if (wanted !== asked.page) show(wanted);
-  }
-  return { shown, show };
 }

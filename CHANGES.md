@@ -22,6 +22,7 @@ If you run nit on Linux, update to this one.
 - On the home page, a review's repository links to its page, and its size shows as bars.
 - Fix: the home page showed "Migration out of order" once per migration. It shows it once, with how many.
 - Fix: after Show the whole file, the name of the code you'd scrolled into could stay drawn over the file's first line.
+- Settings shows one page at a time, each from its top; a search still looks through every page.
 - Settings sections are divided by a hairline and more room, each with its line under its title.
 - Fix: a security scanner that failed showed only the last line it printed, often not why, and offered to install it. It shows its last few lines, and no Install.
 - `nit --attach` comes back after your terminal restarts, in a terminal that supports the Program Resume Protocol, once you trust nit there. Leave with q and it doesn't.

@@ -1,6 +1,6 @@
 import { expect, test } from "../test.ts";
 
-test("a link into Settings opens at its page, and the list follows as you scroll and goes where you pick", async ({
+test("a link into Settings opens at its page alone, and a page you pick starts at its top", async ({
   shop,
   nit,
   page,
@@ -8,23 +8,28 @@ test("a link into Settings opens at its page, and the list follows as you scroll
   await shop.open({ "a.ts": "a\n" }, { "a.ts": "b\n" });
   await page.goto(`${nit.url}/settings?page=language-servers`);
   const heading = (name: string) => page.getByRole("heading", { level: 2, name });
-  /** Where a page's title is, from the top of what scrolls. */
-  const top = async (name: string) => {
-    const [title, main] = await Promise.all([heading(name).boundingBox(), page.getByRole("main").last().boundingBox()]);
-    return title!.y - main!.y;
-  };
   const listed = (name: string) => page.getByRole("button", { name, exact: true });
+  const main = page.getByRole("main").last();
 
-  await expect.poll(() => top("Language servers")).toBeLessThan(60);
+  await expect(heading("Language servers")).toBeVisible();
   await expect(listed("Language servers")).toHaveAttribute("aria-current", "page");
-
-  await heading("Language servers").hover();
-  await page.mouse.wheel(0, -20_000);
-  await expect(listed("Appearance")).toHaveAttribute("aria-current", "page");
+  await expect(heading("Appearance")).toHaveCount(0);
 
   await listed("Diff").click();
-  await expect.poll(() => top("Diff")).toBeLessThan(60);
+  await expect(heading("Diff")).toBeVisible();
+  await expect(heading("Language servers")).toHaveCount(0);
   await expect(listed("Diff")).toHaveAttribute("aria-current", "page");
+
+  await heading("Diff").hover();
+  await page.mouse.wheel(0, 2_000);
+  await expect.poll(() => main.evaluate((m) => m.scrollTop)).toBeGreaterThan(0);
+  await listed("Appearance").click();
+  await expect(heading("Appearance")).toBeVisible();
+  expect(await main.evaluate((m) => m.scrollTop)).toBe(0);
+
+  // A search reaches every page.
+  await page.getByRole("textbox", { name: "Search settings" }).fill("minimap");
+  await expect(heading("Diff")).toBeVisible();
 });
 
 test("a reload in Settings opens on Settings, with no review before it, and stays as the review comes in", async ({
