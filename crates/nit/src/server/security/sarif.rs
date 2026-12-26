@@ -208,6 +208,9 @@ impl Drop for Group {
     }
 }
 
+/// How many of a failed scanner's last lines of stderr say why it failed.
+const LAST_WORDS: usize = 3;
+
 /// Runs `command` in `root`, in a process group of its own, and gives what it printed. A scanner
 /// that prints nothing failed, in its last words, unless it ended with one of `nothing_to_scan`.
 pub(crate) async fn run(
@@ -245,10 +248,17 @@ pub(crate) async fn run(
         if status.code().is_some_and(|c| nothing_to_scan.contains(&c)) {
             return Ok(String::new());
         }
-        let said = err
+        // Its last few lines, not one: some say the cause first and then how to find out more
+        // (mise's shims), some log first and say the cause last (Trivy's FATAL).
+        let lines: Vec<&str> = err
             .lines()
-            .rfind(|l| !l.trim().is_empty())
-            .unwrap_or("it printed nothing");
+            .map(str::trim_end)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let said = match lines.len() {
+            0 => "it printed nothing".to_owned(),
+            n => lines[n.saturating_sub(LAST_WORDS)..].join("\n"),
+        };
         return Err(match status.code() {
             Some(code) => format!("{name} stopped with code {code}: {said}"),
             None => format!("{name} was stopped: {said}"),

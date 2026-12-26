@@ -409,7 +409,20 @@ async fn a_scan_that_prints_nothing_fails_with_its_last_words_unless_there_was_n
     )
     .await
     .unwrap_err();
-    assert_eq!(e, "Trivy stopped with code 3: no database");
+    assert_eq!(e, "Trivy stopped with code 3: starting\nno database");
+    // A shim that says the cause first and how to find out more after it keeps the cause.
+    let e = sarif::run(
+        dir.path(),
+        "Gitleaks",
+        &sh("echo 'loading' >&2; echo 'No version is set' >&2; echo >&2; echo 'Version: 1' >&2; echo 'Run with --verbose' >&2; exit 1"),
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        e,
+        "Gitleaks stopped with code 1: No version is set\nVersion: 1\nRun with --verbose"
+    );
     assert_eq!(
         sarif::run(dir.path(), "Trivy", &sh("echo '{}'"), &[])
             .await

@@ -237,6 +237,8 @@ function Scanners({ runs }: { runs: readonly ScannerRun[] }) {
 
 function ScannerLine({ run }: { run: ScannerRun }) {
   const name = run.source === "github" ? `${run.name} on GitHub` : run.name;
+  // One that ran and failed is there: installing it again isn't the way out, its error says what is.
+  const link = run.state === "done" || run.state === "failed" ? null : run.link;
   return (
     <li className="flex min-w-0 flex-col gap-0.5 px-3 py-1">
       <span className="flex min-w-0 items-baseline justify-between gap-2 text-caption">
@@ -245,11 +247,13 @@ function ScannerLine({ run }: { run: ScannerRun }) {
           {stateWords(run)}
         </span>
       </span>
-      {run.error ? <span className="text-caption text-pretty wrap-anywhere text-ink-2">{run.error}</span> : null}
-      {run.fix || (run.link && run.state !== "done") ? (
+      {run.error ? (
+        <span className="text-caption text-pretty wrap-anywhere whitespace-pre-line text-ink-2">{run.error}</span>
+      ) : null}
+      {run.fix || link ? (
         <span className="flex min-w-0 items-center gap-2">
           {run.fix ? <code className="min-w-0 truncate font-mono text-caption text-ink-2">{run.fix}</code> : null}
-          {run.link && run.state !== "done" ? <Link href={run.link}>{linkWords(run)}</Link> : null}
+          {link ? <Link href={link}>{linkWords(run)}</Link> : null}
         </span>
       ) : null}
     </li>

@@ -117,6 +117,7 @@ test("scanning again scans the same change again, and a scanner that fails says 
     await expect(
       failed.getByText("Trivy stopped with code 2: FATAL unable to initialize the vulnerability database"),
     ).toBeVisible();
+    await expect(failed.getByRole("link", { name: "Install" })).toHaveCount(0);
     expect(broken.runs()).toBe(2);
 
     fakeScanner(nit, "trivy", [{ rule: "S1", title: "A secret", severity: "HIGH", path: "a.ts", line: 1 }]);
