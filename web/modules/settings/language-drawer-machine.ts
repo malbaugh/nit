@@ -5,6 +5,9 @@ import type { ServerSaving } from "~/shared/server/api";
 /** What a server written in the form is for: to answer for the language, or to lint its files. */
 export type Purpose = "server" | "linter";
 
+/** A save: what it writes, and the repository it is for, as the drawer showed it when sent. */
+export type Save = { saving: ServerSaving; review: string | null };
+
 type Context = {
   purpose: Purpose;
   /** The one of yours being changed; null for a new one. */
@@ -30,7 +33,7 @@ export const languageDrawerMachine = setup({
       ADD: types<{ purpose: Purpose }>(),
       EDIT: types<{ id: string; purpose: Purpose }>(),
       PICK_LINTER: types<object>(),
-      SAVE: types<{ saving: ServerSaving }>(),
+      SAVE: types<Save>(),
       CANCEL: types<object>(),
     },
   },
@@ -38,10 +41,10 @@ export const languageDrawerMachine = setup({
     showing: {},
     picking: {},
     writing: {},
-    saving: { schemas: { input: types<{ saving: ServerSaving }>() } },
+    saving: { schemas: { input: types<Save>() } },
   },
   actors: {
-    save: createAsyncLogic<unknown, ServerSaving>({ run: () => Promise.reject(new Error("Nothing saves it.")) }),
+    save: createAsyncLogic<unknown, Save>({ run: () => Promise.reject(new Error("Nothing saves it.")) }),
   },
 }).createMachine({
   context: { purpose: "server", was: null, error: null },
@@ -62,14 +65,18 @@ export const languageDrawerMachine = setup({
     },
     writing: {
       on: {
-        SAVE: ({ event }) => ({ target: "saving", input: { saving: event.saving }, context: { error: null } }),
+        SAVE: ({ event }) => ({
+          target: "saving",
+          input: { saving: event.saving, review: event.review },
+          context: { error: null },
+        }),
         CANCEL: { target: "showing" },
       },
     },
     saving: {
       invoke: {
         src: "save",
-        input: ({ input }) => input.saving,
+        input: ({ input }) => input,
         onDone: { target: "showing" },
         onError: ({ event }) => ({ target: "writing", context: { error: reasonOf(event.error) } }),
       },

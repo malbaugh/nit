@@ -1,9 +1,8 @@
 import { useActor } from "@xstate/react";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { createAsyncLogic } from "xstate";
 import type { ReadProviders } from "~/modules/symbols/ui/server-controls";
 import { reasonOf } from "~/shared/server/answers";
-import type { ServerSaving } from "~/shared/server/api";
 import type { Language, Linter, YourServer } from "~/shared/server/nit";
 import { useService } from "~/shared/state/service";
 import { Button, IconButton } from "~/ui/Button";
@@ -11,7 +10,7 @@ import { EmptyLine } from "~/ui/EmptyState";
 import { EditPencil, Plus, Trash, Undo, Xmark } from "~/ui/icons";
 import { SidePanel, SidePanelBody } from "~/ui/SidePanel";
 import { useConfirm, useWork } from "~/ui/use-work";
-import { languageDrawerMachine, type Purpose } from "../language-drawer-machine";
+import { languageDrawerMachine, type Purpose, type Save } from "../language-drawer-machine";
 import {
   choicesOf,
   commandLine,
@@ -73,15 +72,10 @@ function LanguageBody({ id }: { id: string }) {
   const { review } = useSettingsRepo();
   const { q, read } = useLanguageServers(review);
   const service = useService(ILanguageServersService);
-  // The repository a save is for, as it is when it is sent.
-  const at = useRef(review);
-  useLayoutEffect(() => {
-    at.current = review;
-  });
   const [machine] = useState(() =>
     languageDrawerMachine.provide({
       actors: {
-        save: createAsyncLogic<unknown, ServerSaving>({ run: ({ input }) => service.save(input, at.current) }),
+        save: createAsyncLogic<unknown, Save>({ run: ({ input }) => service.save(input.saving, input.review) }),
       },
     }),
   );
@@ -122,7 +116,7 @@ function LanguageBody({ id }: { id: string }) {
         error={error}
         isSaving={now.matches("saving")}
         review={review}
-        onSave={(saving) => send({ type: "SAVE", saving })}
+        onSave={(saving) => send({ type: "SAVE", saving, review })}
         onCancel={() => send({ type: "CANCEL" })}
       />
     );
