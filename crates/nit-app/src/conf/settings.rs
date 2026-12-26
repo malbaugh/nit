@@ -166,8 +166,8 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: Mode::System,
-            light_theme: "night-owl-light".into(),
-            dark_theme: "vesper".into(),
+            light_theme: "zinc-light".into(),
+            dark_theme: "zinc-dark".into(),
             code_size: 12.5,
             wrap: false,
             focus: false,

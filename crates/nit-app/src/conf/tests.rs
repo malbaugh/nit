@@ -375,7 +375,7 @@ fn the_databases_settings_move_into_the_file_once() {
     .unwrap();
     st.set_setting(
         "theme",
-        &json!({"mode": "dark", "lightThemeName": "night-owl-light", "vars": {}}),
+        &json!({"mode": "dark", "lightThemeName": "zinc-light", "vars": {}}),
     )
     .unwrap();
     st.set_setting("layout", &json!({"style": "unified", "sidebar": false}))

@@ -23,7 +23,7 @@ import { ZINC_THEMES } from "./zinc-themes";
 /**
  * Themes come from Pierre's theming kit: every Pierre and Shiki theme (Night Owl, GitHub, …),
  * a light and a dark pick, and a mode. The code takes the theme's syntax colours; the app's
- * surfaces are derived from its editor colours. Vesper and Night Owl Light are the defaults;
+ * surfaces are derived from its editor colours. nit's own Zinc Dark and Zinc Light are the defaults;
  * Pierre Dark and Light keep nit's own tuned tokens. The choice is saved in nit's database, not the browser, so every review shares it.
  */
 export interface IThemeService {
@@ -257,8 +257,8 @@ export class ThemeService extends Disposable implements IThemeService {
       })),
       themes,
     ],
-    defaultLightThemeName: "night-owl-light",
-    defaultDarkThemeName: "vesper",
+    defaultLightThemeName: "zinc-light",
+    defaultDarkThemeName: "zinc-dark",
   });
   readonly controller: ThemeController;
 
