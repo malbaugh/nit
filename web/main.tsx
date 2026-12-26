@@ -11,6 +11,7 @@ import { createServices } from "./app/services";
 import { Toasts } from "./app/Toasts";
 import { isYours } from "./modules/comments/drafts";
 import { IDraftsService } from "./modules/comments/drafts-service";
+import { loadHighlighting } from "./modules/highlight/ui/CodeBlock";
 import { IGitHubService } from "./modules/pull-request/github-service";
 import { ReportPanel } from "./modules/report/ui/ReportPanel";
 import { INavigationService } from "./modules/review/navigation-service";
@@ -166,7 +167,7 @@ async function startPage({ kept, services }: Awaited<typeof pageMade>) {
    */
   const codeColoured = async () => {
     const { darkThemeName: dark, lightThemeName: light } = services.get(IThemeService).controller.getState();
-    await (await import("./modules/highlight/ui/CodeBlock")).loadHighlighting({ dark, light });
+    await loadHighlighting({ dark, light });
   };
 
   // A review is asked for while the page's own code is still on its way: the two come in together. The
