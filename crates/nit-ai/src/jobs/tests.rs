@@ -289,6 +289,7 @@ async fn a_review_that_leaves_something_unchecked_is_sent_back_to_check_it() {
                 earlier: Vec::new(),
                 gaps: vec![gap.clone()],
                 security: Vec::new(),
+                posted: Vec::new(),
             })),
         )
     };

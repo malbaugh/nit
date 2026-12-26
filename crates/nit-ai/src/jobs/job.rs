@@ -136,6 +136,8 @@ pub struct ReviewDone {
     /// The scanners' findings the reviewer was given, for what it made of each
     /// (`findings::security_verdicts`).
     pub security: Vec<nit_app::types::SecurityFinding>,
+    /// The pull request's threads when it was asked: no finding is proposed on their lines.
+    pub posted: Vec<nit_repo::github::types::Thread>,
 }
 
 impl Finish {
@@ -503,6 +505,7 @@ impl Inner {
             earlier,
             gaps,
             security,
+            posted,
         } = done;
         let existing = self.store.drafts().map_err(|e| e.to_string())?;
         let files = git::ls_files(&self.root).await;
@@ -511,6 +514,7 @@ impl Inner {
             patch: &patch,
             guidelines: &guidelines,
             existing: &existing,
+            posted: &posted,
             files: &files,
             nits,
             most: most_findings(parts),

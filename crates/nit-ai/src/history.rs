@@ -97,10 +97,15 @@ pub fn prompt(merged: &[Merged], review_md: &str) -> (String, usize) {
     (prompt, threads)
 }
 
-fn thread(t: &Thread) -> Option<String> {
+pub(crate) fn thread(t: &Thread) -> Option<String> {
     let (first, replies) = t.comments.split_first()?;
+    let lines = match (t.start_line, t.line) {
+        (Some(a), Some(b)) if a < b => format!(" line=\"{a}-{b}\""),
+        (_, Some(b)) => format!(" line=\"{b}\""),
+        _ => String::new(),
+    };
     let mut s = format!(
-        "<thread path=\"{}\">\n<comment by=\"{}\">{}</comment>\n",
+        "<thread path=\"{}\"{lines}>\n<comment by=\"{}\">{}</comment>\n",
         attr(&t.path),
         attr(&first.author),
         xml(&excerpt(&first.body, COMMENT_CHARS))
@@ -361,7 +366,7 @@ mod tests {
         let (prompt, threads) = prompt(&merged, "");
         assert_eq!(threads, 1);
         assert!(prompt.contains("<review-md>\n(none yet)\n</review-md>"));
-        assert!(prompt.contains("<pull-request number=\"2\" title=\"Two &quot;quoted&quot;\">\n<thread path=\"a.ts\">\n<comment by=\"bot\">Use &lt;b>x&lt;/b></comment>\n<reply by=\"me\">Fixed.</reply>\n</thread>\n</pull-request>"));
+        assert!(prompt.contains("<pull-request number=\"2\" title=\"Two &quot;quoted&quot;\">\n<thread path=\"a.ts\" line=\"1\">\n<comment by=\"bot\">Use &lt;b>x&lt;/b></comment>\n<reply by=\"me\">Fixed.</reply>\n</thread>\n</pull-request>"));
         assert!(!prompt.contains("Still open") && !prompt.contains("number=\"1\""));
     }
 

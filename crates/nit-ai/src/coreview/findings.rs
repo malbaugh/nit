@@ -10,6 +10,7 @@ use nit_app::types::{
     Cleared, Draft, Dropped, FileCategory, Place, Proposal, Severity, Side, Verdict,
 };
 use nit_code::patch::{hunk_ranges, Hunks};
+use nit_repo::github::types::Thread;
 use regex::Regex;
 
 use super::account::note;
@@ -141,6 +142,8 @@ pub struct Review<'a> {
     pub patch: &'a str,
     pub guidelines: &'a Guidelines,
     pub existing: &'a [Draft],
+    /// The pull request's threads at their lines here: a finding on one of their lines is said.
+    pub posted: &'a [Thread],
     /// `git ls-files`
     pub files: &'a [String],
     pub nits: bool,
@@ -302,6 +305,15 @@ where
         .any(|d| d.path == spot.path && d.side == side && d.end == end)
     {
         return Err("you already have a comment on that line");
+    }
+    if review.posted.iter().any(|t| {
+        t.path == spot.path
+            && t.side == side
+            && !t.outdated
+            && t.line
+                .is_some_and(|l| (t.start_line.unwrap_or(l)..=l).contains(&end))
+    }) {
+        return Err("the pull request already has a comment on that line");
     }
     let at = Place {
         path: spot.path.to_owned(),
@@ -482,6 +494,7 @@ mod tests {
             patch: PATCH,
             guidelines: &g,
             existing: &[],
+            posted: &[],
             files: &[],
             nits: true,
             most: 200,
@@ -507,6 +520,61 @@ mod tests {
         assert_eq!(drafts[0].end, 4);
     }
 
+    /// A thread on `src/pay.ts`, on added lines `start..=line`.
+    fn posted(start: u32, line: u32, outdated: bool) -> Thread {
+        Thread {
+            id: "t".into(),
+            path: "src/pay.ts".into(),
+            side: Side::Additions,
+            line: Some(line),
+            start_line: (start < line).then_some(start),
+            subject: nit_repo::github::types::ThreadSubject::Line,
+            resolved: false,
+            outdated,
+            comments: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finding_on_lines_the_pull_request_already_has_a_comment_on_is_left_out() {
+        let g = guidelines();
+        let with = |threads: Vec<Thread>| {
+            let g = &g;
+            async move {
+                let review = Review {
+                    patch: PATCH,
+                    guidelines: g,
+                    existing: &[],
+                    posted: &threads,
+                    files: &[],
+                    nits: true,
+                    most: MAX_FINDINGS,
+                    root: Path::new("/nowhere"),
+                    merge_base: "main",
+                };
+                check(
+                    &found(vec![finding(json!({}))]),
+                    &review,
+                    |side, _path: String| async move {
+                        (side == Side::Additions).then(|| FILE.to_string())
+                    },
+                )
+                .await
+            }
+        };
+        let (drafts, dropped) = with(vec![posted(4, 4, false)]).await;
+        assert_eq!(drafts, []);
+        assert_eq!(
+            dropped[0].reason,
+            "the pull request already has a comment on that line"
+        );
+        // A thread over lines 3 to 5 is on line 4 too.
+        assert_eq!(with(vec![posted(3, 5, false)]).await.0, []);
+        // Another line's thread, or one on lines that are gone, leaves it.
+        assert_eq!(with(vec![posted(3, 3, false)]).await.0.len(), 1);
+        assert_eq!(with(vec![posted(4, 4, true)]).await.0.len(), 1);
+    }
+
     #[tokio::test]
     async fn a_removed_line_of_a_renamed_file_is_read_under_its_old_path() {
         let patch = PATCH.replace("a/src/pay.ts", "a/src/old.ts");
@@ -515,6 +583,7 @@ mod tests {
             patch: &patch,
             guidelines: &g,
             existing: &[],
+            posted: &[],
             files: &[],
             nits: true,
             most: MAX_FINDINGS,
@@ -771,6 +840,7 @@ mod tests {
             patch: PATCH,
             guidelines: &g,
             existing: &[],
+            posted: &[],
             files: &[],
             nits: true,
             most: MAX_FINDINGS,

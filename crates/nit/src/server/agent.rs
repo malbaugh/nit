@@ -205,6 +205,12 @@ async fn open_pr(s: &AppState) -> (Option<String>, Option<String>) {
     })
 }
 
+/// The open pull request's threads, at their lines in this checkout, as nit last read them.
+async fn posted_threads(s: &AppState) -> Vec<nit_repo::github::types::Thread> {
+    let gh = s.github.current(false).await;
+    gh.ready().map_or_default(|r| r.threads.clone())
+}
+
 pub(super) async fn apply(State(s): State<Arc<AppState>>, Json(body): Json<Value>) -> ApiResult {
     // Replies to GitHub threads are conversation, not code.
     let drafts: Vec<Draft> = s
@@ -490,6 +496,9 @@ pub(super) async fn coreview(
     let guidelines = load_guidelines(&s.root, &s.base, &paths).await;
     let categories = super::review::categorized(&s.root, &paths).await;
     let (title, description) = open_pr(&s).await;
+    // What reviewers already said on the pull request: the agent is told, and a finding on one
+    // of their lines is left out.
+    let posted = posted_threads(&s).await;
     let nits = prefs_now().nits;
     let gaps = test_gaps(&tested(&s, &patch, &categories).await);
     // What this reviewer dismissed before here, for the agent to raise less of.
@@ -546,6 +555,7 @@ pub(super) async fn coreview(
         since: since.as_ref().map(|(commit, _)| commit.as_str()),
         earlier: &earlier,
         dismissed: &dismissed,
+        posted: &posted,
     };
     let parts = part_prompts(&sent, &parts, &reformatted_in, &found, &asked, &guidelines)
         .into_iter()
@@ -574,6 +584,7 @@ pub(super) async fn coreview(
             earlier,
             gaps,
             security: security_found(&s),
+            posted,
         })),
     };
     launch(&s, request).await
