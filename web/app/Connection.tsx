@@ -47,8 +47,9 @@ function Gone() {
   return <Card title="nit isn't answering" about="Still trying to reach it." action={start} />;
 }
 
+/** `mark` defaults to the unplugged icon: a JSX default parameter is one the React Compiler leaves as written. */
 function Card({
-  mark = <Plugs width={16} height={16} className="text-orange" />,
+  mark,
   title,
   about,
   action,
@@ -60,7 +61,9 @@ function Card({
 }) {
   return (
     <div className="connection-card flex items-center gap-2.5 rounded-card bg-overlay py-2 pr-2.5 pl-3 text-body text-ink shadow-pop">
-      <span className="flex size-4 shrink-0 items-center justify-center">{mark}</span>
+      <span className="flex size-4 shrink-0 items-center justify-center">
+        {mark ?? <Plugs width={16} height={16} className="text-orange" />}
+      </span>
       <span className="min-w-0 flex-1">
         <span className="block font-medium">{title}</span>
         <span className="block text-caption text-ink-2">{about}</span>
