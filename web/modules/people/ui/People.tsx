@@ -10,7 +10,7 @@ import { showPane } from "~/shared/sheets";
 import { useStore } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { EmptyLine } from "~/ui/EmptyState";
-import { Users } from "~/ui/icons";
+import { Clock, Users } from "~/ui/icons";
 import { Chip, Waiting } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
 
@@ -171,23 +171,47 @@ function FileExperts({ rev, path }: { rev: string; path: string }) {
 }
 
 /**
- * A file's owners in its header, compact, from the repository's CODEOWNERS file: a click opens the
- * People tab beside the code. Nothing where the file has no owner; the tab says why.
+ * Who to ask about a file, in its header, compact: its owners from the repository's CODEOWNERS file,
+ * or where none owns it, the people who changed its lines lately, with a clock so they don't read as
+ * owners. A click opens the People tab beside the code, which says the rest.
  */
 export function HeaderOwners({ path }: { path: string }) {
   const rev = useStore((s) => s.rev);
   const { data } = useQuery(ownersQuery(rev, path));
-  if (!data?.owners.length) return null;
+  const isUnowned = !!data && !data.owners.length;
+  // git blames the file only when nobody owns it: the header has nothing else to say then.
+  const people = useQuery({ ...filePeopleQuery(rev, path), enabled: isUnowned }).data;
+  if (!data) return null;
+  if (data.owners.length)
+    return (
+      <PeopleButton
+        icon={<Users width={12} height={12} className="shrink-0" />}
+        names={data.owners}
+        said={`Owners, by ${data.rule} in ${data.file}: ${data.owners.join(", ")}`}
+      />
+    );
+  const authors = (people?.experts.people ?? []).filter((e) => !e.role).map((e) => handleOf(e) ?? e.name);
+  if (!authors.length) return null;
   return (
-    <Tooltip label={`Owners, by ${data.rule} in ${data.file}: ${data.owners.join(", ")}`}>
+    <PeopleButton
+      icon={<Clock width={12} height={12} className="shrink-0" />}
+      names={authors}
+      said={`${ownersLine(data)} Changed these lines lately: ${authors.join(", ")}`}
+    />
+  );
+}
+
+function PeopleButton({ icon, names, said }: { icon: ReactNode; names: string[]; said: string }) {
+  return (
+    <Tooltip label={said}>
       <button
         type="button"
-        aria-label={`Owners: ${data.owners.join(", ")}`}
+        aria-label={said}
         onClick={() => showPane("people")}
         className="flex h-6 min-w-0 shrink items-center gap-1 rounded-control px-1.5 text-caption text-ink-3 hover:bg-hover hover:text-ink active:scale-97 @max-xl/pane:hidden"
       >
-        <Users width={12} height={12} className="shrink-0" />
-        <span className="truncate">{compactOwners(data.owners)}</span>
+        {icon}
+        <span className="truncate">{compactOwners(names)}</span>
       </button>
     </Tooltip>
   );
