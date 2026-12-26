@@ -50,12 +50,15 @@ export interface FakeGitHub {
   reviews: { event: string; body: string | null }[];
   /** The names of its checks that failed. */
   failedChecks: string[];
-  /** The pull request's description, as its author wrote it. */
+  /** The pull request's title. */
+  title: string;
+  /** Its description, as its author wrote it. */
   description: string;
   reset(head: string, main: string): void;
   close(): Promise<void>;
 }
 
+const TITLE = "Totals round to cents";
 const page = { hasNextPage: false, endCursor: null };
 
 const failedCheck = (name: string) => ({
@@ -108,6 +111,7 @@ export async function startGitHub(): Promise<FakeGitHub> {
     holdRead: null as Promise<void> | null,
     reviews: [] as { event: string; body: string | null }[],
     failedChecks: [] as string[],
+    title: TITLE,
     description: "",
   };
 
@@ -158,7 +162,7 @@ export async function startGitHub(): Promise<FakeGitHub> {
       return pr({ reviewThreads: { pageInfo: page, nodes: state.threads.map(threadNode) } });
     if (query.includes("statusCheckRollup"))
       return pr({
-        title: "Totals round to cents",
+        title: state.title,
         state: state.prState,
         body: state.description,
         headRefOid: state.head,
@@ -185,7 +189,7 @@ export async function startGitHub(): Promise<FakeGitHub> {
             pullRequest: {
               id: "PR_7",
               number: 7,
-              title: "Totals round to cents",
+              title: state.title,
               url: "https://github.com/acme/shop/pull/7",
               state: state.prState,
               headRefOid: state.head,
@@ -197,19 +201,19 @@ export async function startGitHub(): Promise<FakeGitHub> {
   };
 
   const rest = (path: string): [number, unknown] => {
-    if (/^\/repos\/acme\/[\w.-]+\/pulls\?/.test(path)) return [200, state.prState === "OPEN" ? [{ number: 7 }] : []];
-    const commit = /^\/repos\/acme\/[\w.-]+\/commits\/(\w+)\/pulls/.exec(path);
+    if (/^\/repos\/[\w.-]+\/[\w.-]+\/pulls\?/.test(path)) return [200, state.prState === "OPEN" ? [{ number: 7 }] : []];
+    const commit = /^\/repos\/[\w.-]+\/[\w.-]+\/commits\/(\w+)\/pulls/.exec(path);
     if (commit)
       return commit[1] === state.head
         ? [200, [{ number: 7, head: { label: "acme:feat" } }]]
         : [422, { message: `No commit found for SHA: ${commit[1]}` }];
-    const pull = /^\/repos\/(acme\/[\w.-]+)\/pulls\/7(?:$|\?)/.exec(path);
+    const pull = /^\/repos\/([\w.-]+\/[\w.-]+)\/pulls\/7(?:$|\?)/.exec(path);
     if (pull)
       return [
         200,
         {
           number: 7,
-          title: "Totals round to cents",
+          title: state.title,
           state: "open",
           html_url: `https://github.com/${pull[1]}/pull/7`,
           merged_at: null,
@@ -225,7 +229,7 @@ export async function startGitHub(): Promise<FakeGitHub> {
           base: { ref: "main" },
         },
       ];
-    if (/^\/repos\/acme\/[\w.-]+\/git\/ref\/heads\/main$/.test(path)) return [200, { object: { sha: state.main } }];
+    if (/^\/repos\/[\w.-]+\/[\w.-]+\/git\/ref\/heads\/main$/.test(path)) return [200, { object: { sha: state.main } }];
     if (path.startsWith("/search/issues")) {
       return [
         200,
@@ -284,6 +288,7 @@ export async function startGitHub(): Promise<FakeGitHub> {
         holdRead: null,
         reviews: [],
         failedChecks: [],
+        title: TITLE,
         description: "",
       });
     },
