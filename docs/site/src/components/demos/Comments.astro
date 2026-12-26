@@ -1,0 +1,153 @@
+---
+import Code from "./Code.astro";
+import { FILES } from "./code";
+import Demo from "./Demo.astro";
+import Head from "./Head.astro";
+import Icon from "./Icon.astro";
+
+const TEXT = "is a draft pull request OPEN here too?";
+const FORMAT = ["heading", "bold", "italic", "quote", "code", "link", "bullets", "numbers", "tasks"] as const;
+const at = FILES.query.findIndex((r) => r.n === 277 && r.k === "add");
+const rows = FILES.query.map((r, i) => (i === at ? { ...r, cursor: "0-" } : r));
+---
+
+<Demo
+	alt="Writing a question under a changed line and adding it to the review."
+	height={424}
+	rest={5}
+	beats={[{ ms: 1000 }, { ms: 700, press: [0] }, { ms: 2600 }, { ms: 900 }, { ms: 260, press: [0, 1] }, { ms: 3000 }]}
+	steps={[
+		{ keys: ["c"], label: "Comment on a line", at: 0 },
+		{ keys: ["⌘", "↵"], label: "Add it to your review", at: 4 },
+	]}
+>
+	<Head dir="web/platform" name="query.ts" symbol="takesBase" add={14} del={6} change={[3, 6]} />
+	<div class="code">
+		<Code rows={rows.slice(at - 7, at + 1)} />
+		<div class="open" data-at="1-4">
+			<div>
+				<div class="under comment">
+					<div class="tabs"><span data-on>Write</span><span>Preview</span><small class="quiet">Line 277</small><span class="format">{FORMAT.map((name) => <Icon name={name} />)}</span></div>
+					<p class="text">
+						<span class="quiet hint when" data-at="1">Leave a comment. Markdown works. Start with nit:, question: or blocking: to label it.</span><span data-type="2" data-text={`question: ${TEXT}`}></span><i class="caret"></i>
+					</p>
+					<div class="foot">
+						<span class="nit-btn">Suggest a change <small>⇧⌘S</small></span>
+						<span class="quiet saved when" data-at="3-4"><Icon name="saved" /> Saved</span>
+						<span class="nit-btn last">Discard</span>
+						<span class="nit-btn now">Comment now <small>⌥⌘↵</small></span>
+						<span class="nit-btn" data-fill>Add to review <small>⌘↵</small></span>
+					</div>
+				</div>
+			</div>
+		</div>
+		<div class="open" data-at="5-">
+			<div>
+				<div class="under comment">
+					<p class="who"><i class="dot"></i><b>You</b> <span class="quiet">Pending · just now</span></p>
+					<p class="text said"><span class="label">question</span>{TEXT}</p>
+				</div>
+			</div>
+		</div>
+		<Code rows={rows.slice(at + 1)} />
+	</div>
+</Demo>
+
+<style is:global>
+	.demo .comment {
+		margin-left: 54.7px;
+		background: var(--panel);
+		font-size: 12px;
+	}
+	.demo .tabs {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		padding: 6px 4px 6px;
+		color: var(--quiet);
+	}
+	.demo .tabs > span:not(.format) {
+		padding: 0 8px;
+		border-radius: 3px;
+		font-weight: 500;
+		line-height: 24px;
+	}
+	.demo .tabs > span[data-on] {
+		background: var(--chosen);
+		color: var(--fg);
+	}
+	.demo .tabs small {
+		margin-left: 8px;
+		font-size: 12px;
+	}
+	.demo .format {
+		display: flex;
+		gap: 12px;
+		margin-left: auto;
+		padding-right: 8px;
+		color: var(--muted);
+	}
+	.demo .comment .text {
+		height: 76px;
+		padding: 7px 12px;
+		font-size: 14px;
+		line-height: 22px;
+		white-space: normal;
+	}
+	.demo .hint {
+		position: absolute;
+	}
+	.demo .foot {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		padding: 8px 6px;
+	}
+	.demo .saved {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin-left: 4px;
+	}
+	.demo .foot .last {
+		margin-left: auto;
+	}
+	.demo .who {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		padding: 11px 18px 0;
+		line-height: 18px;
+	}
+	.demo .who .dot {
+		width: 8px;
+		height: 8px;
+		margin-right: 9px;
+	}
+	.demo .comment .said {
+		height: auto;
+		padding: 8px 12px 12px;
+	}
+	.demo .label {
+		margin-right: 8px;
+		padding: 2px 6px;
+		border-radius: 3px;
+		color: var(--accent-fg);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 16px;
+		box-shadow: inset 0 0 0 1px rgb(126 87 194 / 45%);
+	}
+	@container (max-width: 719px) {
+		.demo .format,
+		.demo .now,
+		.demo .saved {
+			display: none;
+		}
+	}
+	@container (max-width: 559px) {
+		.demo .comment {
+			margin-left: 0;
+		}
+	}
+</style>

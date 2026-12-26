@@ -1,0 +1,181 @@
+---
+// An animated example: a part of nit, drawn in HTML from the running app's own sizes and colours,
+// that plays through one feature, over the steps it plays, which are its controls.
+//
+// It is a list of beats, each a moment on screen for so long. Anything in the slot with `data-at`
+// is lit (`data-on`) in the beats it names: "2", "2-4", "5-". What being lit does is demo.css's to
+// say: `.when` is there only then, `.open` unfolds. `data-type="2"` is typed out during beat 2.
+import "./demo.css";
+import Icon from "./Icon.astro";
+
+export interface Step {
+	/** The keys that take it, or none for what is only watched or clicked. */
+	keys?: string[];
+	label: string;
+	/** The beat it starts at. */
+	at: number;
+}
+export interface Beat {
+	ms: number;
+	/** Which of its step's keys are pressed as it starts. */
+	press?: number[];
+}
+interface Props {
+	/** What it shows, for someone who can't see it. */
+	alt: string;
+	steps: Step[];
+	beats: Beat[];
+	/** The beat it stands on until it plays, and for a visitor who asked for less motion. */
+	rest: number;
+	/** The height of the part of nit it shows, in nit's own pixels. */
+	height: number;
+}
+const { alt, steps, beats, rest, height } = Astro.props;
+
+const isIn = (ranges: string, beat: number) =>
+	ranges.split(" ").some((range) => {
+		const [from, to = from] = range.split("-");
+		return beat >= Number(from) && beat <= (to === "" ? Number.POSITIVE_INFINITY : Number(to));
+	});
+// Drawn at rest, so it is whole before its script runs, and without it.
+const html = (await Astro.slots.render("default"))
+	.replace(/data-at="([^"]+)"/g, (at, ranges) => (isIn(ranges, rest) ? `${at} data-on` : at))
+	.replace(/(<span[^>]*data-type="(\d+)" data-text="([^"]*)"[^>]*>)/g, (tag, _, beat, text) => (rest >= Number(beat) ? tag + text : tag));
+---
+
+<div class="demo" data-demo={JSON.stringify({ steps: steps.map((s) => s.at), beats, rest })}>
+	<div class="frame" role="img" aria-label={alt} style={`--h:${height}`}>
+		<div class="nit" aria-hidden="true" set:html={html} />
+	</div>
+	<div class="steps">
+		<button type="button" class="play" aria-label="Pause">
+			<svg viewBox="0 0 256 256" width="14" height="14" fill="currentColor" aria-hidden="true">
+				<path class="pauses" d="M216,48V208a16,16,0,0,1-16,16H160a16,16,0,0,1-16-16V48a16,16,0,0,1,16-16h40A16,16,0,0,1,216,48ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Z"></path>
+				<path class="plays" d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"></path>
+			</svg>
+		</button>
+		{
+			steps.map((step) => (
+				<button type="button" class="step">
+					<span class="track"><span /></span>
+					{step.keys && (
+						<span class="caps">
+							{step.keys.map((key) => (
+								<kbd>{key}</kbd>
+							))}
+						</span>
+					)}
+					<span>{step.label}</span>
+				</button>
+			))
+		}
+	</div>
+</div>
+
+<script>
+	type Beat = { ms: number; press?: number[] };
+
+	const isIn = (ranges: string, beat: number) =>
+		ranges.split(" ").some((range) => {
+			const [from, to = from] = range.split("-");
+			return beat >= Number(from) && beat <= (to === "" ? Number.POSITIVE_INFINITY : Number(to));
+		});
+
+	/** How much of its beat the typing takes: the rest is for reading what was typed. */
+	const TYPING = 0.8;
+	const PRESS_MS = 180;
+	const isStill = matchMedia("(prefers-reduced-motion: reduce)");
+
+	function play(demo: HTMLElement) {
+		const { steps, beats, rest } = JSON.parse(demo.dataset.demo ?? "") as { steps: number[]; beats: Beat[]; rest: number };
+		const starts = beats.map((_, i) => beats.slice(0, i).reduce((sum, b) => sum + b.ms, 0));
+		const end = starts[starts.length - 1] + beats[beats.length - 1].ms;
+		const lit = [...demo.querySelectorAll<HTMLElement>("[data-at]")];
+		const typed = [...demo.querySelectorAll<HTMLElement>("[data-type]")];
+		const buttons = [...demo.querySelectorAll<HTMLElement>(".step")];
+		const toggle = demo.querySelector<HTMLElement>(".play");
+
+		// Everything on screen follows from the time, so a step can be gone to from anywhere.
+		let time = starts[rest];
+		let beat = -1;
+		let isSeen = false;
+		let isPlaying = !isStill.matches;
+
+		const draw = () => {
+			const now = starts.findLastIndex((start) => time >= start);
+			const step = steps.findLastIndex((at) => now >= at);
+			if (now !== beat) {
+				beat = now;
+				for (const el of lit) el.toggleAttribute("data-on", isIn(el.dataset.at ?? "", beat));
+				for (const [i, button] of buttons.entries()) {
+					if (i === step) button.setAttribute("aria-current", "step");
+					else button.removeAttribute("aria-current");
+				}
+			}
+			for (const [i, button] of buttons.entries()) {
+				const from = starts[steps[i]];
+				const to = i + 1 < steps.length ? starts[steps[i + 1]] : end;
+				button.style.setProperty("--done", String(Math.min(1, Math.max(0, (time - from) / (to - from)))));
+				const isPress = isPlaying && i === step && time - starts[beat] < PRESS_MS;
+				for (const [k, cap] of button.querySelectorAll("kbd").entries()) {
+					cap.toggleAttribute("data-down", isPress && !!beats[beat].press?.includes(k));
+				}
+			}
+			for (const el of typed) {
+				const at = Number(el.dataset.type);
+				const text = el.dataset.text ?? "";
+				const part = Math.min(1, Math.max(0, (time - starts[at]) / (beats[at].ms * TYPING)));
+				const shown = text.slice(0, Math.ceil(text.length * part));
+				if (el.textContent !== shown) el.textContent = shown;
+			}
+		};
+
+		let last = 0;
+		let frame = 0;
+		const tick = (at: number) => {
+			// A tab that was away comes back to where it was, not to where it would be.
+			time = (time + Math.min(100, Math.max(0, at - last))) % end;
+			last = at;
+			draw();
+			frame = requestAnimationFrame(tick);
+		};
+		const run = () => {
+			cancelAnimationFrame(frame);
+			toggle?.setAttribute("aria-label", isPlaying ? "Pause" : "Play");
+			demo.toggleAttribute("data-paused", !isPlaying);
+			if (!isPlaying || !isSeen) return;
+			last = performance.now();
+			frame = requestAnimationFrame(tick);
+		};
+
+		toggle?.addEventListener("click", () => {
+			isPlaying = !isPlaying;
+			run();
+		});
+		for (const [i, button] of buttons.entries()) {
+			button.addEventListener("click", () => {
+				// Without motion, a step shows how it ends.
+				const after = i + 1 < steps.length ? steps[i + 1] : beats.length;
+				time = isPlaying ? starts[steps[i]] : starts[after - 1] + beats[after - 1].ms * TYPING;
+				draw();
+			});
+		}
+
+		let isFirst = true;
+		new IntersectionObserver(
+			(changes) => {
+				// Several can come at once on a busy computer: the last is how it is now.
+				isSeen = changes[changes.length - 1].isIntersecting;
+				// The first time it is seen, it starts from the start.
+				if (isSeen && isFirst && isPlaying) time = 0;
+				if (isSeen) isFirst = false;
+				run();
+			},
+			{ threshold: 0.35 },
+		).observe(demo);
+		draw();
+		run();
+	}
+
+	for (const demo of document.querySelectorAll<HTMLElement>("[data-demo]")) play(demo);
+</script>

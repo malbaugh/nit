@@ -5,7 +5,7 @@ export type Page = CollectionEntry<"pages">;
 /** A docs page's address. The docs live under /docs/; nit's page is the site's home. */
 export const docHref = (id: string) => `/docs/${id}/`;
 
-/** The pages in nit's order (nit's web/docs/toc.ts), and their groups in the order they first come. */
+/** The pages in nit's order (nit's web/modules/docs/toc.ts), and their groups in the order they first come. */
 export async function getPages() {
 	const pages = (await getCollection("pages")).sort((a, b) => a.data.order - b.data.order);
 	const groups = [...new Set(pages.map((p) => p.data.group))].map((name) => ({

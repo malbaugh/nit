@@ -1,0 +1,88 @@
+---
+import Code from "./Code.astro";
+import { FILES } from "./code";
+import Demo from "./Demo.astro";
+import Fold from "./Fold.astro";
+import Head from "./Head.astro";
+import Tree from "./Tree.astro";
+
+const { state, stateFolds, daemon, daemonFolds, daemonNow, stateNow, stateSince } = FILES;
+/** Where a file's lines jump: the fold goes before the line numbered `n`. */
+const cut = (rows: typeof state, n: number) => rows.findIndex((r) => r.n >= n);
+---
+
+<Demo
+	alt="Marking a file viewed, getting a new commit, and seeing only what that commit changed in it."
+	height={440}
+	rest={5}
+	beats={[{ ms: 1200 }, { ms: 1500, press: [0] }, { ms: 1300 }, { ms: 1300, press: [0] }, { ms: 1700 }, { ms: 3200, press: [0] }]}
+	steps={[
+		{ keys: ["v"], label: "Mark a file viewed", at: 0 },
+		{ keys: ["r"], label: "Get the new commit", at: 2 },
+		{ keys: ["Click"], label: "See only what's new", at: 4 },
+	]}
+>
+	<div class="panes">
+		<div class="side">
+			<div class="when" data-at="0-2"><Tree of="servers" on={{ state: "0", daemon: "1-2" }} viewed={{ state: "1-2" }} /></div>
+			<div class="when" data-at="3-"><Tree of="serversNow" on={{ state: "4-", daemon: "3" }} changed={{ state: "3-" }} /></div>
+		</div>
+		<div class="main">
+			<div class="when" data-at="0">
+				<Head dir="…/src/server" name="state.rs" add={2} del={2} change={[1, 2]} />
+				<div class="code"><Fold way="up" scope={stateFolds[0]}>113</Fold><Code rows={state.slice(0, cut(state, 300))} /><Fold way="both">255</Fold><Code rows={state.slice(cut(state, 300))} /></div>
+			</div>
+			<div class="when" data-at="1-2">
+				<Head dir="…/nit/src" name="daemon.rs" symbol="Daemon" add={16} del={8} change={[1, 5]} />
+				<div class="code"><Fold way="up" scope={daemonFolds[0]}>245</Fold><Code rows={daemon.slice(0, cut(daemon, 300))} /><Fold way="both">120</Fold><Code rows={daemon.slice(cut(daemon, 300))} /></div>
+			</div>
+			<div class="when" data-at="3">
+				<Head dir="…/nit/src" name="daemon.rs" symbol="Daemon" add={3} del={26} change={[1, 4]} />
+				<div class="code"><Fold way="up" scope={daemonFolds[0]}>245</Fold><Code rows={daemonNow.slice(0, cut(daemonNow, 300))} /><Fold way="both">57</Fold><Code rows={daemonNow.slice(cut(daemonNow, 300), cut(daemonNow, 370))} /><Fold way="both">56</Fold><Code rows={daemonNow.slice(cut(daemonNow, 370))} /></div>
+			</div>
+			<div class="when" data-at="4-">
+				<Head dir="…/src/server" name="state.rs">
+					<Fragment slot="counts"><span class="when" data-at="4"><span class="plus-n">+10</span> <span class="minus-n">−8</span></span><span class="when" data-at="5-"><span class="plus-n">+8</span> <span class="minus-n">−6</span></span></Fragment>
+					<span class="which"><span data-at="4">All changes</span><span data-at="5-">Since you viewed</span></span>
+				</Head>
+				<div class="code when" data-at="4"><Fold way="up">8</Fold><Code rows={stateNow.slice(0, cut(stateNow, 100))} /><Fold way="both">94</Fold><Code rows={stateNow.slice(cut(stateNow, 100), cut(stateNow, 170))} /><Fold way="both">59</Fold></div>
+				<div class="code when" data-at="5-"><Fold way="up">7</Fold><Code rows={stateSince.slice(0, cut(stateSince, 100))} /><Fold way="both">92</Fold><Code rows={stateSince.slice(cut(stateSince, 100), cut(stateSince, 170))} /><Fold way="both">60</Fold></div>
+			</div>
+			<div class="stale when pops" data-at="2"><i class="dot"></i><b>Out of date</b> <span class="muted">1 new commit</span><span class="nit-btn" data-fill>Refresh <small>R</small></span></div>
+		</div>
+	</div>
+</Demo>
+
+<style is:global>
+	.demo .which {
+		display: flex;
+		font-weight: 500;
+		color: var(--quiet);
+	}
+	.demo .which span {
+		padding: 0 8px;
+		border-radius: 3px;
+		line-height: 24px;
+	}
+	.demo .which span[data-on] {
+		background: var(--chosen);
+		color: var(--fg);
+	}
+	.demo .stale {
+		position: absolute;
+		top: 0;
+		right: 0;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		height: 35px;
+		padding: 0 12px;
+		background: var(--bg);
+	}
+	@container (max-width: 559px) {
+		.demo .bar:has(.which) .check,
+		.demo .bar:has(.which) .path > .quiet {
+			display: none;
+		}
+	}
+</style>

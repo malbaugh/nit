@@ -1,0 +1,267 @@
+---
+import Code from "./Code.astro";
+import { FILES, type Row } from "./code";
+import Demo from "./Demo.astro";
+import Icon from "./Icon.astro";
+
+// The real merge of an outside pull request, #5, into the branch that added the same thing another way.
+const { settingsBefore, settingsCurrent, settingsIncoming, settingsAfter, confBefore, confCurrent, confIncoming } = FILES;
+const bare = (rows: Row[], at: string): Row[] => rows.filter((r) => r.k !== "del").map((r) => ({ n: r.n, t: r.t.map(([color, text]) => [color, text]), at, lit: at }));
+const OURS = "A language server that isn't installed can be installed from nit";
+const THEIRS = "A mistake in one language server leaves the others on, and a missing one says why";
+const LISTED = [
+	{ file: "conf.rs", dir: "crates/nit-app/src", left: 1 },
+	{ file: "declared.rs", dir: "crates/nit-lsp/src", left: 3 },
+];
+---
+
+<Demo
+	alt="Taking each side of a conflict in turn, with the result under them, then marking the file resolved and going to the next."
+	height={440}
+	rest={2}
+	beats={[{ ms: 1500 }, { ms: 1600, press: [0] }, { ms: 1800, press: [0] }, { ms: 3000, press: [0, 1] }]}
+	steps={[
+		{ keys: ["2"], label: "Take theirs", at: 0 },
+		{ keys: ["1"], label: "Or take yours", at: 2 },
+		{ keys: ["⌘", "↵"], label: "On to the next file", at: 3 },
+	]}
+>
+	<div class="panes">
+		<div class="side merging">
+			<div class="bar"><Icon name="back" class="muted" /><b>Merging</b><span class="muted mono">pr-5</span></div>
+			<p class="done muted"><i class="when" data-at="0-2"></i><i class="when" data-some data-at="3-"></i><span class="when" data-at="0-2">0 of 3 resolved</span><span class="when" data-at="3-">1 of 3 resolved</span></p>
+			{LISTED.map((f, i) => <div class="file">{i === 0 && <span class="pick when" data-at="3-" />}<b>{f.file}</b><small class="quiet">{f.dir}</small><span class="left">{f.left}</span></div>)}
+			<div class="file"><span class="pick when" data-at="0-2" /><b class="dims" data-at="3-">SettingsPages.tsx</b><small class="quiet">web/settings</small><span class="left when" data-at="0">1</span><span class="left when" data-at="1-"><Icon name="saved" class="good" /></span></div>
+			<div class="when" data-at="0-2">
+				<div class="spot" data-on><span class="left when" data-at="0">1</span><span class="left when" data-at="1-2"><Icon name="saved" class="good" /></span><span class="text when" data-at="0 2">import {"{"} InstallMenu {"}"} from "../review</span><span class="text when" data-at="1">import {"{"} Dot, MOVING, STATE, whyNot</span><small class="quiet when" data-at="1">pr-5</small><small class="quiet when" data-at="2">install-servers</small></div>
+				<div class="spot"><Icon name="saved" class="good" /><span class="text">hint={"{"}whyNot(p) ? &lt;span className</span><small class="quiet">pr-5</small></div>
+			</div>
+			<p class="foot-note quiet">Resolved files get staged<span class="nit-btn">Abort</span></p>
+		</div>
+		<div class="main">
+			<div class="bar">
+				<span class="path when" data-at="0-2"><span class="quiet">web / settings / </span><b>SettingsPages.tsx</b></span>
+				<span class="path when" data-at="3-"><span class="quiet">… / nit-app / src / </span><b>conf.rs</b></span>
+				<span class="right">
+					<span class="quiet when" data-at="0 3-">1 left</span><span class="when" data-at="1-2"><Icon name="saved" class="good" /></span>
+					<span class="quiet change when" data-at="0-2">Conflict <span class="muted">1</span> of 2</span>
+					<Icon name="up" class="muted change" /><Icon name="down" class="muted change" />
+					<span class="nit-btn when" data-at="0 3-" data-raised data-off><Icon name="saved" /> Mark resolved</span>
+					<span class="nit-btn when" data-at="1-2" data-fill><Icon name="saved" /> Mark resolved</span>
+				</span>
+			</div>
+			<div class="when" data-at="0-2">
+				<div class="upper"><Code rows={settingsBefore.slice(-6)} /></div>
+				<div class="sides">
+					<section class="ours fades" data-at="1">
+						<header><span class="ref"><b>Current</b> install-servers</span><span class="quiet about">{OURS}</span><span class="take when" data-at="0-1">Take <kbd>1</kbd></span><span class="take taken when" data-at="2-"><Icon name="saved" /> Taken <kbd>1</kbd></span></header>
+						<Code rows={settingsCurrent} />
+					</section>
+					<section class="theirs fades" data-at="2">
+						<header><span class="ref"><b>Incoming</b> pr-5</span><span class="quiet about">{THEIRS}</span><span class="take when" data-at="0 2-">Take <kbd>2</kbd></span><span class="take taken when" data-at="1"><Icon name="saved" /> Taken <kbd>2</kbd></span></header>
+						<Code rows={settingsIncoming} />
+					</section>
+				</div>
+				<div class="result"><b>Result</b><span class="from when" data-at="1">pr-5</span><span class="from when" data-at="2-">install-servers</span><span class="right"><span>Both&ensp;<kbd>3</kbd></span><span>pr-5 first&ensp;<kbd>4</kbd></span></span></div>
+				<div class="fold ask when" data-at="0">Take a side, or press e and type the result</div>
+				<div class="made theirs"><Code rows={bare(settingsIncoming, "1")} /></div>
+				<div class="made"><Code rows={bare(settingsCurrent, "2-")} /></div>
+				<div class="code when" data-at="0 2-"><Code rows={settingsAfter} /></div>
+				<div class="code when" data-at="1"><Code rows={settingsAfter.map((r) => ({ ...r, n: r.n - 1 }))} /></div>
+			</div>
+			<div class="when" data-at="3-">
+				<div class="upper"><Code rows={confBefore.slice(-7)} /></div>
+				<div class="sides">
+					<section class="ours"><header><span class="ref"><b>Current</b> install-servers</span><span class="quiet about">A wrong language server leaves the others on, and says what's wrong</span><span class="take">Take <kbd>1</kbd></span></header><Code rows={confCurrent} /></section>
+					<section class="theirs"><header><span class="ref"><b>Incoming</b> pr-5</span><span class="quiet about">{THEIRS}</span><span class="take">Take <kbd>2</kbd></span></header><Code rows={confIncoming} /></section>
+				</div>
+			</div>
+		</div>
+	</div>
+</Demo>
+
+<style is:global>
+	.demo .merging {
+		position: relative;
+	}
+	.demo .merging .done {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 7px 14px;
+		font-size: 12px;
+	}
+	.demo .done i {
+		width: 12px;
+		height: 12px;
+		border-radius: 50%;
+		box-shadow: inset 0 0 0 1.75px oklch(1 0 0 / 0.17);
+	}
+	.demo .done i[data-some] {
+		background: conic-gradient(oklch(0.7 0.14 297) 0 33%, oklch(1 0 0 / 0.17) 33%);
+		box-shadow: none;
+		mask: radial-gradient(circle, transparent 4px, #000 4.4px);
+	}
+	.demo .merging .file {
+		padding-left: 14px;
+	}
+	.demo .merging .file b {
+		font-weight: 400;
+	}
+	.demo .merging .left {
+		margin-left: auto;
+		color: oklch(0.84 0.05 55);
+		font: 11px/16px var(--font-mono);
+	}
+	.demo .spot {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		height: 24px;
+		padding: 0 12px 0 26px;
+		color: var(--muted);
+		font: 12px/20px var(--font-mono);
+	}
+	.demo .spot[data-on] {
+		background: oklch(1 0 0 / 0.07);
+		color: var(--fg);
+	}
+	.demo .spot .left {
+		width: 14px;
+		margin: 0;
+		text-align: center;
+	}
+	.demo .spot .text {
+		overflow: hidden;
+		flex: 1;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.demo .spot small {
+		font: 12px/20px var(--font-inter), sans-serif;
+	}
+	.demo .spot svg {
+		flex: none;
+	}
+	.demo .foot-note {
+		position: absolute;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		height: 32px;
+		padding: 0 6px 0 12px;
+		border-top: 1px solid var(--hair);
+		font-size: 12px;
+	}
+	.demo .mono {
+		font-family: var(--font-mono);
+	}
+	.demo .nit-btn[data-off] {
+		opacity: 0.45;
+	}
+	.demo .made.theirs .lit {
+		background: oklch(0.746 0.156 55.642 / 0.16);
+		box-shadow: inset 2px 0 var(--orange);
+	}
+	.demo .good {
+		color: var(--green);
+	}
+	.demo .upper {
+		padding-bottom: 4px;
+	}
+	.demo .sides {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		border-top: 1px solid var(--hair);
+	}
+	.demo .sides section {
+		min-width: 0;
+		padding: 0 0 8px 2px;
+		overflow: hidden;
+		box-shadow: inset 2px 0 var(--blue);
+	}
+	.demo .sides .theirs {
+		box-shadow: inset 2px 0 var(--orange);
+	}
+	.demo .sides header {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		height: 36px;
+		padding: 0 14px 4px 12px;
+	}
+	.demo .about {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.demo .ref {
+		padding: 0 6px;
+		border-radius: 3px;
+		color: oklch(0.82 0.08 253);
+		font: 12px/20px var(--font-mono);
+		box-shadow: inset 0 0 0 1px oklch(0.68 0.173 253.301 / 0.45);
+	}
+	.demo .ref b {
+		font-family: var(--font-inter), sans-serif;
+	}
+	.demo .theirs .ref {
+		color: oklch(0.84 0.05 55);
+		box-shadow: inset 0 0 0 1px oklch(0.746 0.156 55.642 / 0.45);
+	}
+	.demo .take {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin-left: auto;
+		color: var(--muted);
+		font-size: 12px;
+		font-weight: 500;
+	}
+	.demo .take kbd,
+	.demo .result kbd {
+		width: 18px;
+		color: var(--quiet);
+		font: 500 11px/16px var(--font-inter), sans-serif;
+		text-align: center;
+	}
+	.demo .taken {
+		color: var(--green);
+	}
+	.demo .result {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		height: 28px;
+		padding: 0 14px 0 12px;
+	}
+	.demo .result .right {
+		gap: 24px;
+		font-weight: 500;
+	}
+	.demo .from {
+		padding: 0 6px;
+		border-radius: 3px;
+		background: oklch(1 0 0 / 0.05);
+		color: var(--muted);
+		font-size: 12px;
+	}
+	.demo .fold.ask {
+		height: 20px;
+		padding-left: 62px;
+	}
+	.demo .sides .fades[data-on] {
+		opacity: 0.42;
+	}
+	@container (max-width: 719px) {
+		.demo .sides {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.demo .about,
+		.demo .result .right {
+			display: none;
+		}
+	}
+</style>

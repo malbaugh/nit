@@ -81,6 +81,18 @@
 		& li kbd {
 			margin-inline: 1px;
 		}
+		& figure {
+			margin-block: 24px;
+			overflow: hidden;
+			border-radius: 10px;
+			background: #011627;
+			box-shadow: 0 0 0 1px var(--color-line-strong);
+		}
+		& figure img {
+			display: block;
+			width: 100%;
+			height: auto;
+		}
 		& strong {
 			color: var(--color-fg);
 			font-weight: 600;

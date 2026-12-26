@@ -2,7 +2,7 @@ import { glob } from "astro/loaders";
 import { defineCollection } from "astro:content";
 import { z } from "astro/zod";
 
-// scripts/docs.ts writes these from web/docs/pages before each build: edit them there.
+// scripts/docs.ts writes these from web/modules/docs/pages before each build: edit them there.
 const pages = defineCollection({
 	loader: glob({ pattern: "*.md", base: "./src/content/pages" }),
 	schema: z.object({

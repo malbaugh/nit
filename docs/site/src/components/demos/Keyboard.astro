@@ -1,0 +1,127 @@
+---
+import Code from "./Code.astro";
+import { FILES, type Row } from "./code";
+import Demo from "./Demo.astro";
+import Fold from "./Fold.astro";
+import Head from "./Head.astro";
+import Icon from "./Icon.astro";
+import Tree from "./Tree.astro";
+
+const { query, mergedTest, mergedTestFolds, changedTree } = FILES;
+const at = changedTree.findIndex((r) => r.n === 60);
+const tree: Row[] = changedTree.map((r) => (r.n === 63 && r.k === "del" ? { ...r, cursor: "3-" } : r));
+const FOUND = [
+	["mark", "Mark file as <mark class=hit>viewed</mark>", "v"],
+	["mark", "Mark every shown file as <mark class=hit>viewed</mark>", "⇧V"],
+	["arrowDown", "Next un<mark class=hit>viewed</mark> file", "⇧J"],
+] as const;
+const FILES_FOUND = [[".e2e.ts", "e2e/review"], ["Service.test.ts", "web/platform"], ["Service.ts", "web/platform"]];
+const FIRST = ["Comment on selected lines|c", "Comment on file|⇧C", "Mark file as viewed|v", "Mark every shown file as viewed|⇧V", "Revert this change in the working tree|⌘⌫", "Submit review|⇧⌘↵"].map((r) => r.split("|"));
+---
+
+<Demo
+	alt="Moving through files with j, then marking one viewed by typing in the command palette."
+	height={440}
+	rest={6}
+	beats={[{ ms: 900 }, { ms: 800, press: [0] }, { ms: 900, press: [0] }, { ms: 1000, press: [0] }, { ms: 800, press: [0, 1] }, { ms: 900 }, { ms: 800 }, { ms: 2800, press: [0] }]}
+	steps={[
+		{ keys: ["j"], label: "Next file", at: 0 },
+		{ keys: ["n"], label: "Next change", at: 3 },
+		{ keys: ["⌘", "K"], label: "Find any command", at: 4 },
+		{ keys: ["↵"], label: "Run it", at: 7 },
+	]}
+>
+	<div class="panes">
+		<div class="side"><Tree of="mergeCheck" on={{ test: "0 7-", query: "1", tree: "2-6" }} viewed={{ tree: "7-" }} /></div>
+		<div class="main">
+			<div class="when" data-at="0 7-"><Head dir="e2e/review" name="merged.e2e.ts" add={5} change={[1, 1]} /><div class="code"><Fold way="up" scope={mergedTestFolds[0]}>40</Fold><Code rows={mergedTest} /><Fold way="down">8</Fold></div></div>
+			<div class="when" data-at="1"><Head dir="web/platform" name="query.ts" add={14} del={6} change={[1, 6]} /><div class="code"><Fold way="up">3</Fold><Code rows={query.slice(0, 8)} /><Fold way="both">258</Fold><Code rows={query.slice(8)} /></div></div>
+			<div class="when" data-at="2"><Head dir="web/review/files" name="ChangedTree.tsx" add={2} del={2} change={[1, 2]} /></div>
+			<div class="when" data-at="3-6"><Head dir="web/review/files" name="ChangedTree.tsx" symbol="decoration" add={2} del={2} change={[2, 2]} /></div>
+			<div class="code when" data-at="2-6"><Fold way="up">12</Fold><Code rows={tree.slice(0, at)} /><Fold way="both">40</Fold><Code rows={tree.slice(at)} /><Fold way="down">418</Fold></div>
+		</div>
+	</div>
+	<div class="palette when pops" data-at="4-6">
+		<p class="ask"><Icon name="search" class="quiet" /><span class="quiet when" data-at="4">Search files and commands…</span><span><span data-type="5" data-text="viewed"></span><i class="caret"></i></span><small class="quiet">Esc</small></p>
+		<div class="when" data-at="4-5">{FIRST.map(([label, key], i) => <p class="cmd-row" data-on={i === 0 || undefined}><span>{label}</span><small class="quiet">{key}</small></p>)}</div>
+		<div class="when" data-at="6">
+			{FOUND.map(([icon, label, key], i) => <p class="cmd-row" data-on={i === 0 || undefined}><Icon name={icon} class="quiet" /><span set:html={label} /><small class="quiet">{key}</small></p>)}
+			<p class="quiet kind">Repository</p>
+			{FILES_FOUND.map(([name, dir]) => <p class="cmd-row"><Icon name="file" class="quiet" /><span><mark class="hit">viewed</mark>{name}&ensp;<small class="quiet">{dir}</small></span></p>)}
+			<p class="quiet kind">Definitions</p>
+			<p class="cmd-row"><Icon name="brackets" class="quiet" /><span>viewed&ensp;<small class="quiet">crates/nit-app/src/store.rs:394</small></span><small class="quiet">method</small></p>
+		</div>
+		<p class="hints quiet"><span>↑&ensp;↓&ensp;Move</span><span>↵&ensp;Open</span><span class="last"><b>&gt;</b> commands</span><span><b>@</b> symbols</span><span><b>#</b> definitions</span><span><b>:</b> line</span></p>
+	</div>
+</Demo>
+
+<style is:global>
+	.demo .palette {
+		position: absolute;
+		z-index: 2;
+		top: 20px;
+		left: 50%;
+		width: min(600px, 100% - 24px);
+		margin-left: calc(min(600px, 100% - 24px) / -2);
+		overflow: hidden;
+		border-radius: 8px;
+		background: #172a3b;
+		transform-origin: top;
+		box-shadow:
+			0 0 0 1px oklch(1 0 0 / 0.17),
+			0 18px 50px oklch(0 0 0 / 0.55);
+	}
+	.demo .palette .ask {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		height: 40px;
+		padding: 0 12px;
+		margin-bottom: 4px;
+		border-bottom: 1px solid var(--hair);
+	}
+	.demo .palette small {
+		font-size: 11px;
+		font-weight: 500;
+	}
+	.demo .palette p > small {
+		margin-left: auto;
+	}
+	.demo .cmd-row {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		height: 28px;
+		padding: 0 14px;
+		color: var(--muted);
+	}
+	.demo .cmd-row[data-on] {
+		background: oklch(0.549 0.162 297.671 / 0.26);
+		color: var(--fg);
+	}
+	.demo .kind {
+		margin-top: 4px;
+		padding: 3px 14px 1px;
+		border-top: 1px solid oklch(1 0 0 / 0.06);
+		font-size: 12px;
+	}
+	.demo .hints {
+		display: flex;
+		gap: 14px;
+		align-items: center;
+		height: 28px;
+		margin-top: 4px;
+		padding: 0 14px;
+		border-top: 1px solid var(--hair);
+		font-size: 12px;
+	}
+	.demo .hints .last {
+		margin-left: auto;
+	}
+	@container (max-width: 559px) {
+		.demo .hints .last,
+		.demo .hints .last ~ span {
+			display: none;
+		}
+	}
+</style>

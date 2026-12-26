@@ -1,0 +1,153 @@
+---
+import Code from "./Code.astro";
+import { after, FILES, highlight, type Row } from "./code";
+import Demo from "./Demo.astro";
+import Head from "./Head.astro";
+import Icon from "./Icon.astro";
+
+const query = FILES.query.map((r) => (r.n === 280 && !r.k ? { ...r, cursor: "0" } : r));
+const at = query.findIndex((r) => r.cursor);
+const USES = [
+	{
+		title: "Unchanged uses",
+		files: [
+			{ file: "query.ts", dir: "web/platform", isChanged: true, lines: [{ n: 280, text: "export function ‹useMergeCheck›() {", at: "1", isDefinition: true }] },
+			{ file: "ChangedTree.tsx", dir: "web/review/files", isChanged: true, lines: [{ n: 334, text: "const merge = ‹useMergeCheck›();", at: "2" }] },
+			{ file: "MergeChip.tsx", dir: "web/review/files", lines: [{ n: 5, text: "…useConflicts, ‹useMergeCheck› } from", at: "3" }, { n: 25, text: "const merge = ‹useMergeCheck›();", at: "4" }] },
+		],
+	},
+	{ title: "Changed uses", files: [{ file: "ChangedTree.tsx", dir: "web/review/files", isChanged: true, lines: [{ n: 16, text: "…ratingQuery, ‹useMergeCheck›, useRating", at: "none" }] }] },
+];
+const mark = (text: string) => text.replace("‹", '<mark class="hit">').replace("›", "</mark>");
+const PREVIEWS: { at: string; dir: string; name: string; line: number; rows: Row[] }[] = [
+	{ at: "1", dir: "web/platform/", name: "query.ts", line: 280, rows: after(FILES.query, 275, 288) },
+	{ at: "2", dir: "web/review/files/", name: "ChangedTree.tsx", line: 334, rows: FILES.changedTreeUse },
+	{ at: "3", dir: "web/review/files/", name: "MergeChip.tsx", line: 5, rows: after(FILES.mergeChip, 1, 14) },
+	{ at: "4", dir: "web/review/files/", name: "MergeChip.tsx", line: 25, rows: after(FILES.mergeChip, 20, 33) },
+];
+---
+
+<Demo
+	alt="Finding every use of a function under its line, reading each one beside the list, and opening one."
+	height={486}
+	rest={2}
+	beats={[{ ms: 1100 }, { ms: 1700, press: [0, 1] }, { ms: 1200, press: [0] }, { ms: 1000, press: [0] }, { ms: 1500, press: [0] }, { ms: 2800, press: [0] }]}
+	steps={[
+		{ keys: ["g", "r"], label: "Find every use", at: 0 },
+		{ keys: ["↓"], label: "Read each one", at: 2 },
+		{ keys: ["↵"], label: "Open it", at: 5 },
+	]}
+>
+	<div class="when" data-at="0-4">
+		<Head dir="web/platform" name="query.ts" symbol="useMergeCheck" add={14} del={6} change={[3, 6]} />
+		<div class="code">
+			<Code rows={query.slice(at - 4, at + 1)} />
+			<div class="when pops under peek" data-at="1-4">
+				<div class="bar"><Icon name="search" class="quiet" /><b>References</b><code>useMergeCheck</code><span class="quiet">5</span><span class="right"><Icon name="close" size={14} /></span></div>
+				<div class="split">
+					<div class="places">
+						{USES.map((part) => (
+							<>
+								<p class="quiet">{part.title}&ensp;{part.files.flatMap((f) => f.lines).length}</p>
+								{part.files.map((u) => (
+									<>
+										<div class="group"><b>{u.file}</b><span class="quiet">{u.dir}</span><span class="end">{u.isChanged && <i class="dot" />}{u.lines.length}</span></div>
+										{u.lines.map((l) => (
+											<div class="place" data-at={l.at}><span class="line">{l.n}</span><span class="text" set:html={mark(l.text)} />{"isDefinition" in l && <span class="chip">definition</span>}</div>
+										))}
+									</>
+								))}
+							</>
+						))}
+					</div>
+					<div class="preview">
+						{PREVIEWS.map((p) => (
+							<div class="when" data-at={p.at}>
+								<p class="quiet"><span>{p.dir}<b>{p.name}</b>:{p.line}</span><Icon name="away" /></p>
+								<div class="lines">
+									{p.rows.map((r) => (
+										<div class="row">{r.n === p.line && <span class="lit" />}<span class="no">{r.n}</span><span class="src" set:html={highlight(r)} /></div>
+									))}
+								</div>
+							</div>
+						))}
+					</div>
+				</div>
+			</div>
+			<Code rows={query.slice(at + 1)} />
+		</div>
+	</div>
+	<div class="when" data-at="5-">
+		<Head dir="web/review/files" name="MergeChip.tsx" symbol="MergeChip" isOutside />
+		<div class="code"><Code rows={after(FILES.mergeChip, 16, 40).map((r) => (r.n === 25 ? { ...r, lit: "5-" } : r))} /></div>
+	</div>
+</Demo>
+
+<style is:global>
+	.demo .peek {
+		height: 338px;
+		margin-left: 54.7px;
+		overflow: hidden;
+	}
+	.demo .peek code {
+		padding: 0 6px;
+		border-radius: 3px;
+		background: oklch(1 0 0 / 0.07);
+		font: 12px/20px var(--font-mono);
+	}
+	.demo .split {
+		display: grid;
+		grid-template-columns: 40% 60%;
+		height: 100%;
+	}
+	.demo .places {
+		border-right: 1px solid var(--hair);
+	}
+	.demo .places > p {
+		padding: 8px 14px 2px;
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 16px;
+	}
+	.demo .places .line {
+		width: 22px;
+		text-align: right;
+	}
+	.demo .preview {
+		background: var(--bg);
+	}
+	.demo .preview p {
+		display: flex;
+		justify-content: space-between;
+		background: var(--surface);
+		padding: 7px 14px;
+		font-size: 12px;
+		line-height: 18px;
+	}
+	.demo .preview p b {
+		color: var(--fg);
+	}
+	.demo .preview .lines {
+		height: 100%;
+		border-top: 1px solid var(--hair);
+		background: var(--bg);
+	}
+	.demo .preview .no {
+		width: 34px;
+	}
+	.demo .preview .row {
+		font-size: 12px;
+	}
+	/* Narrow, the list goes and the use it is on stays. */
+	@container (max-width: 559px) {
+		.demo .split {
+			grid-template-columns: 0 100%;
+		}
+		.demo .places {
+			visibility: hidden;
+		}
+		.demo .peek {
+			margin-left: 0;
+		}
+	}
+</style>

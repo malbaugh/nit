@@ -1,0 +1,95 @@
+---
+// The changed files of a review. `on` says which beats each file is the open one for, `viewed` which
+// beats it is viewed for, `changed` which beats it changed since.
+import Icon from "./Icon.astro";
+
+type When = Record<string, string>;
+type Props = { of: keyof typeof REVIEWS; on?: When; viewed?: When; changed?: When };
+const { of, on = {}, viewed = {}, changed = {} } = Astro.props as Props;
+
+type Item = { name: string; depth: number; id?: string; uses?: number; isUntested?: boolean; add?: number; del?: number; isNew?: boolean };
+const folder = (depth: number, name: string): Item => ({ name, depth });
+
+const REVIEWS = {
+	mergeCheck: [
+		folder(0, "e2e / review"),
+		{ name: "merged.e2e.ts", depth: 1, id: "test", add: 5 },
+		folder(0, "web"),
+		folder(1, "platform"),
+		{ name: "query.ts", depth: 2, id: "query", uses: 3, add: 14, del: 6 },
+		folder(1, "review / files"),
+		{ name: "ChangedTree.tsx", depth: 2, id: "tree", isUntested: true, add: 2, del: 2 },
+	],
+	servers: [
+		folder(0, "crates"),
+		folder(1, "nit / src"),
+		folder(2, "server"),
+		{ name: "code.rs", depth: 3, id: "code", uses: 3, add: 80, del: 7 },
+		{ name: "intel.rs", depth: 3, id: "intel", uses: 1, add: 6, del: 5 },
+		{ name: "state.rs", depth: 3, id: "state", uses: 80, add: 2, del: 2 },
+		{ name: "daemon.rs", depth: 2, id: "daemon", uses: 1, add: 16, del: 8 },
+		folder(1, "nit-app / src"),
+		folder(2, "conf"),
+		{ name: "tests.rs", depth: 3, id: "confTests", add: 48 },
+		{ name: "conf.rs", depth: 2, id: "conf", uses: 4, add: 67, del: 6 },
+		folder(1, "nit-code / src"),
+		folder(2, "navigate"),
+		{ name: "tests.rs", depth: 3, id: "navigateTests", add: 12 },
+		{ name: "navigate.rs", depth: 2, id: "navigate", add: 32 },
+		folder(1, "nit-lsp"),
+		folder(2, "src"),
+	],
+	serversNow: [
+		folder(0, "crates"),
+		folder(1, "nit / src"),
+		folder(2, "server"),
+		{ name: "code.rs", depth: 3, id: "code", uses: 6, add: 89, del: 15 },
+		{ name: "intel.rs", depth: 3, id: "intel", uses: 9, add: 12, del: 11 },
+		{ name: "servers.rs", depth: 3, id: "servers", add: 129, isNew: true },
+		{ name: "state.rs", depth: 3, id: "state", add: 10, del: 8 },
+		{ name: "daemon.rs", depth: 2, id: "daemon", add: 3, del: 26 },
+		{ name: "server.rs", depth: 2, id: "server", add: 1 },
+		folder(1, "nit-app / src"),
+		folder(2, "conf"),
+		{ name: "tests.rs", depth: 3, id: "confTests", add: 72 },
+		{ name: "conf.rs", depth: 2, id: "conf", uses: 3, add: 118, del: 18 },
+		folder(1, "nit-code / src"),
+		folder(2, "navigate"),
+		{ name: "tests.rs", depth: 3, id: "navigateTests", add: 12 },
+		{ name: "navigate.rs", depth: 2, id: "navigate", add: 32 },
+	],
+} satisfies Record<string, Item[]>;
+const rows: Item[] = REVIEWS[of];
+const icon = (name: string) => (name.endsWith(".rs") ? "rust" : name.endsWith(".tsx") ? "react" : "ts");
+---
+
+<div class="bar"><b>Changed files</b><span class="tools"><Icon name="changed" size={16} class="accent" /><Icon name="folder" size={16} /><Icon name="search" size={16} /></span></div>
+<div class="filter">
+	<span class="field"><Icon name="search" />Filter files<span class="slash">/</span></span>
+	<Icon name="collapse" /><Icon name="hidden" /><Icon name="sparkle" />
+</div>
+{
+	rows.map((r) => (
+		<div class="file" style={`padding-left:${12 + r.depth * 16}px`} data-new={r.isNew}>
+			{r.id && on[r.id] && <span class="pick when" data-at={on[r.id]} />}
+			{r.id ? (
+				<>
+					<Icon name={icon(r.name)} class={icon(r.name)} />
+					<span class="dims" data-at={viewed[r.id]}>{r.name}</span>
+					<span class="counts dims" data-at={[viewed[r.id], changed[r.id]].filter(Boolean).join(" ") || undefined}>
+						<span class="uses">{r.uses ? `↗${r.uses}` : r.isUntested && <i class="untested" />}</span>
+						<span>+{r.add}</span>
+						<span>{r.isNew ? <em>A</em> : r.del && `−${r.del}`}</span>
+					</span>
+					{viewed[r.id] && <span class="end when" data-at={viewed[r.id]}><Icon name="saved" /></span>}
+					{changed[r.id] && <span class="end ring when" data-at={changed[r.id]} />}
+				</>
+			) : (
+				<>
+					<Icon name="chevron" size={12} class="twist" />
+					<span class="folder">{r.name}</span>
+				</>
+			)}
+		</div>
+	))
+}

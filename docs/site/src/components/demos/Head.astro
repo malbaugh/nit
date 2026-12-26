@@ -1,0 +1,35 @@
+---
+// The bar over an open file: where it is, what changed in it, and Viewed.
+import Icon from "./Icon.astro";
+
+interface Props {
+	dir: string;
+	name: string;
+	/** The beats it is there for, when not all of them. */
+	at?: string;
+	symbol?: string;
+	add?: number;
+	del?: number;
+	change?: [number, number];
+	/** A file the pull request doesn't touch. */
+	isOutside?: boolean;
+	class?: string;
+}
+const { dir, name, at, symbol, add, del, change, isOutside, class: cls } = Astro.props;
+---
+
+<div class:list={["bar", at && "when", cls]} data-at={at}>
+	{isOutside && <Icon name="back" class="quiet" />}
+	<span class="path"><span class="quiet">{dir.replaceAll("/", " / ")} / </span><b>{name}</b>{symbol && <span class="symbol"><span class="quiet">›</span> {symbol}</span>}</span>
+	{isOutside ? (
+		<><span class="chip">Not in this review</span><span class="right quiet">Esc <Icon name="close" size={12} /></span></>
+	) : (
+		<span class="right">
+			<slot name="counts"><span class="plus-n">+{add?.toLocaleString("en")}</span>{del && <span class="minus-n">−{del}</span>}</slot>
+			{change && <span class="quiet change">Change <span class="muted">{change[0]}</span> of {change[1]}</span>}
+			<Icon name="up" class="muted change" /><Icon name="down" class="muted change" />
+			<slot />
+			<span class="check"><i></i>Viewed</span>
+		</span>
+	)}
+</div>

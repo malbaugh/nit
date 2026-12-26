@@ -1,0 +1,94 @@
+---
+import Code from "./Code.astro";
+import { FILES } from "./code";
+import Demo from "./Demo.astro";
+import Fold from "./Fold.astro";
+import Head from "./Head.astro";
+import Icon from "./Icon.astro";
+import Tree from "./Tree.astro";
+
+const RESULTS = [
+	{ file: "query.ts", dir: "web/platform", isChanged: true, lines: [["", 280, "export function ‹useMergeCheck›() {", "3"], ["add", 287, "/** The same as `‹useMergeCheck›`, for the file", "4"]] },
+	{ file: "ChangedTree.tsx", dir: "web/review/files", isChanged: true, lines: [["del", 16, "…ratingQuery, ‹useMergeCheck›, useRating", "5"], ["add", 16, "…ratingQuery, ‹useMergeCheck›, useRating", "6"], ["", 334, "const merge = ‹useMergeCheck›();", "7"]] },
+	{ file: "MergeChip.tsx", dir: "web/review/files", lines: [["", 5, "…useConflicts, ‹useMergeCheck› } from", "8-"], ["", 25, "const merge = ‹useMergeCheck›();", "none"]] },
+] as const;
+const mark = (text: string) => text.replace("‹", '<mark class="hit">').replace("›", "</mark>");
+const opened = FILES.mergeChip.map((r) => (r.n === 5 ? { ...r, lit: "9-" } : r));
+---
+
+<Demo
+	alt="Typing a name in the search, stepping through its matches by file, and opening one."
+	height={432}
+	rest={4}
+	beats={[{ ms: 800 }, { ms: 500, press: [0, 1, 2] }, { ms: 1200 }, { ms: 1300 }, ...[500, 500, 500, 500, 1100].map((ms) => ({ ms, press: [0] })), { ms: 2800, press: [0] }]}
+	steps={[
+		{ keys: ["⌘", "⇧", "F"], label: "Search every file", at: 0 },
+		{ keys: ["↓"], label: "Go through the matches", at: 4 },
+		{ keys: ["↵"], label: "Open one", at: 9 },
+	]}
+>
+	<div class="panes searching">
+		<div class="side">
+			<div class="when" data-at="0"><Tree of="mergeCheck" on={{ query: "0" }} /></div>
+			<div class="when" data-at="1-">
+				<div class="bar"><b>Search</b><span class="tools"><Icon name="changed" size={16} /><Icon name="folder" size={16} /><Icon name="search" size={16} class="accent" /></span></div>
+				<div class="field" data-focus>
+					<Icon name="search" class="quiet" />
+					<span class="quiet when" data-at="1">Search the repository</span>
+					<span><span data-type="2" data-text="useMergeCheck"></span><i class="caret"></i></span>
+					<small class="quiet">Aa&ensp;.*</small>
+				</div>
+				<p class="found quiet when" data-at="1-2">Files as they are on disk</p>
+				<div class="when" data-at="3-">
+					<p class="found quiet">7 results in 3 files</p>
+					{RESULTS.map((r) => (
+						<>
+							<div class="group"><b>{r.file}</b><span class="quiet">{r.dir}</span><span class="end">{"isChanged" in r && <i class="dot" />}{r.lines.length}</span></div>
+							{r.lines.map(([k, line, text, at]) => (
+								<div class="place" data-k={k || undefined} data-at={at}><span class="text" set:html={mark(text)} /><span class="line">{line}</span></div>
+							))}
+						</>
+					))}
+				</div>
+			</div>
+		</div>
+		<div class="main">
+			<div class="when" data-at="0-8">
+				<Head dir="web/platform" name="query.ts" add={14} del={6} change={[1, 6]} />
+				<div class="code"><Fold way="up">3</Fold><Code rows={FILES.query.slice(0, 8)} /><Fold way="both">258</Fold><Code rows={FILES.query.slice(8)} /></div>
+			</div>
+			<div class="when opened" data-at="9-">
+				<Head dir="web/review/files" name="MergeChip.tsx" isOutside />
+				<div class="code"><Code rows={opened} hit="useMergeCheck" /></div>
+			</div>
+		</div>
+	</div>
+</Demo>
+
+<style is:global>
+	.demo .field small {
+		margin-left: auto;
+		font: 11px/16px var(--font-mono);
+	}
+	.demo .found {
+		padding: 5px 14px;
+		font-size: 12px;
+		line-height: 18px;
+	}
+	/* Narrow, the results have the whole width until one is opened over them. */
+	@container (max-width: 719px) {
+		.demo .searching > .side {
+			display: block;
+			border: 0;
+		}
+		.demo .searching > .main {
+			position: absolute;
+			inset: 0;
+			visibility: hidden;
+			background: var(--bg);
+		}
+		.demo .searching > .main:has(.opened[data-on]) {
+			visibility: visible;
+		}
+	}
+</style>

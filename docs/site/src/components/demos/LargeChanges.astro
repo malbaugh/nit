@@ -1,0 +1,143 @@
+---
+import Code from "./Code.astro";
+import { FILES } from "./code";
+import Demo from "./Demo.astro";
+import Head from "./Head.astro";
+import Icon from "./Icon.astro";
+
+const GROUPS = [
+	{ title: "Code", count: "458 files, 117,524 lines", dim: "2", rows: [["web", "SettingsPages.tsx&ensp;actions.tsx&ensp;Comments.tsx&ensp;ConflictsPane.tsx", "+34k", ""], ["nit", "selfcmd.rs&ensp;client.rs&ensp;notify.rs&ensp;code.rs&ensp;daemon.rs", "+18k", ""], ["nit-ai", "tools.rs&ensp;coreview.rs&ensp;jobs.rs&ensp;guidelines.rs&ensp;surface.rs", "+14k", ""], ["nit-repo", "github.rs&ensp;git.rs&ensp;resolve.rs&ensp;checkout.rs&ensp;poll.rs", "+10k", ""], ["nit-code", "navigate.rs&ensp;tests.rs&ensp;impact.rs&ensp;pixeldiff.rs&ensp;source.rs", "+8,934", ""], ["nit-core", "syntax.rs&ensp;finder.rs&ensp;treediff.rs&ensp;tokens.rs&ensp;facts.rs", "+8,509", ""], ["nit-app", "conf.rs&ensp;term.rs&ensp;license.rs&ensp;tests.rs&ensp;keychain.rs", "+7,120", ""], ["nit-agents", "acp.rs&ensp;codex.rs&ensp;claude.rs&ensp;api.rs&ensp;tests.rs", "+6,286", ""]], more: "10 more parts, 10,657 lines" },
+	{ title: "Skim", count: "270 files, 25,795 lines", dim: "1", rows: [["Tests", "lsp.rs&ensp;acp.rs&ensp;reviewService.test.ts&ensp;draftsService.test.ts&ensp;codex.rs", "+14k", ""], ["Docs", "CHANGES.md&ensp;examples.md&ensp;model.ts&ensp;SKILL.md&ensp;examples.md", "+1,481", "−3"], ["Generated", "Cargo.lock&ensp;bun.lock&ensp;parser.c&ensp;bun.lock&ensp;bun.lock", "+10k", ""]] },
+];
+---
+
+<Demo
+	alt="The commit that made nit open source, 728 files: the code by its parts, the tests, docs and lockfiles set aside, and reading starts at the largest."
+	height={560}
+	rest={0}
+	beats={[{ ms: 1500 }, { ms: 2300 }, { ms: 2500 }, { ms: 2800, press: [0] }]}
+	steps={[
+		{ label: "728 files, sorted", at: 0 },
+		{ label: "270 set aside", at: 2 },
+		{ keys: ["Click"], label: "Start reading", at: 3 },
+	]}
+>
+	<div class="tabbar"><span class="when" data-at="3-"><Icon name="file" />Overview</span><span class="when" data-on data-at="0-2"><Icon name="file" />Overview</span><span class="when" data-at="0-2"><Icon name="code" />Files <small>728</small></span><span class="when" data-on data-at="3-"><Icon name="code" />Files <small>728</small></span><span><Icon name="commit" />Commits <small>1</small></span></div>
+	<div class="when" data-at="0-2">
+		<div class="weigh"><i class="gauge"></i><b>Heavy review</b><span class="quiet">117,524 lines to read in 451 files</span><span class="start">Start reading&ensp;<span class="quiet">728 left</span></span></div>
+		<div class="part">
+			<p><b>Look closely</b></p>
+			<div class="item"><Icon name="shield" size={16} class="good" /><span class="muted">Nothing stands out</span></div>
+		</div>
+		{GROUPS.map((g) => (
+			<div class="part fades" data-at={g.dim}>
+				<p><b>{g.title}</b>&ensp;<span class="quiet">{g.count}</span></p>
+				{g.rows.map(([name, about, add, del]) => (
+					<div class="item"><Icon name="caretRight" size={12} class="quiet" /><span>{name}</span><span class="quiet about" set:html={about} /><span class="quiet n">{add}</span><span class="quiet n">{del}</span><i class="unread"></i></div>
+				))}
+				{g.more && <p class="more quiet">{g.more}</p>}
+			</div>
+		))}
+	</div>
+	<div class="when" data-at="3-"><Head dir="web/settings" name="SettingsPages.tsx" add={1810} change={[1, 1]} /><div class="code"><Code rows={FILES.settingsPages} /></div></div>
+</Demo>
+
+<style is:global>
+	.demo .tabbar {
+		display: flex;
+		height: 36px;
+		background: var(--panel);
+		box-shadow: inset 0 -1px var(--hair);
+		color: var(--muted);
+	}
+	.demo .tabbar > span {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 0 14px;
+	}
+	.demo .tabbar > span:is(:nth-child(2), :nth-child(4)) {
+		background: var(--bg);
+		color: var(--fg);
+		box-shadow:
+			1px 0 var(--hair),
+			-1px 0 var(--hair);
+	}
+	.demo .tabbar small {
+		color: var(--quiet);
+		font-size: 12px;
+	}
+	.demo .weigh {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		height: 44px;
+		padding: 0 5px 0 12px;
+		margin-bottom: 6px;
+		border-bottom: 1px solid var(--hair);
+		background: var(--panel);
+	}
+	.demo .gauge {
+		width: 16px;
+		height: 16px;
+		border-radius: 50%;
+		background: repeating-conic-gradient(var(--green) 0 70deg, transparent 70deg 90deg);
+		mask: radial-gradient(circle, transparent 5.6px, #000 6px);
+	}
+	.demo .start {
+		margin-left: auto;
+		padding: 0 9px;
+		border-radius: 4px;
+		font-size: 12px;
+		font-weight: 500;
+		line-height: 26px;
+		box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.17);
+	}
+	.demo .part {
+		padding-top: 8px;
+	}
+	.demo .part > p {
+		padding: 0 12px 4px;
+		font-size: 12px;
+		line-height: 24px;
+	}
+	.demo .part > p b {
+		color: var(--muted);
+	}
+	.demo .part > .more {
+		padding-left: 40px;
+	}
+	.demo .item {
+		display: grid;
+		grid-template-columns: 16px minmax(0, 180px) minmax(0, 1fr) 48px 28px 14px;
+		align-items: center;
+		gap: 12px;
+		height: 28px;
+		padding: 0 17px 0 12px;
+	}
+	.demo .item .about,
+	.demo .item .n {
+		font-size: 12px;
+	}
+	.demo .item .n {
+		text-align: right;
+	}
+	.demo .item svg {
+		justify-self: center;
+	}
+	.demo .unread {
+		width: 14px;
+		height: 14px;
+		border-radius: 50%;
+		box-shadow: inset 0 0 0 1.5px oklch(1 0 0 / 0.17);
+	}
+	@container (max-width: 559px) {
+		.demo .item {
+			grid-template-columns: 16px minmax(0, 1fr) 40px 40px 14px;
+		}
+		.demo .item .about,
+		.demo .weigh > .quiet {
+			display: none;
+		}
+	}
+</style>

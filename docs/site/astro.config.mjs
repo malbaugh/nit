@@ -5,7 +5,7 @@ import { FONTS } from "./src/frame/fonts";
 import { defineConfig, fontProviders } from "astro/config";
 
 // nit.sidwebworks.com: nit's page (/) and its docs (/docs/), static, hosted on Cloudflare (static
-// assets). The docs pages in src/content/pages are written from web/docs/pages before each build
+// assets). The docs pages in src/content/pages are written from web/modules/docs/pages before each build
 // (`bun run docs`): edit them there. Set in Inter, nit's own typeface.
 export default defineConfig({
 	site: "https://nit.sidwebworks.com",

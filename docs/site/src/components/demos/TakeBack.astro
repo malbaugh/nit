@@ -1,0 +1,59 @@
+---
+import Code from "./Code.astro";
+import { FILES } from "./code";
+import Demo from "./Demo.astro";
+import Fold from "./Fold.astro";
+import Head from "./Head.astro";
+import Icon from "./Icon.astro";
+
+const at = FILES.changedTree.findIndex((r) => r.n === 60);
+const imports = FILES.changedTree.slice(0, at);
+const changed = FILES.changedTree.slice(at).map((r) => (r.k === "del" ? { ...r, cursor: "0 2-" } : r));
+---
+
+<Demo
+	alt="Putting a change back, with a message that undoes it."
+	height={424}
+	rest={1}
+	beats={[{ ms: 1300 }, { ms: 2400, press: [0, 1] }, { ms: 1800, press: [0, 1] }]}
+	steps={[
+		{ keys: ["⌘", "⌫"], label: "Take the change back", at: 0 },
+		{ keys: ["⌘", "Z"], label: "Undo it", at: 2 },
+	]}
+>
+	<div class="when" data-at="0 2-"><Head dir="web/review/files" name="ChangedTree.tsx" symbol="decoration" add={2} del={2} change={[2, 2]} /></div>
+	<div class="when" data-at="1"><Head dir="web/review/files" name="ChangedTree.tsx" add={1} del={1} change={[1, 1]} /></div>
+	<div class="code">
+		<Fold way="up">12</Fold>
+		<Code rows={imports} />
+		<div class="when" data-at="1"><Fold way="down">465</Fold></div>
+		<div class="when" data-at="0 2-"><Fold way="both">40</Fold><Code rows={changed} /><Fold way="down">418</Fold></div>
+	</div>
+	<div class="toast when pops" data-at="1"><Icon name="saved" class="good" /><b>Change reverted in<br />ChangedTree.tsx</b><span class="nit-btn">Undo</span><small class="quiet">⌘Z</small></div>
+</Demo>
+
+<style is:global>
+	.demo .toast {
+		position: absolute;
+		bottom: 14px;
+		left: 50%;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		width: 360px;
+		height: 60px;
+		margin-left: -180px;
+		padding: 0 14px;
+		border-radius: 6px;
+		background: #172a3b;
+		box-shadow:
+			0 0 0 1px oklch(1 0 0 / 0.17),
+			0 4px 14px oklch(0 0 0 / 0.36);
+	}
+	.demo .toast b {
+		font-weight: 400;
+	}
+	.demo .toast .nit-btn {
+		margin-left: auto;
+	}
+</style>

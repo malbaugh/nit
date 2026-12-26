@@ -1,74 +1,72 @@
 ---
 import AskShot from "@/components/AskShot.astro";
-import BigShot from "@/components/BigShot.astro";
-import CommentShot from "@/components/CommentShot.astro";
 import FileRow from "@/components/FileRow.astro";
+import HeadingLink from "@/components/HeadingLink.astro";
 import HeroShot from "@/components/HeroShot.astro";
 import Install from "@/components/Install.astro";
-import KeysShot from "@/components/KeysShot.astro";
-import MergeShot from "@/components/MergeShot.astro";
-import RefsShot from "@/components/RefsShot.astro";
-import RereviewShot from "@/components/RereviewShot.astro";
-import SearchShot from "@/components/SearchShot.astro";
+import ByName from "@/components/demos/ByName.astro";
 import "@/components/nit.css";
 import icon from "@/assets/icon.svg";
 import Layout from "@/layouts/Home.astro";
 import { Font } from "astro:assets";
 
-// nit: a local, keyboard-first code review tool. The pictures are nit's own UI drawn in HTML
-// (components/), from a real review of nit's learn-from-reviews branch in nit's Night Owl theme.
+// nit: a local, keyboard-first code review tool. The hero's and nit Pro's pictures are nit's own UI
+// drawn in HTML (components/), in its Night Owl theme; the features' play, step by step (components/demos/).
 
 const REPO = "https://github.com/sidwebworks/nit";
 
-// The features, as cards in a grid of six columns: span is how many columns a card takes from
-// md up, h the most of its window a card shows (a taller one fades out at the bottom). keys are
-// the keys a feature is done with.
-const FEATURES: { title: string; body: string; keys?: string[]; shot: typeof RefsShot; span: string; h: number }[] = [
+// The main features, a section each. `id` is its address (#search): people share it, so it stays
+// when the title changes, and its animated example goes by it too. tab is its name in the bar, and
+// doc the docs page that says more.
+const FEATURES: { id: string; tab: string; title: string; body: string; doc: string }[] = [
 	{
+		id: "definitions",
+		tab: "Definitions",
 		title: "Go to definition",
 		body: "See where a name is defined and every place it's used, under the line you're reading. Works in 12 languages with nothing to install.",
-		keys: ["g", "d"],
-		shot: RefsShot,
-		span: "md:col-span-4",
-		h: 340,
+		doc: "definitions",
 	},
 	{
+		id: "search",
+		tab: "Search",
 		title: "Search the repository",
 		body: "Search every file, not only the ones in the diff. Results come as you type, even with 100,000 files.",
-		keys: ["⌘", "⇧", "F"],
-		shot: SearchShot,
-		span: "md:col-span-2",
-		h: 340,
+		doc: "search",
 	},
 	{
+		id: "large-changes",
+		tab: "Large changes",
 		title: "Large changes open fast",
 		body: "A change across 10,000 files opens in under a second. Lockfiles, generated code and reformatting are set aside.",
-		shot: BigShot,
-		span: "md:col-span-2",
-		h: 450,
+		doc: "less-to-read",
 	},
 	{
-		title: "Comments",
-		body: "Comment as you read and post everything as one review at the end. A comment can suggest a change or be marked as a question or a blocker, and drafts are saved as you type.",
-		keys: ["c"],
-		shot: CommentShot,
-		span: "md:col-span-4",
-		h: 450,
+		id: "comments",
+		tab: "Comments",
+		title: "Comment as you read",
+		body: "Post everything as one review at the end. A comment can suggest a change or be marked as a question or a blocker, and drafts are saved as you type.",
+		doc: "comments",
 	},
 	{
+		id: "re-review",
+		tab: "What's new",
 		title: "What changed since you looked",
 		body: "When the author pushes a fix, nit shows you the fix instead of the whole file again.",
-		keys: ["v"],
-		shot: RereviewShot,
-		span: "md:col-span-3",
-		h: 240,
+		doc: "less-to-read",
 	},
 	{
+		id: "conflicts",
+		tab: "Conflicts",
 		title: "Merge conflicts",
 		body: "Your side, their side and the result next to each other. Pick a side with one key.",
-		shot: MergeShot,
-		span: "md:col-span-3",
-		h: 240,
+		doc: "merge-conflicts",
+	},
+	{
+		id: "keyboard",
+		tab: "Keyboard",
+		title: "A key for everything",
+		body: "j and k for files, n and p for changes, and one palette for everything else. Every shortcut can be changed.",
+		doc: "keyboard",
 	},
 ];
 
@@ -136,30 +134,30 @@ const NUMBERS: [string, string][] = [
 	["0", "accounts or telemetry"],
 ];
 
-// Everything else nit does, a line each. keys are the keys it's done with.
-const MORE: { title: string; body: string; keys?: string[] }[] = [
-	{ title: "Your queue", body: "Pull requests waiting for you, comments you haven't posted, and what changed since you reviewed. A menu bar icon tells you when a new one comes." },
-	{ title: "The pull request, beside the code", keys: ["g", "p"], body: "Its description, its checks and the lines CI flagged." },
-	{ title: "Viewed files sync with GitHub", keys: ["v"], body: "Files you mark are marked on GitHub too, and the marks survive a rebase." },
-	{ title: "Compare with any branch", keys: ["g", "b"], body: "Another branch, a commit, or what you haven't committed yet." },
-	{ title: "Changed words marked", body: "The words that changed are marked, and lines that only moved or reformatted are set aside." },
-	{ title: "Definitions on removed lines", body: "Go to definition works on red lines, so you can see what the deleted code called." },
-	{ title: "Types on hover", body: "Turn on a language server for types, implementations and callers." },
-	{ title: "Take a change back", keys: ["⌘", "⌫"], body: "Puts the base's lines back in your working tree. A toast undoes it." },
-	{ title: "Image diffs", body: "Changed pictures show side by side, with the pixels that differ marked." },
-	{ title: "Open from GitHub", body: "An Open in nit bookmark and nit:// links open a pull request in one click." },
-	{ title: "GitLab and Gitea", body: "No GitHub sign-in? nit opens a pull request with git alone." },
-	{ title: "Your editor and themes", keys: ["o"], body: "Open the line in your editor. Any Shiki theme, one for light and one for dark." },
+// Everything else nit does, a line each, with an address of its own like the features above. keys are the keys it's done with.
+const MORE: { id: string; title: string; body: string; keys?: string[] }[] = [
+	{ id: "queue", title: "Your queue", body: "Pull requests waiting for you, comments you haven't posted, and what changed since you reviewed. A menu bar icon tells you when a new one comes." },
+	{ id: "pull-request", title: "The pull request, beside the code", keys: ["g", "p"], body: "Its description, its checks and the lines CI flagged." },
+	{ id: "viewed", title: "Viewed files sync with GitHub", keys: ["v"], body: "Files you mark are marked on GitHub too, and the marks survive a rebase." },
+	{ id: "compare", title: "Compare with any branch", keys: ["g", "b"], body: "Another branch, a commit, or what you haven't committed yet." },
+	{ id: "changed-words", title: "Changed words marked", body: "The words that changed are marked, and lines that only moved or reformatted are set aside." },
+	{ id: "removed-lines", title: "Definitions on removed lines", body: "Go to definition works on red lines, so you can see what the deleted code called." },
+	{ id: "types", title: "Types on hover", body: "Turn on a language server for types, implementations and callers." },
+	{ id: "take-back", title: "Take a change back", keys: ["⌘", "⌫"], body: "Puts the base's lines back in your working tree. A toast undoes it." },
+	{ id: "images", title: "Image diffs", body: "Changed pictures show side by side, with the pixels that differ marked." },
+	{ id: "open-from-github", title: "Open from GitHub", body: "An Open in nit bookmark and nit:// links open a pull request in one click." },
+	{ id: "gitlab", title: "GitLab and Gitea", body: "No GitHub sign-in? nit opens a pull request with git alone." },
+	{ id: "editor", title: "Your editor and themes", keys: ["o"], body: "Open the line in your editor. Any Shiki theme, one for light and one for dark." },
 ];
 
 // nit Pro, a block each.
-const PRO: { title: string; body: string; keys?: string[] }[] = [
-	{ title: "Co-review", body: "Three reviewers read every part of the change: one for what can fail, one for data and concurrency, one for the rest. Each finding is checked against its guards and callers before you see it." },
-	{ title: "Learns from your team's reviews", body: "It reads the review comments on your last 50 merged pull requests and looks for the same issues in new changes." },
-	{ title: "Ask about any lines", keys: ["⌘", "I"], body: "Select lines and ask a question. The answer appears under them and says which code it read." },
-	{ title: "Reading order", body: "For a large change, it suggests which files to read first." },
-	{ title: "Apply comments", body: "Send your comments to Claude Code and it makes the changes they ask for. You review what it did." },
-	{ title: "nit mcp", body: "Gives Claude Code, Codex or Cursor eight code tools and five skills, such as what a change can break, which checks failed, and a library's source at the version you use." },
+const PRO: { id: string; title: string; body: string; keys?: string[] }[] = [
+	{ id: "co-review", title: "Co-review", body: "Three reviewers read every part of the change: one for what can fail, one for data and concurrency, one for the rest. Each finding is checked against its guards and callers before you see it." },
+	{ id: "learns", title: "Learns from your team's reviews", body: "It reads the review comments on your last 50 merged pull requests and looks for the same issues in new changes." },
+	{ id: "ask", title: "Ask about any lines", keys: ["⌘", "I"], body: "Select lines and ask a question. The answer appears under them and says which code it read." },
+	{ id: "reading-order", title: "Reading order", body: "For a large change, it suggests which files to read first." },
+	{ id: "apply-comments", title: "Apply comments", body: "Send your comments to Claude Code and it makes the changes they ask for. You review what it did." },
+	{ id: "mcp", title: "nit mcp", body: "Gives Claude Code, Codex or Cursor eight code tools and five skills, such as what a change can break, which checks failed, and a library's source at the version you use." },
 ];
 
 const FAQ = [
@@ -259,46 +257,39 @@ const lede = "text-base text-pretty text-muted md:text-[1.0625rem]";
 		</div>
 	</section>
 
-	<FileRow name="features.md" add={FEATURES.length + 1} />
-	<section id="features" class={section}>
-		<div class={box}>
+	<FileRow name="features.md" add={FEATURES.length} />
+	<section id="features" class="scroll-mt-12">
+		<div class={`${box} pt-24 md:pt-32`}>
 			<h2 class={`${h2} max-w-[20ch]`}>The diff, with your editor's tools.</h2>
 			<p class={`${lede} mt-5 max-w-[48ch]`}>Most review tools show only the lines that changed. In nit you can follow any name to where it's defined and used.</p>
-			<div class="mt-14 grid gap-4 md:grid-cols-6">
-				{
-					FEATURES.map((f) => (
-						<article class:list={["feature flex flex-col", f.span]} data-anim>
-							<div class="flex items-start justify-between gap-4 p-7 pb-0 md:p-8 md:pb-0">
-								<div>
-									<h3 class="text-[1.0625rem] font-semibold text-fg">{f.title}</h3>
-									<p class="mt-2 max-w-[52ch] text-sm/6 text-pretty text-muted">{f.body}</p>
-								</div>
-								{f.keys && (
-									<p class="flex shrink-0 gap-1 max-sm:hidden">
-										{f.keys.map((k) => (
-											<kbd class="kbd">{k}</kbd>
-										))}
-									</p>
-								)}
-							</div>
-							<div class="feature-shot" style={`--cap:${f.h}px`}>
-								<f.shot />
-							</div>
-						</article>
-					))
-				}
-				<article class="feature flex flex-col md:col-span-6 md:grid md:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] md:items-center" data-anim>
-					<div class="p-7 md:p-10">
-						<h3 class="text-[1.0625rem] font-semibold text-fg">A key for everything</h3>
-						<p class="mt-2 text-sm/6 text-pretty text-muted">
-							j and k for files, n and p for changes, <kbd class="kbd">⌘K</kbd> for everything else. Every shortcut can be changed.
-						</p>
-					</div>
-					<div class="px-7 pb-8 md:py-10 md:pr-10 md:pl-0">
-						<KeysShot />
-					</div>
-				</article>
+		</div>
+		<!-- Every feature by name, under nit's bar while you read them. -->
+		<nav aria-label="Features" class="feature-bar sticky top-12 z-20 mt-14 border-y border-line bg-[#010c16]">
+			<div class={`${box} flex overflow-x-auto`} data-feature-tabs>
+				{FEATURES.map((f) => <a href={`#${f.id}`}>{f.tab}</a>)}
 			</div>
+		</nav>
+		<div class={box}>
+			{
+				FEATURES.map((f) => (
+					<section id={f.id} aria-labelledby={`${f.id}-title`} class="scroll-mt-23 py-16 md:py-24" data-feature>
+						<div class="grid items-end gap-x-12 gap-y-4 md:grid-cols-2">
+							<div>
+								<h3 id={`${f.id}-title`} class="text-[1.75rem]/[1.15] font-semibold tracking-tight text-balance text-fg md:text-[2rem]/[1.15]">
+									<HeadingLink id={f.id}>{f.title}</HeadingLink>
+								</h3>
+							</div>
+							<p class="max-w-[52ch] text-[0.9375rem]/6 text-pretty text-muted">
+								{f.body}{" "}
+								<a href={`/docs/${f.doc}/`} class="link whitespace-nowrap text-fg" aria-label={`Read more about: ${f.title}`}>Read more</a>
+							</p>
+						</div>
+						<div class="mt-8 md:mt-10">
+							<ByName name={f.id} />
+						</div>
+					</section>
+				))
+			}
 		</div>
 		<div data-end></div>
 	</section>
@@ -323,9 +314,9 @@ const lede = "text-base text-pretty text-muted md:text-[1.0625rem]";
 			<dl class="mt-8 grid gap-x-8 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
 				{
 					MORE.map((m) => (
-						<div class="border-t border-line pt-5">
+						<div id={m.id} class="scroll-mt-20 border-t border-line pt-5">
 							<dt class="flex items-center justify-between gap-4 text-[0.9375rem] font-medium text-fg">
-								{m.title}
+								<HeadingLink id={m.id}>{m.title}</HeadingLink>
 								{m.keys && (
 									<span class="flex shrink-0 gap-1">
 										{m.keys.map((k) => (
@@ -364,9 +355,9 @@ const lede = "text-base text-pretty text-muted md:text-[1.0625rem]";
 			<dl class="mt-14 grid gap-x-8 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
 				{
 					PRO.map((m) => (
-						<div class="border-t border-line pt-5">
+						<div id={m.id} class="scroll-mt-20 border-t border-line pt-5">
 							<dt class="flex items-center justify-between gap-4 text-[0.9375rem] font-medium text-fg">
-								{m.title}
+								<HeadingLink id={m.id}>{m.title}</HeadingLink>
 								{m.keys && (
 									<span class="flex shrink-0 gap-1">
 										{m.keys.map((k) => (
@@ -531,6 +522,11 @@ const lede = "text-base text-pretty text-muted md:text-[1.0625rem]";
 </Layout>
 
 <style is:global>
+	/* The page is long: a link goes straight to its section, past the ones above it. */
+	html {
+		scroll-behavior: auto;
+	}
+
 	/* The hero comes in once, in order: --i is each part's place. */
 	.rise {
 		animation: rise 700ms var(--ease-out) both;
@@ -571,37 +567,36 @@ const lede = "text-base text-pretty text-muted md:text-[1.0625rem]";
 			inset 0 0 0 1px rgb(214 222 235 / 8%),
 			inset 0 1px 0 rgb(214 222 235 / 6%);
 	}
-	/* A card's picture: the nit window sits in the bottom-right corner, running off the card's right
-	   edge. It keeps its own height, up to --cap, and fades out if it is taller. */
-	.feature-shot {
-		display: flex;
-		flex: 1 1 auto;
-		flex-direction: column;
-		max-height: var(--cap);
-		padding: 28px 0 0 28px;
-		overflow: hidden;
+	/* The bar's names: the one you're reading is lit, with a line on the bar's own edge. */
+	.feature-bar [data-feature-tabs] {
+		scrollbar-width: none;
 	}
-	.feature-shot:has(> .n-ui) > .n-ui {
-		flex: 1 0 auto;
-		width: max(100%, 560px);
-		border-radius: 12px 0 0 0;
+	.feature-bar a {
+		position: relative;
+		flex: none;
+		padding: 0 12px;
+		font-size: 0.8125rem;
+		line-height: 43px;
+		color: var(--color-dim);
 	}
-	/* On a phone the window would lose over a third of itself off the card's edge: it fits the card
-	   instead, and its own code is cut at the window's edge as a narrow window cuts it. */
-	@media (max-width: 639px) {
-		.feature-shot {
-			padding: 20px 16px 0;
-		}
-		.feature-shot:has(> .n-ui) > .n-ui {
-			width: 100%;
-			border-radius: 12px 12px 0 0;
-		}
-		.pro-shot {
-			padding: 20px 16px;
-		}
+	.feature-bar a:first-child {
+		margin-left: -12px;
 	}
-	.feature-shot.cut {
-		mask-image: linear-gradient(to bottom, black calc(100% - 64px), transparent);
+	.feature-bar a:hover,
+	.feature-bar a[aria-current] {
+		color: var(--color-fg);
+	}
+	.feature-bar a[aria-current]::after {
+		content: "";
+		position: absolute;
+		inset: auto 12px 0;
+		height: 2px;
+		background: var(--color-accent);
+	}
+	.feature-bar a:focus-visible {
+		outline: 2px solid #82aaff;
+		outline-offset: -4px;
+		border-radius: 8px;
 	}
 
 	/* The Pro card's picture: the whole window, centred in its half, on a darker well. */
@@ -615,6 +610,11 @@ const lede = "text-base text-pretty text-muted md:text-[1.0625rem]";
 	@media (max-width: 767px) {
 		.pro-shot {
 			box-shadow: inset 0 1px 0 rgb(214 222 235 / 8%);
+		}
+	}
+	@media (max-width: 639px) {
+		.pro-shot {
+			padding: 20px 16px;
 		}
 	}
 	.pro-shot > .n-ui {
@@ -814,10 +814,26 @@ const lede = "text-base text-pretty text-muted md:text-[1.0625rem]";
 	});
 	for (const end of ends) observer.observe(end);
 
-	// A card's window that is taller than the card shows fades out at the bottom.
-	for (const shot of document.querySelectorAll<HTMLElement>(".feature-shot")) {
-		shot.classList.toggle("cut", shot.scrollHeight > shot.clientHeight + 1);
-	}
+	// The bar lights the feature being read, and keeps its name in view where the bar scrolls.
+	const bar = document.querySelector<HTMLElement>("[data-feature-tabs]");
+	const tabs = new Map([...(bar?.querySelectorAll("a") ?? [])].map((a) => [a.hash.slice(1), a]));
+	const reading = new IntersectionObserver(
+		(entries) => {
+			for (const { target, isIntersecting } of entries) {
+				const tab = tabs.get(target.id);
+				if (!bar || !tab) continue;
+				if (!isIntersecting) {
+					tab.removeAttribute("aria-current");
+					continue;
+				}
+				tab.setAttribute("aria-current", "true");
+				bar.scrollTo({ left: tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2 });
+			}
+		},
+		// One line, a third of the way down: only one feature crosses it.
+		{ rootMargin: "-33% 0px -67% 0px" },
+	);
+	for (const feature of document.querySelectorAll("[data-feature]")) reading.observe(feature);
 
 	// Mockups loop only while they're on screen.
 	const motion = new IntersectionObserver((entries) => {

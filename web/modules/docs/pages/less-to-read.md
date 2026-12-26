@@ -6,7 +6,7 @@ nit puts the files worth reading first, and shows you only what changed since yo
 
 Lockfiles, generated code and changes that only reformat are set aside at the end of the file list, so they don't stand between you and the code. Settings → Diff says what is set aside and what is left out.
 
-![A pull request of 9,977 files, with 31 lines to read in 4 of them](/demos/large-changes)
+![The commit that made nit open source: 728 files, with the tests, docs and lockfiles set aside](/demos/large-changes)
 
 ## Viewed
 

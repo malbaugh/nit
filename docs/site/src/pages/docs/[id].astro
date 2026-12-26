@@ -1,5 +1,6 @@
 ---
 import { render } from "astro:content";
+import ByName from "@/components/demos/ByName.astro";
 import Docs from "@/layouts/Docs.astro";
 import { docHref, getPages, plain } from "@/lib/pages";
 
@@ -9,7 +10,9 @@ export async function getStaticPaths() {
 }
 
 const { page, previous, next } = Astro.props;
-const { Content, headings } = await render(page);
+const { headings } = await render(page);
+// The page's text and its animated examples, in turn: every second part is an example's name.
+const parts = (page.rendered?.html ?? "").split(/<div data-example="([\w-]+)"><\/div>/);
 const sections = headings.filter((h) => h.depth === 2).map((h) => ({ id: h.slug, title: h.text }));
 ---
 
@@ -18,8 +21,8 @@ const sections = headings.filter((h) => h.depth === 2).map((h) => ({ id: h.slug,
 		<p class="text-[13px] font-medium text-accent">{page.data.group}</p>
 		<h1 class="mt-2 text-[32px] leading-10 font-semibold tracking-[-0.02em] text-fg">{page.data.title}</h1>
 		<p class="mt-3 text-[17px] leading-7 text-muted" set:html={page.data.summary} />
-		<div class="prose mt-9">
-			<Content />
+		<div class="mt-9">
+			{parts.map((part, i) => (i % 2 ? <div class="my-7"><ByName name={part} /></div> : <div class="prose" set:html={part} />))}
 		</div>
 	</article>
 

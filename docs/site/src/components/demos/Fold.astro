@@ -1,0 +1,9 @@
+---
+// Lines a diff leaves out, with the function they end in.
+import { highlight, type Row } from "./code";
+import Icon from "./Icon.astro";
+
+const { way, scope, class: cls } = Astro.props as { way: "up" | "down" | "both"; scope?: Row; class?: string };
+---
+
+<div class:list={["fold", cls]}><Icon name={way === "both" ? "expand" : way} /><span><slot /> unmodified lines{scope && <code set:html={highlight(scope)} />}</span></div>

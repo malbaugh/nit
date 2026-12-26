@@ -1,0 +1,22 @@
+---
+// Lines of a diff, as nit draws them.
+import { highlight, type Row } from "./code";
+import Icon from "./Icon.astro";
+
+const { rows, hit } = Astro.props as { rows: Row[]; hit?: string };
+---
+
+{
+	rows.map((r) => (
+		<div class="row" data-k={r.k} data-at={r.at}>
+			{r.lit && <span class="lit when" data-at={r.lit} />}
+			<span class="no">{r.n}</span>
+			{r.cursor && (
+				<span class="plus when" data-at={r.cursor}>
+					<Icon name="plus" size={16} />
+				</span>
+			)}
+			<span class="src" set:html={highlight(r, hit)} />
+		</div>
+	))
+}

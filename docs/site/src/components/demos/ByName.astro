@@ -1,0 +1,27 @@
+---
+// An animated example by its feature's name, as the site's sections and the docs' pages ask for it.
+import Comments from "./Comments.astro";
+import Conflicts from "./Conflicts.astro";
+import Definitions from "./Definitions.astro";
+import Keyboard from "./Keyboard.astro";
+import LargeChanges from "./LargeChanges.astro";
+import Rereview from "./Rereview.astro";
+import Search from "./Search.astro";
+import TakeBack from "./TakeBack.astro";
+
+const DEMOS: Record<string, typeof Comments> = {
+	definitions: Definitions,
+	search: Search,
+	"large-changes": LargeChanges,
+	comments: Comments,
+	"re-review": Rereview,
+	conflicts: Conflicts,
+	keyboard: Keyboard,
+	"take-back": TakeBack,
+};
+const { name } = Astro.props as { name: string };
+const Example = DEMOS[name];
+if (!Example) throw new Error(`No animated example named ${name}. There are: ${Object.keys(DEMOS).join(", ")}`);
+---
+
+<Example />
