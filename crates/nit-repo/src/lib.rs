@@ -10,6 +10,7 @@ pub mod git;
 pub mod github;
 mod history;
 pub mod kept;
+pub mod lockfile;
 pub mod merge;
 pub mod packages;
 mod patch;

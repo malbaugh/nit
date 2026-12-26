@@ -2,16 +2,19 @@ import type { FileDiffMetadata } from "@pierre/diffs";
 import { type FileTreeRowDecoration, type GitStatus, preparePresortedFileTreeInput } from "@pierre/trees";
 import { FileTree, useFileTree, useFileTreeSearch } from "@pierre/trees/react";
 import { detectPlatform } from "@tanstack/react-hotkeys";
+import { useQueries } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 import { newsPaths } from "~/modules/ai/agent-news";
 import { IDraftsService, isWaiting } from "~/modules/comments/drafts-service";
+import { isLockfile, packageCounts } from "~/modules/diff/ui/LockfileChanges";
 import { stats } from "~/modules/review/lines";
 import { INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { IViewedService, listedOf } from "~/modules/review/viewed-service";
 import { scheduleAtNextFrame } from "~/shared/lib/async";
 import { api } from "~/shared/server/api";
-import { mergeCheck, ratingNow, useMergeCheck, useRating } from "~/shared/server/query";
+import { lockfileQuery, mergeCheck, queryClient, ratingNow, useMergeCheck, useRating } from "~/shared/server/query";
+import type { LockfileChanges } from "~/shared/server/types";
 import { fileLink, hostName } from "~/shared/services/host-links";
 import { IClipboardService, INotificationService } from "~/shared/services/notification-service";
 import type { ServiceAccessor } from "~/shared/state/service";
@@ -152,6 +155,7 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
       title: `${changedByAgent}Changed since you viewed it · +${add} −${del}${aiRead}`,
     };
   const width = countWidths(s.files);
+  const packages = packagesOf(s.rev, file);
   const parts = [
     ...(news ? [{ text: "●  ", color: "var(--accent)" }] : []),
     ...(conflict ? [{ text: "!  ", color: "var(--red)" }] : []),
@@ -170,9 +174,7 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
       : risk?.untested
         ? [{ text: "◌  ", color: "var(--orange)" }]
         : []),
-    { text: (add ? `+${shortCount(add)}` : "").padStart(width.add), color: "var(--count-add)" },
-    ...(width.add && width.del ? [{ text: " " }] : []),
-    { text: (del ? `−${shortCount(del)}` : "").padStart(width.del), color: "var(--count-del)" },
+    ...(packages ? packageParts(packages, width) : lineParts(add, del, width)),
   ];
   const title = [
     news ? "Your agent changed it" : "",
@@ -184,12 +186,43 @@ function decoration({ item }: { item: { path: string; kind: string } }): FileTre
     risk?.untested
       ? `${risk.untested} changed ${risk.untested === 1 ? "declaration" : "declarations"} no test uses`
       : "",
-    add || del ? `+${count(add)} −${count(del)}` : "",
+    packages ? `Packages: ${packageCounts(packages)}` : "",
+    add || del ? `+${count(add)} −${count(del)}${packages ? " lines" : ""}` : "",
     read ? `AI read it: ${read.note}` : unread ? "AI didn't say it read it" : "",
   ]
     .filter(Boolean)
     .join(" · ");
   return { text: parts.map((p) => p.text).join(""), parts, title };
+}
+
+/** A lockfile's packages, once read and if any changed; its rows show them in place of its line counts. */
+function packagesOf(rev: string, file: FileDiffMetadata) {
+  if (!isLockfile(file.name)) return null;
+  const changes = queryClient.getQueryData(lockfileQuery(rev, file.name, file.prevName).queryKey);
+  return changes && (changes.added.length || changes.removed.length || changes.updated.length) ? changes : null;
+}
+
+type Widths = { add: number; del: number };
+
+function lineParts(add: number, del: number, width: Widths) {
+  return [
+    { text: (add ? `+${shortCount(add)}` : "").padStart(width.add), color: "var(--count-add)" },
+    ...(width.add && width.del ? [{ text: " " }] : []),
+    { text: (del ? `−${shortCount(del)}` : "").padStart(width.del), color: "var(--count-del)" },
+  ];
+}
+
+/** Packages added, updated and removed, in the room the line counts take: "+3 ~1 −1". */
+function packageParts({ added, updated, removed }: LockfileChanges, width: Widths) {
+  const parts = [
+    { text: added.length ? `+${shortCount(added.length)}` : "", color: "var(--count-add)" },
+    { text: updated.length ? `~${shortCount(updated.length)}` : "", color: "var(--accent-ink)" },
+    { text: removed.length ? `−${shortCount(removed.length)}` : "", color: "var(--count-del)" },
+  ].filter((p) => p.text);
+  const spaced = parts.flatMap((p, i) => (i ? [{ text: " " }, p] : [p]));
+  const room = width.add + (width.add && width.del ? 1 : 0) + width.del;
+  const used = spaced.reduce((n, p) => n + p.text.length, 0);
+  return used < room ? [{ text: " ".repeat(room - used) }, ...spaced] : spaced;
 }
 
 /** The tree's marks for a viewed file and one changed since, drawn where the tree's sprite isn't. */
@@ -312,6 +345,15 @@ export function fileMenu(path: string, services: ServiceAccessor): MenuItem[] | 
 const fileOnScreen = (s: State) => (s.browse ? undefined : currentFileOf(s)?.name);
 
 /** The review's changed files as a tree (Pierre Trees). Selecting a file opens it. */
+/** Reads the lockfiles' packages for their rows; a key that changes when any of them comes in. */
+function usePackageCounts(files: FileDiffMetadata[]) {
+  const rev = useStore((s) => s.rev);
+  return useQueries({
+    queries: files.filter((f) => isLockfile(f.name)).map((f) => lockfileQuery(rev, f.name, f.prevName)),
+    combine: (results) => results.map((r) => (r.data ? packageCounts(r.data) : "")).join("|"),
+  });
+}
+
 export function ChangedTree() {
   const navigation = useService(INavigationService);
   const review = useService(IReviewService);
@@ -319,6 +361,7 @@ export function ChangedTree() {
   const files = useStoreSelector(store, (s) => s.files, isSameToTree);
   const current = useStore(fileOnScreen);
   const viewed = useStore((s) => s.viewed);
+  const packages = usePackageCounts(files);
   const changedSinceViewed = useStore((s) => s.changedSinceViewed);
   // Which files have drafts, not the drafts: typing in one replaces the list.
   const drafts = useStore((s) => s.drafts.map((d) => d.path).join("\n"));
@@ -435,7 +478,7 @@ export function ChangedTree() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: redraw when either changes
   useEffect(() => {
     model.setComposition(model.getComposition());
-  }, [model, viewed, changedSinceViewed, drafts, news, files, merge, coreview, rating]);
+  }, [model, viewed, changedSinceViewed, drafts, news, files, merge, coreview, rating, packages]);
 
   // Keyboard and palette moves select the file in the tree and keep it in view.
   // biome-ignore lint/correctness/useExhaustiveDependencies: files changing can re-add the path

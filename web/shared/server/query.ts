@@ -94,6 +94,10 @@ export const fileQuery = (rev: string, path: string, prev?: string) =>
 export const fileSizesQuery = (rev: string, path: string, prev?: string) =>
   queryOptions({ queryKey: ["sizes", rev, path, prev ?? ""], queryFn: () => api.fileSizes(path, prev), ...FIXED });
 
+/** What a lockfile's change does to its packages; null when its lines are shown instead. */
+export const lockfileQuery = (rev: string, path: string, prev?: string) =>
+  queryOptions({ queryKey: ["lockfile", rev, path, prev ?? ""], queryFn: () => api.lockfile(path, prev), ...FIXED });
+
 /** Every file of the repository, at one version of the review. */
 export const allFilesQuery = (rev: string) =>
   queryOptions({ queryKey: ["all-files", rev], queryFn: () => api.allFiles(), ...FIXED });

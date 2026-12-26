@@ -33,6 +33,7 @@ import type {
   KnownAgent,
   Lens,
   Location,
+  LockfileChanges,
   MergeCheck,
   OutsideSource,
   Prefs,
@@ -527,6 +528,8 @@ export const api = {
   /** How large a file is on each side, in bytes; null where it isn't. */
   fileSizes: (path: string, prev?: string) =>
     ask<{ old: number | null; new: number | null }>(`/api/sizes?${q({ path, prev: prev ?? "" })}`),
+  lockfile: (path: string, prev?: string) =>
+    ask<LockfileChanges | null>(`/api/lockfile?${q({ path, prev: prev ?? "" })}`),
   allFiles: () => ask<string[]>("/api/files/all"),
   /** `own`: the review's commits; false when it has none and these are the branch's latest. */
   commits: () => ask<{ own: boolean; commits: Commit[] }>("/api/commits"),

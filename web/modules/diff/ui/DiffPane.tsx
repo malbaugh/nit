@@ -10,7 +10,7 @@ import { FocusBar } from "~/modules/review/ui/Focus";
 import { StaleBar } from "~/modules/review/ui/StaleBar";
 import { IViewedService } from "~/modules/review/viewed-service";
 import { api } from "~/shared/server/api";
-import { tokenDiffQuery, useOutline } from "~/shared/server/query";
+import { lockfileQuery, tokenDiffQuery, useOutline } from "~/shared/server/query";
 import { ILayoutService } from "~/shared/services/layout-service";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useService } from "~/shared/state/service";
@@ -25,6 +25,7 @@ import { hasPixelDiff, isImage } from "../file-facts";
 import { DiffCode, useCodeScroller, useCopyPastScreen, useDragSelection, useQuietingClicks } from "./DiffCode";
 import { ChangeStepper, FileActions, FilePath } from "./FileHeaderParts";
 import { ImageDiff } from "./ImageDiff";
+import { isLockfile, LockfileChanges } from "./LockfileChanges";
 import { NoLines } from "./NoLines";
 import { SelectionBar } from "./SelectionBar";
 
@@ -109,6 +110,25 @@ function useShownDiff(file: FileDiffMetadata | null) {
   return { diff, isSince: false };
 }
 
+/**
+ * A lockfile's packages, shown in place of its lines until you ask for those: `shown` while they're
+ * read, so its thousands of lines never flash first. A file nit can't read shows its lines.
+ */
+function usePackages(file: FileDiffMetadata | null, isSince: boolean) {
+  const rev = useStore((s) => s.rev);
+  const [linesOf, setLinesOf] = useState<string | null>(null);
+  const isAsked = !!file && !isSince && isLockfile(file.name) && linesOf !== file.name;
+  const { data, isPending } = useQuery({
+    ...lockfileQuery(rev, file?.name ?? "", file?.prevName),
+    enabled: isAsked,
+  });
+  return {
+    shown: isAsked && (isPending || !!data),
+    changes: isAsked ? data : null,
+    showLines: () => setLinesOf(file?.name ?? null),
+  };
+}
+
 /** What the pane has to show for a file: a picture, lines, lines still on their way, or none on either side. */
 function contentOf(file: FileDiffMetadata, isSince: boolean, full: boolean): "image" | "lines" | "coming" | "lineless" {
   if (isImage(file.name)) return "image";
@@ -133,16 +153,17 @@ export function DiffPane() {
   useDragSelection();
   useCopyPastScreen();
   useQuietingClicks();
+  const packages = usePackages(file, isSince);
 
   if (!file || !diff) return null;
-  const content = contentOf(file, isSince, full);
+  const content = packages.shown ? "packages" : contentOf(file, isSince, full);
   return (
     <main className="@container/pane flex min-w-0 flex-1 flex-col bg-page">
       <DiffHeader
         file={file}
         counted={isSince ? diff : file}
         full={full}
-        hasLines={content !== "image" && content !== "lineless"}
+        hasLines={content !== "image" && content !== "lineless" && content !== "packages"}
       />
       <FindingsBar />
       {/* Focus mode keeps the code to a column a line can be read across. Its own layer: the minimap in it
@@ -150,7 +171,13 @@ export function DiffPane() {
       <div
         className={`relative isolate min-h-0 flex-1 ${focus ? "mx-auto w-full max-w-[60rem] shadow-hairline-x" : ""}`}
       >
-        {content === "image" ? (
+        {content === "packages" ? (
+          packages.changes ? (
+            <LockfileChanges key={file.name} file={file} changes={packages.changes} onShowLines={packages.showLines} />
+          ) : (
+            <div className="h-full bg-page" />
+          )
+        ) : content === "image" ? (
           <div className="h-full overflow-auto overscroll-none" data-diff-scroll="">
             <ImageDiff file={file} layout={style} diff={imageDiff} />
           </div>

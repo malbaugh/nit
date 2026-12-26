@@ -68,6 +68,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/file", get(review::file))
         .route("/api/image", get(review::image))
         .route("/api/sizes", get(review::sizes))
+        .route("/api/lockfile", get(review::lockfile))
         .route("/api/image-diff", get(review::image_diff))
         .route("/api/drafts", put(drafts::save_draft))
         .route("/api/drafts/{id}", delete(drafts::delete_draft))

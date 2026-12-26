@@ -742,6 +742,29 @@ pub(super) async fn sizes(State(s): State<Shared>, Query(query): Q) -> ApiResult
     ok(json!({"old": size(old), "new": size(new)}))
 }
 
+/// What a lockfile's change does to its packages, both sides read as `sizes` reads them. Null
+/// when nit doesn't read the file, or a side doesn't parse: its lines are shown instead.
+pub(super) async fn lockfile(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    let path = q(&query, "path");
+    let prev = Some(q(&query, "prev"))
+        .filter(|p| !p.is_empty())
+        .unwrap_or(path);
+    if !s.valid_path(path) || !s.valid_path(prev) {
+        return Err(fail(400, "invalid path"));
+    }
+    if !nit_repo::lockfile::is_lockfile(path) {
+        return ok(json!(null));
+    }
+    let (old, new) = tokio::try_join!(side_bytes(&s, true, prev), side_bytes(&s, false, path))?;
+    let path = path.to_owned();
+    let changes = tokio::task::spawn_blocking(move || {
+        nit_repo::lockfile::changes(&path, old.as_deref(), new.as_deref())
+    })
+    .await
+    .map_err(|e| fail(500, e.to_string()))?;
+    ok(json!(changes))
+}
+
 pub(super) async fn image(State(s): State<Shared>, Query(query): Q) -> ApiResult {
     let path = q(&query, "path");
     let Some(kind) = image_type(path).filter(|_| s.valid_path(path)) else {

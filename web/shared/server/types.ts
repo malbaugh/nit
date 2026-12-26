@@ -852,3 +852,15 @@ export type TokenDiff = {
   /** Blocks that moved from one place in the file to another. */
   moves: Move[];
 };
+
+/**
+ * `/api/lockfile`: what a lockfile's change does to the packages it pins (`repo/lockfile.rs`).
+ * `updated`: the versions a package no longer has, and the ones it now has.
+ */
+export type LockfileChanges = {
+  added: { name: string; versions: string[] }[];
+  removed: { name: string; versions: string[] }[];
+  updated: { name: string; from: string[]; to: string[] }[];
+  /** Packages at the same versions on both sides. */
+  same: number;
+};
