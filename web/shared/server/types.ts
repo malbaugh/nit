@@ -1,3 +1,5 @@
+import type { PluginRun } from "./answers";
+
 export type Side = "additions" | "deletions";
 
 /** Why Claude proposed a comment: what it checked, and the rule it relies on. */
@@ -669,6 +671,8 @@ export type Job = {
 /** The live stream while the agent works. */
 export type AgentEvent =
   | { type: "run"; run: AgentRun }
+  /** A plugin's command started, said what it's doing, or ended. */
+  | { type: "plugin"; run: PluginRun }
   | { type: "job"; job: Job }
   | { type: "delta"; text: string }
   | { type: "text"; text: string }

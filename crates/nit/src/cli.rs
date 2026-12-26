@@ -8,6 +8,7 @@ use crate::app::help::COMMANDS;
 use nit_app::term::NitError;
 
 #[derive(Debug, Parser)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a flag nit takes")]
 #[command(
     name = "nit",
     disable_help_flag = true,
@@ -23,6 +24,10 @@ struct Args {
     /// Keep this terminal: the server's log, and keys to open, restart or leave.
     #[arg(long)]
     attach: bool,
+    /// As --attach, and the server says more while you watch: each plugin's lines and effects,
+    /// and the page's spans, with the trace that ties them together.
+    #[arg(long)]
+    debug: bool,
     /// A branch, a commit or a pull request: 2234, #2234 or its URL.
     target: Vec<String>,
     #[command(subcommand)]
@@ -140,6 +145,7 @@ pub enum Cli {
     Review {
         target: Option<String>,
         attach: bool,
+        debug: bool,
     },
     Status,
     Update,
@@ -267,7 +273,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, NitError> {
         }
         None => Cli::Review {
             target: parsed.target.into_iter().next(),
-            attach: parsed.attach,
+            attach: parsed.attach || parsed.debug,
+            debug: parsed.debug,
         },
     })
 }
@@ -357,6 +364,7 @@ mod tests {
         let review = |target: Option<&str>, attach| Cli::Review {
             target: target.map(str::to_owned),
             attach,
+            debug: false,
         };
         assert_eq!(cli(&[]), Ok(review(None, false)));
         assert_eq!(cli(&["main"]), Ok(review(Some("main"), false)));
@@ -367,6 +375,16 @@ mod tests {
         );
         assert_eq!(cli(&["--attach"]), Ok(review(None, true)));
         assert_eq!(cli(&["main", "--attach"]), Ok(review(Some("main"), true)));
+        let debugging = Cli::Review {
+            target: Some("main".into()),
+            attach: true,
+            debug: true,
+        };
+        assert_eq!(
+            cli(&["main", "--debug"]),
+            Ok(debugging),
+            "--debug keeps the terminal, as --attach does"
+        );
         assert_eq!(
             cli(&["a", "b"]),
             Err("nit takes one thing to review".into())

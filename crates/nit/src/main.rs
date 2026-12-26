@@ -68,7 +68,7 @@ async fn run(asked: cli::Cli) -> anyhow::Result<()> {
         cli::Cli::Acp { .. } if typed => cli::Cli::Help(Some("acp")),
         asked => asked,
     };
-    let (target, attach) = match asked {
+    let (target, attach, debug) = match asked {
         cli::Cli::Help(command) => {
             println!("{}", app::help::text(VERSION, command));
             return Ok(());
@@ -130,8 +130,12 @@ async fn run(asked: cli::Cli) -> anyhow::Result<()> {
         // Run from `main`, before there was a runtime.
         #[cfg(target_os = "macos")]
         cli::Cli::MenuBar { .. } => return Ok(()),
-        cli::Cli::Review { target, attach } => (target, attach),
+        cli::Cli::Review {
+            target,
+            attach,
+            debug,
+        } => (target, attach, debug),
     };
     term::header(VERSION);
-    client::review(target, attach).await
+    client::review(target, attach, debug).await
 }

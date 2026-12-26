@@ -1,0 +1,23 @@
+[package]
+name = "nit-plugins"
+description = "Plugins: Luau files in your config folder that add commands to nit, each run in its own VM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nit-app.workspace = true
+# Luau, built into nit: its sandbox, memory limit and interrupt keep a plugin in its place. MIT.
+mlua = { version = "0.12.3", features = ["luau", "async", "vendored"] }
+tokio = { workspace = true, features = ["rt"] }
+serde.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+
+[lints]
+workspace = true

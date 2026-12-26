@@ -81,6 +81,7 @@ export { PencilSimpleIcon as EditPencil } from "@phosphor-icons/react/dist/csr/P
 export { PlugIcon as PlugTypeA } from "@phosphor-icons/react/dist/csr/Plug";
 export { PlugsIcon as Plugs } from "@phosphor-icons/react/dist/csr/Plugs";
 export { PlugsConnectedIcon as PlugsConnected } from "@phosphor-icons/react/dist/csr/PlugsConnected";
+export { PuzzlePieceIcon as PuzzlePiece } from "@phosphor-icons/react/dist/csr/PuzzlePiece";
 export { QuestionIcon as Help } from "@phosphor-icons/react/dist/csr/Question";
 export { QuotesIcon as Quote } from "@phosphor-icons/react/dist/csr/Quotes";
 export { SealCheckIcon as BadgeCheck } from "@phosphor-icons/react/dist/csr/SealCheck";

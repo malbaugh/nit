@@ -19,6 +19,7 @@ nit-code.workspace = true
 nit-ai.workspace = true
 nit-agents.workspace = true
 nit-lsp.workspace = true
+nit-plugins.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "fs", "signal", "net", "io-std"] }
 serde.workspace = true
 serde_json.workspace = true

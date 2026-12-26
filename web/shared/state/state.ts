@@ -2,6 +2,7 @@ import type { FileDiffMetadata } from "@pierre/diffs";
 import type { AgentNews, AnswerAt } from "~/modules/ai/agent-news";
 import type { Problem } from "~/modules/report/report";
 import type { LoadStep } from "../lib/work";
+import type { PluginRun } from "../server/answers";
 import type {
   AgentEvent,
   AgentRun,
@@ -206,6 +207,8 @@ export type State = {
   reviewAt: "questions" | null;
   /** Claude's co-review or question in progress, or the last one. */
   job: Job | null;
+  /** Each plugin's command running now, or the one that failed and why, by plugin. */
+  pluginRuns: Record<string, PluginRun>;
   /** The lines an "Ask Claude" box is open on, before (or between) questions. */
   /** The ask box's lines; `thread` shows that conversation (one reopened from the list). */
   asking: { path: string; side: Side; start: number; end: number; thread?: string } | null;
@@ -293,6 +296,7 @@ const initialState: State = {
   fileScope: null,
   reviewAt: null,
   job: null,
+  pluginRuns: {},
   asking: null,
   view: "review",
   changesOf: null,

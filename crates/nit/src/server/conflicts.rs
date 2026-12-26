@@ -5,7 +5,8 @@ use std::collections::HashSet;
 
 use axum::extract::{Query, State};
 use axum::response::IntoResponse;
-use axum::Json;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use nit_core::Chunk;
 use serde_json::{json, Value};
 
@@ -22,6 +23,22 @@ fn regions(chunks: &[Chunk]) -> usize {
         .iter()
         .filter(|c| matches!(c, Chunk::Conflict { .. }))
         .count()
+}
+
+/// What is unmerged, one path's sides, and the writes that settle a path or start it over.
+pub(super) fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/api/conflicts", get(conflicts))
+        .route("/api/conflicts/file", get(file))
+        .route("/api/conflicts/picture", get(picture))
+        .route("/api/conflicts/resolve", post(resolve))
+        .route("/api/conflicts/start-over", post(start_over))
+        .route("/api/conflicts/generated", post(generated_file))
+        .route("/api/conflicts/check", post(check))
+        .route("/api/conflicts/staged", get(staged))
+        .route("/api/conflicts/stage", post(stage))
+        .route("/api/conflicts/merge", post(start_merge))
+        .route("/api/conflicts/abort", post(abort_merge))
 }
 
 /// Which of `paths` a tool writes, by the review's own answer: .gitattributes, the reader's

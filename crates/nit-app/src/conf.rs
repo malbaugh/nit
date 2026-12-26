@@ -713,7 +713,9 @@ fn is_key(k: &str) -> bool {
 fn extra(path: &[String], value: &Value) -> Result<(), String> {
     match path {
         [keys, action] if keys == "keys" => {
-            if !ACTIONS.is_empty() && !ACTIONS.contains(action.as_str()) {
+            // `linear.open`: a plugin's command, which only the plugin can vouch for.
+            let plugin_command = action.contains('.');
+            if !plugin_command && !ACTIONS.is_empty() && !ACTIONS.contains(action.as_str()) {
                 return Err(format!("there's no action \"{action}\""));
             }
             for k in value.as_array().into_iter().flatten() {

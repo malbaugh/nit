@@ -620,6 +620,71 @@ pub enum LiveEvent {
         body: String,
         to: String,
     },
+    /// A plugin's command started from this page: how it is going, then how it ended.
+    Plugin {
+        run: PluginRun,
+    },
+}
+
+/// One run of a plugin's command, as the status bar shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRun {
+    pub id: String,
+    /// The plugin's name, as its folder and its spec say it: `linear`.
+    pub plugin: String,
+    /// The plugin as a person reads it: `Linear`.
+    pub label: String,
+    /// The command's id (`linear.open`) and its title.
+    pub command: String,
+    pub title: String,
+    pub state: PluginRunState,
+    pub started_at: i64,
+    /// The trace the run is part of (W3C, 32 hex digits): the page's span for it, and every line
+    /// the run wrote in the plugin's log.
+    pub trace_id: String,
+    /// What the command said it's doing (`ctx:progress`), while it runs.
+    pub progress: Option<String>,
+    /// Why it couldn't do it, when `state` is `failed`.
+    pub fault: Option<PluginFault>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginRunState {
+    Running,
+    Done,
+    Failed,
+    /// You moved on or the review closed: nothing is shown.
+    Cancelled,
+}
+
+/// What went wrong, in the kinds nit shows the same way for every plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFault {
+    pub kind: PluginFaultKind,
+    /// The plugin's own words, or the error Lua gave.
+    pub message: String,
+    /// `rate_limited`: when to try again, in ms since the epoch.
+    pub retry_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginFaultKind {
+    Forbidden,
+    NotFound,
+    RateLimited,
+    Offline,
+    Unavailable,
+    /// The plugin's bug: it asked for something nit refuses, or it failed in Lua.
+    Invalid,
+    Failed,
+    /// It ran past its time limit.
+    TooLong,
+    /// It failed three times in a minute, so nit turned it off.
+    Stopped,
 }
 
 /// A number as JavaScript prints it: `14`, not `14.0`.

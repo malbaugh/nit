@@ -150,7 +150,7 @@ function heldIn(e: KeyboardEvent): Modifier[] {
   return MODIFIERS.filter((m) => down[m]);
 }
 
-const GROUPS = ["Review", "Navigate", "View", "Merge conflicts"] as const;
+const GROUPS = ["Review", "Navigate", "View", "Merge conflicts", "Plugins"] as const;
 
 const COLUMNS = "columns-2 gap-10 max-md:columns-1";
 

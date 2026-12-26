@@ -5,7 +5,7 @@ import { Emitter } from "../lib/event";
 import { noop } from "../lib/lifecycle";
 import type { LoadEvent } from "../lib/work";
 import type { EditorThemeFile } from "../services/editor-themes";
-import { isUnreachable, PostResult, Refused, rememberAsked, Unsure } from "./answers";
+import { isUnreachable, PluginRunStarted, PostResult, Refused, rememberAsked, Unsure } from "./answers";
 import { questions } from "./questions";
 import type {
   AgentChoices,
@@ -292,6 +292,42 @@ const q = (params: Record<string, string | number | undefined>) =>
 
 export type At = { path: string; side: Side; line: number };
 
+/** A plugin as `/api/plugins` lists it. */
+export type PluginInfo = {
+  name: string;
+  label: string;
+  version: string;
+  description: string;
+  /** off: it failed too often; broken: its plugin.lua can't be read (`error` says why). */
+  state: "on" | "off" | "broken";
+  error: string | null;
+  /** Commands left out of its spec, and why. */
+  problems: string[];
+  commands: { id: string; title: string; keys: string[]; when: "review" | "global" }[];
+};
+
+export type PluginLogLine = {
+  at: number;
+  level: "info" | "warn" | "error";
+  command: string | null;
+  /** The run that wrote it, and that run's trace. */
+  run: string | null;
+  trace: string | null;
+  text: string;
+};
+
+/** A span of the page's Effect code, as it ended. */
+export type FinishedSpan = {
+  name: string;
+  traceId: string;
+  spanId: string;
+  parentSpanId: string | null;
+  durationMs: number;
+  /** Why it failed, when it did. */
+  failure: string | null;
+  attributes: Record<string, unknown>;
+};
+
 /** A review nit remembers, as the Launchpad lists it. */
 export type RecentReview = {
   id: string;
@@ -524,6 +560,20 @@ export const api = {
   postReview: (event: ReviewEvent, summary: string, ids: string[], single = false) =>
     change("/api/github/review", { event, summary, ids, single }, PostResult),
   resolveThread: (id: string, resolved: boolean) => call("POST", `/api/github/threads/${id}/resolve`, { resolved }),
+
+  /** Your plugins and their commands. */
+  plugins: () => call<{ plugins: PluginInfo[] }>("GET", "/api/plugins"),
+  /**
+   * Starts a plugin's command: the run at once, how it goes on the live connection. `traceparent`
+   * (W3C) is the page's span for it: the run, and every line it logs, join that trace.
+   */
+  runPlugin: (command: string, traceparent?: string) =>
+    change("/api/plugins/run", { command, traceparent }, PluginRunStarted),
+  /** The page's spans as they end: `nit --debug` prints them. Says whether it's watching. */
+  reportSpans: (spans: FinishedSpan[]) => call<{ debug: boolean }>("POST", "/api/plugins/spans", { spans }),
+  pluginLog: (name: string) => call<{ lines: PluginLogLine[] }>("GET", `/api/plugins/${encodeURIComponent(name)}/log`),
+  /** Turns a plugin that failed too often back on. */
+  turnPluginOn: (name: string) => call<{ on: boolean }>("POST", `/api/plugins/${encodeURIComponent(name)}/on`, {}),
 
   symbols: (path: string, prev?: string, includeOld = true) =>
     ask<{ new: Sym[] | null; old: Sym[] | null }>(`/api/symbols?${q({ path, prev, old: includeOld ? undefined : 0 })}`),

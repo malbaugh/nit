@@ -7,8 +7,8 @@ import { createServiceId, type ServiceAccessor, useEvent, useService } from "../
 export type Action = {
   id: string;
   label: string;
-  /** `Merge conflicts`: the merge view's own, listed apart so they don't stand before a review's. */
-  group: "Review" | "Navigate" | "View" | "Merge conflicts";
+  /** `Merge conflicts`: the merge view's own, listed apart so they don't stand before a review's. `Plugins`: your plugins' commands. */
+  group: "Review" | "Navigate" | "View" | "Merge conflicts" | "Plugins";
   /** Shown in the palette and tooltips; also what the keyboard matches. */
   keys: string[];
   icon: ReactNode;

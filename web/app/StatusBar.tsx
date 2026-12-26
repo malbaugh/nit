@@ -4,6 +4,7 @@ import { CoReviewStatus } from "~/modules/ai/ui/CoReviewCard";
 import { ago } from "~/modules/comments/review";
 import { MergeChip } from "~/modules/files/ui/MergeChip";
 import { useOpenOther } from "~/modules/launchpad/ui/StartList";
+import { PluginStatus } from "~/modules/plugins/ui/PluginStatus";
 import { onPullRequest } from "~/modules/pull-request/review-post-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { RatingButton } from "~/modules/review/ui/RatingView";
@@ -46,6 +47,7 @@ export function StatusBar() {
       </div>
       <div className="flex min-w-0 flex-1 items-center overflow-hidden">{inFile ? <LineHistory /> : null}</div>
       <div className="flex shrink-0 items-center">
+        <PluginStatus />
         <Running />
         <CoReviewStatus />
         <Agent />

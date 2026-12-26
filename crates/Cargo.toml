@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["nit-core", "nit-agents", "nit-lsp", "nit-providers", "nit-app", "nit-repo", "nit-code", "nit-ai", "nit"]
+members = ["nit-core", "nit-agents", "nit-lsp", "nit-providers", "nit-app", "nit-repo", "nit-code", "nit-ai", "nit-plugins", "nit"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,6 +18,7 @@ nit-repo = { path = "nit-repo" }
 nit-code = { path = "nit-code" }
 nit-ai = { path = "nit-ai" }
 nit-providers = { path = "nit-providers" }
+nit-plugins = { path = "nit-plugins" }
 tree-sitter = "0.25"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-javascript = "0.25.0"

@@ -171,7 +171,7 @@ fn last_lines(n: usize) -> Option<String> {
 /// (`NIT_NO_OPEN=1`), in an SSH session (a browser there opens on the wrong machine), no opener,
 /// or the opener failed. An opener still running after two seconds (xdg-open waiting on a
 /// browser it started) counts as opened.
-async fn open_browser(url: &str) -> bool {
+pub(crate) async fn open_browser(url: &str) -> bool {
     let remote = ["SSH_CONNECTION", "SSH_TTY"]
         .iter()
         .any(|v| std::env::var_os(v).is_some());
@@ -211,7 +211,7 @@ fn print_link(link: &str) {
 ///
 /// # Errors
 /// Explained, when the review can't be opened.
-pub async fn review(target: Option<String>, attach: bool) -> anyhow::Result<()> {
+pub async fn review(target: Option<String>, attach: bool, debug: bool) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
     // Said here, before any server starts for nothing.
     if nit_repo::git::repo_root(&cwd).await.is_none() {
@@ -299,7 +299,7 @@ pub async fn review(target: Option<String>, attach: bool) -> anyhow::Result<()> 
         );
     }
     if attach {
-        return attach_to(&cwd, target).await;
+        return attach_to(&cwd, target, debug).await;
     }
     term::print(&c::dim(
         "  nit keeps serving in the background. nit --attach shows its log, nit stop stops it.",
@@ -937,8 +937,9 @@ async fn answered(request: &Value) -> anyhow::Result<Value> {
 }
 
 /// Keeps this terminal: the daemon's log as it's written, and `o` to open the review again, `r`
-/// to restart the daemon (the tab reconnects), `q` to leave it running.
-async fn attach_to(cwd: &Path, target: Option<String>) -> anyhow::Result<()> {
+/// to restart the daemon (the tab reconnects), `q` to leave it running. With `debug` the daemon
+/// says more while this terminal watches (`nit --debug`), and stops when it leaves.
+async fn attach_to(cwd: &Path, target: Option<String>, debug: bool) -> anyhow::Result<()> {
     let (keys, mut pressed) = tokio::sync::mpsc::unbounded_channel::<char>();
     let key = |key: char, label: &'static str| {
         let keys = keys.clone();
@@ -953,12 +954,9 @@ async fn attach_to(cwd: &Path, target: Option<String>) -> anyhow::Result<()> {
     term::keys(vec![
         key('o', "open"),
         key('r', "restart"),
-        term::Key {
-            key: 'q',
-            label: "leave it running",
-            run: Box::new(|| term::exit(0)),
-        },
+        key('q', "leave it running"),
     ]);
+    set_debug(debug).await;
     tokio::spawn(follow(true));
     loop {
         tokio::select! {
@@ -974,12 +972,34 @@ async fn attach_to(cwd: &Path, target: Option<String>) -> anyhow::Result<()> {
                     restart().await?;
                     // Open again, so the tab's next request finds it ready.
                     again(cwd, target.as_deref()).await?;
+                    // A new server starts quiet.
+                    set_debug(debug).await;
                 }
+                'q' => leave(debug).await,
                 _ => {}
             },
-            _ = tokio::signal::ctrl_c() => term::exit(0),
+            _ = tokio::signal::ctrl_c() => leave(debug).await,
         }
     }
+}
+
+/// Has the daemon say more for `nit --debug`, or stop. A daemon that doesn't answer has nothing to stop.
+async fn set_debug(on: bool) {
+    if on || DEBUGGING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        DEBUGGING.store(on, std::sync::atomic::Ordering::SeqCst);
+        let _ = ask(&json!({"cmd": "debug", "on": on})).await;
+    }
+}
+
+/// Whether this terminal turned the daemon's debug output on.
+static DEBUGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Leaves the daemon running, quiet again if this terminal made it talk.
+async fn leave(debug: bool) -> ! {
+    if debug {
+        set_debug(false).await;
+    }
+    term::exit(0)
 }
 
 /// Prints the log as it grows; from its end when `from_end`, else all of it first.

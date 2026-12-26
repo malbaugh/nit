@@ -1,5 +1,5 @@
 import { Children, type HTMLAttributes, type ReactNode, useEffect, useState } from "react";
-import { disposableInterval } from "~/shared/lib/async";
+import { disposableInterval, disposableTimeout } from "~/shared/lib/async";
 import { NavArrowRight } from "./icons";
 
 /** Work under way, where there is room for 12px. */
@@ -57,6 +57,18 @@ export function Elapsed({ since, className = "" }: { since: number; className?: 
       {Math.floor(s / 60)}:{String(s % 60).padStart(2, "0")}
     </span>
   );
+}
+
+/** Whether the time `ms` has come, turning true when it does: work quicker than a moment shows nothing. */
+export function useAfter(ms: number) {
+  const [, wake] = useState(0);
+  useEffect(() => {
+    const wait = ms - Date.now();
+    if (wait <= 0) return;
+    const timer = disposableTimeout(() => wake((n) => n + 1), wait);
+    return () => timer.dispose();
+  }, [ms]);
+  return Date.now() >= ms;
 }
 
 /** A small ring that fills as files are marked viewed. */

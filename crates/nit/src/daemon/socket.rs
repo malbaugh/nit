@@ -79,6 +79,11 @@ async fn answer(d: &Arc<Daemon>, request: &Value) -> Value {
             json!({"reviews": reviews, "port": d.port, "pid": std::process::id(), "service": d.service()})
         }
         Some("stop") => json!({"ok": true}),
+        // `nit --debug`: on while a terminal watches.
+        Some("debug") => {
+            d.plugins.set_debug(request["on"] == true);
+            json!({"ok": true})
+        }
         _ => json!({"error": {"title": "nit's server didn't understand the request"}}),
     }
 }

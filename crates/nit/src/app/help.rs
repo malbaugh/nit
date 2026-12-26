@@ -57,6 +57,10 @@ const TOP: &[L] = &[
         "nit --attach",
         "also keep this terminal on the server's log",
     ),
+    Row(
+        "nit --debug",
+        "as --attach, with plugins' lines, effects and traces",
+    ),
     H("Server", "one in the background serves every review"),
     Row("nit status", "version, sign-ins and the reviews open now"),
     Row("nit stop", "stop it, with every agent and language server"),

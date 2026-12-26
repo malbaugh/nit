@@ -30,6 +30,8 @@ export const dayAndTime = said("en", { dateStyle: "medium", timeStyle: "short" }
 export const dayOf = said(LOCALE, { day: "numeric", month: "short", year: "numeric" });
 /** 25/12/2026, in your own order. */
 export const shortDayOf = said(LOCALE, {});
+/** A time of day to the minute: when something may be tried again. */
+export const timeOfDay = said(LOCALE, { hour: "numeric", minute: "2-digit" });
 /** A time of day to the second: a check made twice in a minute reads as two. */
 export const clockOf = said(LOCALE, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 

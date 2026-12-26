@@ -2,8 +2,8 @@
 // your keychain, your GitHub sign-in or your git config: every folder is a new temporary one.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -49,6 +49,10 @@ export interface Nit {
    * and lands on it: it works once, within two minutes.
    */
   review(repo: Repo, base?: string): string;
+  /** Has its server say more, as `nit --debug` does while it watches, or stop. */
+  debug(on: boolean): Promise<void>;
+  /** What its server has logged so far, colours taken out. */
+  log(): string;
   stop(): void;
 }
 
@@ -114,6 +118,19 @@ export async function startNit(github: string): Promise<Nit> {
       if (!link) throw new Error(`nit opened no review:\n${said}`);
       return link;
     },
+    debug: (on) =>
+      new Promise((done, failed) => {
+        const socket = createConnection(join(home, "data", "daemon.sock"), () =>
+          socket.write(`${JSON.stringify({ cmd: "debug", on })}\n`),
+        );
+        socket.once("data", () => {
+          socket.end();
+          done();
+        });
+        socket.once("error", failed);
+      }),
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the escape that starts a colour
+    log: () => readFileSync(join(home, "data", "nit.log"), "utf8").replace(/\x1b\[[0-9;]*m/g, ""),
     stop() {
       try {
         nit(home, ["stop"]);

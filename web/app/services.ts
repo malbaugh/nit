@@ -5,6 +5,7 @@ import { actions } from "~/modules/commands/actions";
 import { browserDraftBackups } from "~/modules/comments/draft-saver";
 import { DraftsService, IDraftsService } from "~/modules/comments/drafts-service";
 import { ISuggestionService, SuggestionService } from "~/modules/comments/suggestion-service";
+import { IPluginsService, PluginsService } from "~/modules/plugins/plugins-service";
 import { GitHubService, IGitHubService } from "~/modules/pull-request/github-service";
 import { browserSummaryStore, IReviewPostService, ReviewPostService } from "~/modules/pull-request/review-post-service";
 import { BaseService, IBaseService } from "~/modules/review/base-service";
@@ -120,6 +121,9 @@ export function createServices(): ServiceCollection {
     IJobService,
     new JobService(store, api, notifications, review, drafts, navigation, license, preferences),
   );
+  const actionRegistry = services.set(IActionRegistry, new ActionRegistry());
+  actionRegistry.registerActions(actions);
+  const plugins = services.set(IPluginsService, new PluginsService(store, api, actionRegistry));
   services.set(
     ILiveService,
     new LiveService(
@@ -135,7 +139,10 @@ export function createServices(): ServiceCollection {
           agent.catchUp();
           jobs.catchUp();
         },
-        handleEvent: (event) => (event.type === "job" || event.type === "delta" ? jobs : agent).handleEvent(event),
+        handleEvent: (event) =>
+          event.type === "plugin"
+            ? plugins.handleEvent(event.run)
+            : (event.type === "job" || event.type === "delta" ? jobs : agent).handleEvent(event),
       },
       browserLiveEnvironment(`ws://${location.host}${base}/api/live`),
       viewed,
@@ -157,8 +164,6 @@ export function createServices(): ServiceCollection {
       (element, path, col) => !!packageOf(element, path, col),
     ),
   );
-  const actionRegistry = services.set(IActionRegistry, new ActionRegistry());
-  actionRegistry.registerActions(actions);
   const keybindings = services.set(
     IKeybindingService,
     new KeybindingService(
@@ -170,5 +175,7 @@ export function createServices(): ServiceCollection {
   );
   // Your keys are read through a review's server; the Launchpad keeps the defaults.
   if (base) keybindings.loadBindings().catch(noop);
+  // Plugins run on a review's server too.
+  if (base) plugins.load().catch(noop);
   return services;
 }

@@ -279,6 +279,24 @@ pub struct Daemon {
     waiting: tokio::sync::Mutex<Option<(Instant, Value)>>,
     /// Every notification nit shows on your device goes through it (`notify.rs`).
     pub notifier: notify::Notifier,
+    /// Your plugins (`~/.config/nit/plugins`), shared by every review.
+    pub plugins: Arc<nit_plugins::Plugins>,
+}
+
+/// Your plugins. A command's `ctx:open_url` opens the browser as `nit` does, on this runtime: a
+/// plugin's own thread has no process driver.
+fn plugins() -> Arc<nit_plugins::Plugins> {
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    nit_plugins::Plugins::new(
+        nit_plugins::Plugins::dir_for_user(),
+        nit_plugins::Limits::default(),
+        move |url| {
+            if let Some(runtime) = &runtime {
+                runtime.spawn(async move { crate::client::open_browser(&url).await });
+            }
+        },
+        |line| term::log(&term::color::dim(line), &[]),
+    )
 }
 
 /// The daemon of this process, once it serves: what a review's own tasks (its poller, its AI
@@ -357,6 +375,7 @@ impl Daemon {
                     );
                 }),
             ),
+            plugins: plugins(),
         })
     }
 
@@ -521,6 +540,7 @@ impl Daemon {
         };
         lock(&self.reviews).insert(open.spec.id.clone(), open.clone());
         Self::notify_ai_of(&open);
+        Self::cancel_plugins_on_close(&open);
         Ok(open)
     }
 
@@ -571,6 +591,7 @@ impl Daemon {
             live,
         ));
         let _ = state.port.set(self.port);
+        let _ = state.plugins.set(Arc::clone(&self.plugins));
         state
             .pr_review
             .store(spec.title.is_some(), std::sync::atomic::Ordering::SeqCst);
@@ -580,6 +601,19 @@ impl Daemon {
         );
         *lock(&state.opened_head) = git::out(&root, ["rev-parse", "HEAD"]).await;
         Ok((state, spec))
+    }
+
+    /// Stops the plugin commands this review's pages started, once it closes.
+    fn cancel_plugins_on_close(open: &Open) {
+        let Some(plugins) = open.state.plugins.get().cloned() else {
+            return;
+        };
+        let mut stopping = open.state.stopping.subscribe();
+        let id = open.state.id.clone();
+        tokio::spawn(async move {
+            let _ = stopping.wait_for(|stopped| *stopped).await;
+            plugins.cancel_review(&id);
+        });
     }
 
     /// Notifies you when an AI job or apply run of this review ends: its live events, heard for

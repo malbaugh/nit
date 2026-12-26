@@ -434,3 +434,17 @@ fn saves_from_two_nits_at_once_are_all_kept() {
         }
     }
 }
+
+#[test]
+fn a_key_can_bind_a_plugin_command_but_not_a_missing_action() {
+    let keys = |action: &str| extra(&["keys".into(), action.into()], &json!(["g l"]));
+    assert_eq!(
+        keys("linear.open"),
+        Ok(()),
+        "a plugin's command, which nit can't list ahead"
+    );
+    assert_eq!(
+        keys("no-such-action"),
+        Err("there's no action \"no-such-action\"".into())
+    );
+}

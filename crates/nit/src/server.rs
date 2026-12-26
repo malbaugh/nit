@@ -17,6 +17,7 @@ mod live;
 pub mod marks;
 mod page;
 pub mod people;
+mod plugins;
 mod rating;
 mod review;
 pub mod servers;
@@ -91,17 +92,6 @@ pub fn router(state: Shared) -> Router {
         .route("/api/impact", get(code::impact))
         .route("/api/rating", get(rating::rating))
         .route("/api/merge", get(code::merge))
-        .route("/api/conflicts", get(conflicts::conflicts))
-        .route("/api/conflicts/file", get(conflicts::file))
-        .route("/api/conflicts/picture", get(conflicts::picture))
-        .route("/api/conflicts/resolve", post(conflicts::resolve))
-        .route("/api/conflicts/start-over", post(conflicts::start_over))
-        .route("/api/conflicts/generated", post(conflicts::generated_file))
-        .route("/api/conflicts/check", post(conflicts::check))
-        .route("/api/conflicts/staged", get(conflicts::staged))
-        .route("/api/conflicts/stage", post(conflicts::stage))
-        .route("/api/conflicts/merge", post(conflicts::start_merge))
-        .route("/api/conflicts/abort", post(conflicts::abort_merge))
         .route("/api/identifiers", get(code::identifiers))
         .route("/api/definition", get(code::definition))
         .route("/api/references", get(code::references))
@@ -154,7 +144,9 @@ pub fn router(state: Shared) -> Router {
         .route("/api/ai/runs", get(settings::ai_runs))
         .route("/api/viewed", post(review::set_viewed))
         .merge(agent::routes())
+        .merge(conflicts::routes())
         .merge(people::routes())
+        .merge(plugins::routes())
         .fallback(get(page::page))
         .layer(middleware::from_fn_with_state(
             state.clone(),
