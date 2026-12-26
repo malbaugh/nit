@@ -5,8 +5,8 @@ import { IconContext } from "./icons";
 import { Tooltip } from "./Tooltip";
 
 /**
- * The places of a window, in its title bar: cells as tall as the bar, a hairline at each side of
- * the one you are at, and no line under it, so it opens onto the page below. Nothing slides: a
+ * The places of a window, in its title bar: names as tall as the bar, the one you are at
+ * underlined. Nothing vertical, so nothing has to line up with the panes below. Nothing slides: a
  * place is gone to many times an hour, mostly by its key.
  * Where the bar is narrow the names go and the icons stay, with a tooltip. Arrow keys move
  * between them. For what one pane shows use PaneHeader; for a filter of one list, TextSegmented.
@@ -31,7 +31,7 @@ export function Tabs<T extends string>({
             key={o.value}
             value={o.value}
             title={o.label}
-            className="group/tab relative flex h-9 not-first:-ml-px items-center border-x border-transparent px-3 text-body data-active:border-line data-active:bg-page data-active:after:absolute data-active:after:inset-x-0 data-active:after:-bottom-px data-active:after:h-px data-active:after:bg-page"
+            className="group/tab relative flex h-9 items-center px-3 text-body data-active:after:absolute data-active:after:inset-x-3 data-active:after:-bottom-px data-active:after:h-0.5 data-active:after:bg-ink"
           >
             <span className="flex items-center gap-1.5 text-ink-2 group-hover/tab:text-ink group-data-active/tab:text-ink">
               <IconContext.Provider value={{ size: 14 }}>{o.icon}</IconContext.Provider>
