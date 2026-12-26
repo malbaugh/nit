@@ -7,7 +7,7 @@ import { PluginStatus } from "~/modules/plugins/ui/PluginStatus";
 import { onPullRequest } from "~/modules/pull-request/review-post-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { RatingButton } from "~/modules/review/ui/RatingView";
-import { fileOrderOf, IViewedService, listedOf } from "~/modules/review/viewed-service";
+import { IViewedService, listedOf } from "~/modules/review/viewed-service";
 import { IntelStatus } from "~/modules/symbols/ui/IntelStatus";
 import { TrivyStatus } from "~/modules/trivy/ui/TrivyStatus";
 import { UpdateBadge } from "~/modules/updates/ui/UpdateBadge";
@@ -72,12 +72,9 @@ function Viewed() {
   const changed = useStore((s) => listedOf(s).changed);
   if (!total) return <span className={statusItem("text-ink-3 hover:bg-transparent")}>No changes</span>;
   const said = (
-    <>
-      <FileTrack />
-      <span>
-        {count(done)} of {count(total)} viewed
-      </span>
-    </>
+    <span>
+      {count(done)} of {count(total)} viewed
+    </span>
   );
   return (
     <>
@@ -98,43 +95,6 @@ function Viewed() {
         </Tooltip>
       ) : null}
     </>
-  );
-}
-
-/** The most files the track has a mark each for: with more, it is one bar that fills. */
-const MARKS = 16;
-
-/**
- * The changed files as a row of marks in the list's order: viewed, changed since, or still to read,
- * the open one taller.
- */
-function FileTrack() {
-  const files = useStore((s) => s.files);
-  const order = useStore(fileOrderOf);
-  const viewed = useStore((s) => s.viewed);
-  const changed = useStore((s) => s.changedSinceViewed);
-  const current = useStore((s) => (s.page === "files" && !s.browse ? s.current : -1));
-  const done = useStore((s) => listedOf(s).viewed);
-  const read = done === files.length ? "bg-green" : "bg-accent";
-  if (files.length > MARKS)
-    return (
-      <span aria-hidden className="h-1 w-16 overflow-hidden rounded-full bg-line-strong">
-        <span
-          className={`block size-full origin-left ${read}`}
-          style={{ transform: `scaleX(${done / files.length})` }}
-        />
-      </span>
-    );
-  return (
-    <span aria-hidden className="flex items-center gap-0.5">
-      {order.map((i) => {
-        const { name } = files[i];
-        const isOpen = i === current;
-        const unread = isOpen ? "bg-ink-2" : "bg-line-strong";
-        const tone = changed.has(name) ? "bg-orange" : viewed.has(name) ? read : unread;
-        return <span key={name} className={`w-1 rounded-full ${isOpen ? "h-3" : "h-1.5"} ${tone}`} />;
-      })}
-    </span>
   );
 }
 
