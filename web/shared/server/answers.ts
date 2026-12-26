@@ -76,7 +76,8 @@ export type TrivyFinding = typeof TrivyFinding.Type;
 export const TrivyScan = Schema.Struct({
   /** Counts each change to the scan: news can pass the answer that started it, and the later one counts. */
   seq: Schema.Number,
-  state: Schema.Literals(["off", "missing", "running", "done", "failed"]),
+  /** `needs_database`: Trivy hasn't its vulnerability database yet, and nit asks before it downloads it. */
+  state: Schema.Literals(["off", "missing", "needs_database", "running", "done", "failed"]),
   /** The patch and settings it was for. */
   key: Schema.String,
   startedAt: Schema.Number,

@@ -8,9 +8,10 @@ type Result = { rule: string; title: string; severity: string; path: string; lin
 
 /**
  * A stand-in `trivy` first on nit's PATH for one test: it prints these results as Trivy's SARIF and
- * counts its runs. Each test puts its own and takes it away, as one nit serves them all.
+ * counts its scans, and says whether it has its database when asked its version. Each test puts its
+ * own and takes it away, as one nit serves them all.
  */
-function fakeTrivy(nit: Nit, results: Result[], fail?: string) {
+function fakeTrivy(nit: Nit, results: Result[], { fail, database = true }: { fail?: string; database?: boolean } = {}) {
   const program = join(nit.binDir, "trivy");
   const runs = join(nit.home, "trivy-runs");
   const sarif = JSON.stringify({
@@ -42,7 +43,11 @@ function fakeTrivy(nit: Nit, results: Result[], fail?: string) {
   });
   writeFileSync(join(nit.home, "trivy.sarif"), sarif);
   const answer = fail ? `echo "${fail}" >&2; exit 2` : `cat "${join(nit.home, "trivy.sarif")}"`;
-  writeFileSync(program, `#!/bin/sh\necho run >> "${runs}"\n${answer}\n`);
+  const version = JSON.stringify({ Version: "0.77.0", ...(database ? { VulnerabilityDB: { Version: 2 } } : {}) });
+  writeFileSync(
+    program,
+    `#!/bin/sh\nif [ "$1" = version ]; then echo '${version}'; exit 0; fi\necho run >> "${runs}"\n${answer}\n`,
+  );
   chmodSync(program, 0o755);
   return {
     runs: () => (existsSync(runs) ? readFileSync(runs, "utf8").trim().split("\n").length : 0),
@@ -98,7 +103,7 @@ test("Scan with Trivy scans the same change again, and a scan that fails says wh
     await shop.open({ "a.ts": "one\n" }, { "a.ts": "two\n" });
     await expect(screen.getByRole("button", { name: "Trivy: 1 finding" })).toBeVisible();
 
-    const broken = fakeTrivy(nit, [], "FATAL unable to initialize the vulnerability database");
+    const broken = fakeTrivy(nit, [], { fail: "FATAL unable to initialize the vulnerability database" });
     await browser.keyboard.press("ControlOrMeta+k");
     await browser.keyboard.type("Scan with Trivy");
     await browser.keyboard.press("Enter");
@@ -135,4 +140,23 @@ test("without Trivy nothing shows until you ask for a scan, then the way to inst
   );
   await browser.keyboard.press("Escape");
   await expect(screen.getByRole("button", { name: /^Trivy/ })).toBeHidden();
+});
+
+test("before Trivy has its database nit asks, and scans only once you say yes", async ({ nit, shop, screen }) => {
+  const trivy = fakeTrivy(nit, [{ rule: "S1", title: "A secret", severity: "HIGH", path: "a.ts", line: 1 }], {
+    database: false,
+  });
+  try {
+    await shop.open({ "a.ts": "one\n" }, { "a.ts": "two\n" });
+    await screen.getByRole("button", { name: "Trivy: Trivy needs its database" }).click();
+    const ask = screen.getByRole("dialog", { name: "Download Trivy's database?" });
+    await expect(ask.getByRole("button", { name: "Not now" })).toBeVisible();
+    expect(trivy.runs()).toBe(0);
+
+    await ask.getByRole("button", { name: "Download and scan" }).click();
+    await expect(screen.getByRole("dialog", { name: "1 finding: 1 high" })).toBeVisible();
+    expect(trivy.runs()).toBe(1);
+  } finally {
+    trivy.remove();
+  }
 });

@@ -233,3 +233,27 @@ async fn a_scan_still_running_when_the_wait_is_up_is_given_as_it_is() {
         .await
         .is_none());
 }
+
+#[test]
+fn trivy_has_its_database_when_its_version_names_it() {
+    let full = r#"{"Version":"0.77.0","VulnerabilityDB":{"Version":2,"UpdatedAt":"2026-12-26T01:21:17Z"},"CheckBundle":{"Digest":"sha256:b5"}}"#;
+    assert!(downloaded(full));
+    assert!(!downloaded(r#"{"Version":"0.77.0"}"#), "an empty cache");
+    assert!(
+        downloaded("FATAL something else"),
+        "an answer nit can't read lets Trivy say what's wrong"
+    );
+}
+
+#[test]
+fn only_scanning_dependencies_needs_the_database() {
+    let needs = |scanners: Vec<TrivyScanner>| {
+        settings_of(&Trivy {
+            scanners,
+            ..Trivy::default()
+        })
+        .needs_database
+    };
+    assert!(needs(vec![TrivyScanner::Vuln, TrivyScanner::Secret]));
+    assert!(!needs(vec![TrivyScanner::Secret, TrivyScanner::Misconfig]));
+}

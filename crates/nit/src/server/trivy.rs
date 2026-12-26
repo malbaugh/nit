@@ -3,10 +3,10 @@
 //! live event. A scan is kept by its patch and settings: loading the same review again shows it at
 //! once, and a scan for an older patch is stopped, its process group with it.
 
-use std::collections::{BTreeSet, VecDeque};
-use std::path::Path;
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::Instant;
 
 use axum::extract::State;
@@ -131,7 +131,7 @@ const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// settled; still running after [`WAIT`], as it is then.
 pub async fn settled(s: &Shared) -> Option<TrivyScan> {
     let patch = s.patch(false).await;
-    let key = start(s, &patch, false);
+    let key = start(s, &patch, false, false).await;
     s.trivy.settled(&key, WAIT).await
 }
 
@@ -141,6 +141,9 @@ struct Settings {
     run: Vec<String>,
     lowest: TrivyLevel,
     everything: bool,
+    /// Trivy needs its vulnerability database to scan dependencies: a large first download, which
+    /// you're asked about first. Its other downloads are small, and aren't.
+    needs_database: bool,
 }
 
 fn settings() -> Settings {
@@ -184,6 +187,7 @@ fn settings_of(t: &Trivy) -> Settings {
         run,
         lowest,
         everything: t.everything,
+        needs_database: t.scanners.contains(&TrivyScanner::Vuln),
     }
 }
 
@@ -201,12 +205,13 @@ pub fn scan(s: &Shared, again: bool) {
     tokio::spawn(async move {
         let Some(s) = page.upgrade() else { return };
         let patch = s.patch(false).await;
-        start(&s, &patch, again);
+        start(&s, &patch, again, false).await;
     });
 }
 
-/// Starts the scan `patch` needs, and gives its key.
-fn start(s: &Shared, patch: &str, again: bool) -> String {
+/// Starts the scan `patch` needs, and gives its key. Before Trivy has its database it waits for
+/// `download`: you're asked before that first download.
+async fn start(s: &Shared, patch: &str, again: bool, download: bool) -> String {
     let set = settings();
     let key = format!(
         "{}·{}·{:?}·{}",
@@ -251,6 +256,10 @@ fn start(s: &Shared, patch: &str, again: bool) -> String {
             return key;
         }
     }
+    if set.needs_database && !download && !has_database(&s.root).await {
+        scans.show(s, scan(TrivyState::NeedsDatabase));
+        return key;
+    }
     let running = scan(TrivyState::Running);
     let changed: BTreeSet<String> = nit_ai::guidelines::changed_paths(patch)
         .into_iter()
@@ -293,6 +302,48 @@ async fn finish(
     let Some(s) = page.upgrade() else { return };
     s.trivy.lock().running = None;
     s.trivy.show(&s, scan);
+}
+
+/// The worktrees whose Trivy is known to have its database: it's asked only until it has. By
+/// worktree, as a repository's `trivy.yaml` can give Trivy its own cache folder.
+static HAS_DATABASE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+/// Whether Trivy has its vulnerability database, by its own word (`trivy version`) in `root`.
+async fn has_database(root: &Path) -> bool {
+    if HAS_DATABASE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(root)
+    {
+        return true;
+    }
+    let asked = tokio::process::Command::new("trivy")
+        .args(["version", "--format", "json"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let said = match tokio::time::timeout(std::time::Duration::from_secs(15), asked).await {
+        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
+    };
+    let has = downloaded(&said);
+    if has {
+        HAS_DATABASE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(root.to_path_buf());
+    }
+    has
+}
+
+/// Whether `trivy version --format json` names a vulnerability database. An answer nit can't read
+/// counts as yes: Trivy then scans, and says itself what's wrong.
+pub(crate) fn downloaded(version: &str) -> bool {
+    serde_json::from_str::<Value>(version.trim()).map_or(true, |said| {
+        said.get("VulnerabilityDB").is_some_and(|db| !db.is_null())
+    })
 }
 
 fn installed(program: &str) -> bool {
@@ -452,13 +503,16 @@ async fn now(State(s): State<Shared>) -> ApiResult {
 struct ScanNow {
     #[serde(default)]
     again: bool,
+    /// You said yes to Trivy's first download of its database.
+    #[serde(default)]
+    download: bool,
 }
 
 /// Scans now: `again` even when this patch's scan is kept. The scan settles on the live
 /// connection.
 async fn scan_now(State(s): State<Shared>, Json(body): Json<ScanNow>) -> ApiResult {
     let patch = s.patch(false).await;
-    start(&s, &patch, body.again);
+    start(&s, &patch, body.again, body.download).await;
     ok(json!({ "scan": s.trivy.now() }))
 }
 

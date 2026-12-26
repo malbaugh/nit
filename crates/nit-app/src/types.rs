@@ -678,6 +678,8 @@ pub enum TrivyState {
     Off,
     /// Trivy isn't on the PATH.
     Missing,
+    /// Trivy hasn't downloaded its database yet: nit asks before the first download.
+    NeedsDatabase,
     Running,
     Done,
     Failed,

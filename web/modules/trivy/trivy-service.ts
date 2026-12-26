@@ -16,6 +16,8 @@ export interface ITrivyService {
   load(): Promise<void>;
   /** Scans again now, even when this patch's scan is kept, and opens what it finds. */
   scan(): Promise<void>;
+  /** You said yes: Trivy downloads its database, then scans. */
+  download(): Promise<void>;
   /** A scan's news from the live connection. */
   handleEvent(scan: TrivyScan): void;
   /** Opens or closes the findings in the status bar. */
@@ -27,16 +29,17 @@ export const ITrivyService = createServiceId<ITrivyService>("trivyService");
 type TrivyState = { trivy: TrivyScan | null; trivyOpen: boolean };
 
 export class TrivyService implements ITrivyService {
-  private readonly _ask: (again: boolean) => Effect.Effect<TrivyScan | null, unknown>;
+  private readonly _ask: (again: boolean, download?: boolean) => Effect.Effect<TrivyScan | null, unknown>;
 
   constructor(
     private readonly _state: IStore<TrivyState>,
     private readonly _server: TrivyServer,
   ) {
     const server = this._server;
-    this._ask = Effect.fn("Trivy.scan")(function* (again: boolean) {
+    this._ask = Effect.fn("Trivy.scan")(function* (again: boolean, download = false) {
       yield* Effect.annotateCurrentSpan("trivy.again", again);
-      const { scan } = yield* server.scanTrivy(again);
+      yield* Effect.annotateCurrentSpan("trivy.download", download);
+      const { scan } = yield* server.scanTrivy(again, download);
       if (scan) yield* Effect.annotateCurrentSpan("trivy.state", scan.state);
       return scan;
     });
@@ -46,9 +49,17 @@ export class TrivyService implements ITrivyService {
     this._put(await Effect.runPromise(this._ask(false)));
   }
 
-  async scan() {
+  scan() {
+    return this._scan(true, false);
+  }
+
+  download() {
+    return this._scan(false, true);
+  }
+
+  private async _scan(again: boolean, download: boolean) {
     this._state.set({ trivyOpen: true });
-    const asked = await Effect.runPromiseExit(this._ask(true));
+    const asked = await Effect.runPromiseExit(this._ask(again, download));
     if (Exit.isSuccess(asked)) this._put(asked.value);
     else {
       const now = this._state.get().trivy;

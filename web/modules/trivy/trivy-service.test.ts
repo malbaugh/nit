@@ -32,13 +32,15 @@ function setUp(
 ) {
   const state = new Store<{ trivy: TrivyScan | null; trivyOpen: boolean }>({ trivy: null, trivyOpen: false });
   const asked: boolean[] = [];
+  const downloads: boolean[] = [];
   const server: TrivyServer = {
-    scanTrivy: (again: boolean) => {
+    scanTrivy: (again: boolean, download = false) => {
       asked.push(again);
+      downloads.push(download);
       return answer;
     },
   };
-  return { trivy: new TrivyService(state, server), asked, state: () => state.get() };
+  return { trivy: new TrivyService(state, server), asked, downloads, state: () => state.get() };
 }
 
 test("loading asks for the review's scan without scanning a kept one again", async () => {
@@ -53,6 +55,17 @@ test("scanning from the palette scans again and opens what it finds", async () =
   const { trivy, asked, state } = setUp();
   await trivy.scan();
   expect(asked).toEqual([true]);
+  expect(state().trivyOpen).toBe(true);
+});
+
+test("only saying yes to the download lets Trivy download its database", async () => {
+  const { trivy, asked, downloads, state } = setUp();
+  await trivy.load();
+  await trivy.scan();
+  expect(downloads).toEqual([false, false]);
+  await trivy.download();
+  expect(asked.at(-1)).toBe(false);
+  expect(downloads.at(-1)).toBe(true);
   expect(state().trivyOpen).toBe(true);
 });
 

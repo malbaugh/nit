@@ -2425,6 +2425,7 @@ fn trivy_section(trivy: &Value) -> String {
     let said = match scan.state {
         TrivyState::Off => "Trivy is off in nit's settings.".to_owned(),
         TrivyState::Missing => "Trivy isn't installed, so nothing scanned the change.".to_owned(),
+        TrivyState::NeedsDatabase => "Trivy hasn't downloaded its database yet, and nit asks the person before it does, so nothing scanned the change.".to_owned(),
         TrivyState::Running => "Trivy is still scanning.".to_owned(),
         TrivyState::Failed => format!(
             "Trivy failed: {}",

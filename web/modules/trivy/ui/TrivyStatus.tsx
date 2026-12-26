@@ -6,7 +6,7 @@ import { IPreferencesService } from "~/shared/services/preferences-service";
 import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
 import { Button, buttonLook } from "~/ui/Button";
-import { OpenNewWindow, ShieldCheck, ShieldWarning, WarningCircle } from "~/ui/icons";
+import { Download, OpenNewWindow, ShieldCheck, ShieldWarning, WarningCircle } from "~/ui/icons";
 import { POPUP } from "~/ui/Menu";
 import { Spinner, statusItem, useAfter } from "~/ui/marks";
 import { byVerdict, countOf, ITrivyService, LEVEL_INK, LEVEL_WORDS, verdictOf, verdictsSaid } from "../trivy-service";
@@ -57,6 +57,8 @@ function said(scan: TrivyScan) {
       return "Trivy failed";
     case "missing":
       return "Trivy isn't installed";
+    case "needs_database":
+      return "Trivy needs its database";
     case "off":
       return "Trivy is off";
   }
@@ -70,6 +72,7 @@ function toneOf(scan: TrivyScan) {
 
 function Mark({ scan }: { scan: TrivyScan }) {
   if (scan.state === "failed") return <WarningCircle width={12} height={12} />;
+  if (scan.state === "needs_database") return <Download width={12} height={12} />;
   if (scan.state === "done" && !scan.findings.length) return <ShieldCheck width={12} height={12} />;
   return <ShieldWarning width={12} height={12} />;
 }
@@ -108,6 +111,20 @@ function Body({ scan }: { scan: TrivyScan }) {
             <OpenNewWindow width={12} height={12} />
           </a>
           {again}
+        </Card>
+      );
+    case "needs_database":
+      return (
+        <Card
+          title="Download Trivy's database?"
+          detail="Trivy needs its vulnerability database to check dependencies: about 2 GB on disk, kept up to date. Once it's there, nit scans each review."
+        >
+          <Button tone="ghost" onClick={() => trivy.show(false)}>
+            Not now
+          </Button>
+          <Button tone="primary" onClick={() => trivy.download()}>
+            Download and scan
+          </Button>
         </Card>
       );
     case "running":

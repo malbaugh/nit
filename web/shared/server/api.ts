@@ -572,8 +572,11 @@ export const api = {
   /** The page's spans as they end: `nit --debug` prints them. Says whether it's watching. */
   reportSpans: (spans: FinishedSpan[]) => call<{ debug: boolean }>("POST", "/api/plugins/spans", { spans }),
   pluginLog: (name: string) => call<{ lines: PluginLogLine[] }>("GET", `/api/plugins/${encodeURIComponent(name)}/log`),
-  /** The review's Trivy scan, started when its patch has none kept; `again` scans even so. It settles on the live connection. */
-  scanTrivy: (again: boolean) => change("/api/trivy/scan", { again }, TrivyAnswer),
+  /**
+   * The review's Trivy scan, started when its patch has none kept; `again` scans even so, and
+   * `download` lets Trivy download its database first. It settles on the live connection.
+   */
+  scanTrivy: (again: boolean, download = false) => change("/api/trivy/scan", { again, download }, TrivyAnswer),
   /** Turns a plugin that failed too often back on. */
   turnPluginOn: (name: string) => call<{ on: boolean }>("POST", `/api/plugins/${encodeURIComponent(name)}/on`, {}),
 
