@@ -347,7 +347,7 @@
   inset-inline: 0;
   bottom: var(--foot);
   z-index: 60;
-  width: min(360px, calc(100vw - 32px));
+  width: min(420px, calc(100vw - 32px));
   margin-inline: auto;
 }
 /* A page with a bar at its foot (the status bar, focus mode's key hints) keeps it in sight. */

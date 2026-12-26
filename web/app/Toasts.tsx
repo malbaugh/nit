@@ -84,15 +84,15 @@ export function Toasts() {
                     <Kbd action="undo" quiet />
                   </span>
                 ) : null}
-                {/* One that stays has its × in the row; one that goes shows it at the corner, only
-                    while it is under the pointer or has focus, so the row keeps its room. */}
+                {/* The × ends the row. One that goes by itself shows it only while it is under the
+                    pointer or has focus; its room is kept, so nothing moves when it shows. */}
                 <Toast.Close
                   aria-label="Dismiss"
-                  className={
+                  className={`flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover hover:text-ink ${
                     look.kind === "question"
-                      ? "flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover hover:text-ink"
-                      : "absolute -top-2 -left-2 flex size-5 items-center justify-center rounded-full bg-overlay text-ink-3 opacity-0 shadow-pop hover:text-ink focus-visible:opacity-100 group-hover/toast:opacity-100 group-focus-within/toast:opacity-100"
-                  }
+                      ? ""
+                      : "opacity-0 focus-visible:opacity-100 group-hover/toast:opacity-100 group-focus-within/toast:opacity-100"
+                  }`}
                 >
                   <Xmark width={12} height={12} />
                 </Toast.Close>

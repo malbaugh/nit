@@ -57,8 +57,11 @@ export interface INotificationService {
   readonly toastManager: ToastManager;
   /** Says something was done. With `undo`, the toast offers it, and ⌘Z runs it after the toast has gone. */
   info(message: string, undo?: () => void): void;
-  /** A toast with a button ("Open" after posting a review). */
-  notify(message: string, action?: { label: string; run: () => void }): void;
+  /**
+   * A toast with a button ("Open" after posting a review). `detail` is a second fact, in a smaller
+   * line under the message, so the message stays one line.
+   */
+  notify(message: string, action?: { label: string; run: () => void }, detail?: string): void;
   /**
    * Something went wrong: shown longer, with a warning mark, wrapped instead of cut off. `why` goes
    * under it; with `again`, the toast offers to try again.
@@ -95,9 +98,10 @@ export class NotificationService implements INotificationService {
     if (undo) this._lastUndoToastId = id;
   }
 
-  notify(message: string, action?: { label: string; run: () => void }) {
+  notify(message: string, action?: { label: string; run: () => void }, detail?: string) {
     this.toastManager.add({
       title: message,
+      description: detail,
       timeout: NOTICE_TIMEOUT_MS,
       actionProps: action ? { children: action.label, onClick: action.run } : undefined,
     });

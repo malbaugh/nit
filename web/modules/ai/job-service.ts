@@ -291,22 +291,27 @@ export class JobService implements IJobService {
       done: async (job) => {
         await this._review.loadReview(); // the proposals are drafts now
         const report = job.report;
-        const read = report ? ` · read ${report.covered.length} of ${report.files} files` : "";
+        const read = report ? `Read ${report.covered.length} of ${report.files} files` : undefined;
         // An empty review is a result: what it covered is a click away.
         if (!job.found)
-          return this._notifications.notify(`AI found nothing to raise${read}`, {
-            label: "What it checked",
-            run: () => this._state.set((s) => paneShown(s, "ai")),
-          });
-        this._notifications.notify(`AI proposed ${counted(job.found, "comment")}${read}`, {
-          label: "Review",
-          run: () => {
-            const first = orderFindings(this._state.get())[0];
-            // Answered meanwhile, from the code or the review sheet.
-            if (first) this._drafts.focusDraft(first.id);
-            else this._sayAnswered();
+          return this._notifications.notify(
+            "AI found nothing to raise",
+            { label: "What it checked", run: () => this._state.set((s) => paneShown(s, "ai")) },
+            read,
+          );
+        this._notifications.notify(
+          `AI proposed ${counted(job.found, "comment")}`,
+          {
+            label: "Review",
+            run: () => {
+              const first = orderFindings(this._state.get())[0];
+              // Answered meanwhile, from the code or the review sheet.
+              if (first) this._drafts.focusDraft(first.id);
+              else this._sayAnswered();
+            },
           },
-        });
+          read,
+        );
       },
     },
     guide: {

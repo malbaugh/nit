@@ -23,6 +23,7 @@ If you run nit on Linux, update to this one.
 - Fix: the home page showed "Migration out of order" once per migration. It shows it once, with how many.
 - Fix: after Show the whole file, the name of the code you'd scrolled into could stay drawn over the file's first line.
 - Settings shows one page at a time, each from its top; a search still looks through every page.
+- Toasts are wider, say a second fact on a line of its own under the first, and keep their × inside, at the end of the row.
 - Settings sections are divided by a hairline and more room, each with its line under its title.
 - Fix: a co-review could propose what a comment on the pull request already said on those lines. It is told what's been said there, and leaves those lines alone.
 - Fix: a security scanner that failed showed only the last line it printed, often not why, and offered to install it. It shows its last few lines, and no Install.

@@ -23,7 +23,7 @@ const job = (patch: Partial<Job>): Job =>
   }) as Job;
 
 function setUp(api: object = {}) {
-  const { manager, titles: toasts, buttons: actions } = fakeToasts();
+  const { manager, titles: toasts, toasts: shown, buttons: actions } = fakeToasts();
   const store = new Store<State>({ job: null, agentActivity: [], drafts: [], asks: [], files: [] } as unknown as State);
   const calls: string[] = [];
   const license = {
@@ -45,7 +45,7 @@ function setUp(api: object = {}) {
     license,
     { updatePreferences: (p: object) => void calls.push(`prefs ${JSON.stringify(p)}`) },
   );
-  return { jobs, store, calls, toasts, actions };
+  return { jobs, store, calls, toasts, shown, actions };
 }
 
 test("a guide that finishes turns the guide on and reads the review again", async () => {
@@ -95,13 +95,14 @@ test("a job the live stream ended before its request answered stays ended", asyn
 });
 
 test("a co-review that finds nothing says what it read, and its toast opens the card", async () => {
-  const { jobs, store, toasts, actions } = setUp();
+  const { jobs, store, toasts, shown, actions } = setUp();
   const report = { covered: [{ path: "a.ts", note: "x" }], files: 3 } as Job["report"];
   jobs.handleEvent({ type: "job", job: job({ kind: "review" }) });
   jobs.handleEvent({ type: "job", job: job({ kind: "review", state: "done", report }) });
   await Promise.resolve();
   await Promise.resolve();
-  expect(toasts).toEqual(["AI found nothing to raise · read 1 of 3 files"]);
+  expect(toasts).toEqual(["AI found nothing to raise"]);
+  expect(shown[0]?.description).toBe("Read 1 of 3 files");
   actions()[0]?.();
   expect(store.get().beside).toBe("ai");
 });
