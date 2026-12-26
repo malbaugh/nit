@@ -87,6 +87,14 @@ choice!(Markers {
     None
 });
 choice!(
+    /// The colours of added, removed and warnings: for one who can't tell red from green, or blue from yellow.
+    ColorVision {
+        Standard,
+        RedGreen,
+        BlueYellow
+    }
+);
+choice!(
     /// What runs AI. `auto`: nit's own engine when a key or a model server is saved for it, else
     /// Claude Code, as before there was an engine.
     Reviewer {
@@ -152,6 +160,7 @@ pub struct Config {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Appearance {
     /// Light, dark, or the system's.
     pub theme: Mode,
@@ -164,6 +173,12 @@ pub struct Appearance {
     pub code_size: f64,
     /// Wrap long lines.
     pub wrap: bool,
+    /// Open a review in focus mode: the code alone.
+    pub focus: bool,
+    /// Added, removed and warnings in colours you can tell apart, in any theme.
+    pub color_vision: ColorVision,
+    /// Nothing slides, fades or spins. Always so when your system asks for it.
+    pub reduce_motion: bool,
     /// nit's icon in the menu bar while its server runs, on a Mac.
     pub menu_bar: bool,
 }
@@ -176,6 +191,9 @@ impl Default for Appearance {
             dark_theme: "vesper".into(),
             code_size: 12.5,
             wrap: false,
+            focus: false,
+            color_vision: ColorVision::Standard,
+            reduce_motion: false,
             menu_bar: true,
         }
     }
@@ -190,6 +208,11 @@ pub struct Diff {
     pub inline_changes: Inline,
     /// How changed lines are marked in the gutter.
     pub line_markers: Markers,
+    /// The minimap beside a diff: the whole file, with its changes and comments marked. Without it,
+    /// the diff has a scrollbar.
+    pub minimap: bool,
+    /// Keep the function or class you're in at the top as you scroll.
+    pub sticky_scroll: bool,
     /// Follow the reading guide's file order.
     pub guide_order: bool,
     pub hide: Hide,
@@ -201,6 +224,8 @@ impl Default for Diff {
             layout: Layout::Split,
             inline_changes: Inline::Syntax,
             line_markers: Markers::Bars,
+            minimap: true,
+            sticky_scroll: true,
             guide_order: true,
             hide: Hide::default(),
         }
@@ -626,7 +651,7 @@ fn remove_at(v: &mut Value, path: &[String]) {
 
 /// The page's action ids, read from its source when nit is built, so the two can't drift.
 static ACTIONS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
-    static SOURCE: &str = include_str!("../../../web/commands/actions.tsx");
+    static SOURCE: &str = include_str!("../../../web/modules/commands/actions.tsx");
     let re = regex::Regex::new(r#"\bid: "([a-z0-9-]+)""#).ok();
     re.map_or_else(BTreeSet::new, |re| {
         re.captures_iter(SOURCE)
@@ -1326,8 +1351,13 @@ pub fn listing(file: &ConfigFile, repo: Option<&str>) -> Value {
 const PREFS: &[(&str, &str)] = &[
     ("fontSize", "appearance.code-size"),
     ("wrap", "appearance.wrap"),
+    ("focus", "appearance.focus"),
+    ("colorVision", "appearance.color-vision"),
+    ("reduceMotion", "appearance.reduce-motion"),
     ("indicators", "diff.line-markers"),
     ("inlineChanges", "diff.inline-changes"),
+    ("minimap", "diff.minimap"),
+    ("stickyScroll", "diff.sticky-scroll"),
     ("model", "ai.claude.model"),
     ("effort", "ai.claude.effort"),
     ("nits", "ai.nits"),

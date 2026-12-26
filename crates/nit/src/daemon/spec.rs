@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::REMEMBERED;
+use nit_app::progress::Say;
 use nit_app::store::data_dir;
 use nit_app::term::{self, explained};
 use nit_app::types::now_ms;
@@ -175,6 +176,7 @@ fn save(specs: &[Spec]) {
 /// What `nit [target]` in `cwd` asks to review: the folder, its base, and the pull request. A
 /// pull request is checked out in its own worktree, with `checkout` when the run that asks was
 /// given a command for it (`NIT_COMMANDS_CHECKOUT` in its own environment, not this server's).
+/// `say` is told of each step.
 ///
 /// # Errors
 /// Explained: not a repository, a pull request that can't be opened, a base that isn't there.
@@ -183,6 +185,7 @@ pub async fn resolve(
     arg: Option<&str>,
     forced_pr: Option<u64>,
     checkout: Option<&str>,
+    say: &Say,
 ) -> anyhow::Result<Spec> {
     let Some(here) = git::repo_root(cwd).await else {
         return Err(explained(
@@ -193,7 +196,7 @@ pub async fn resolve(
     };
     // `nit 2227`, `nit #2227` or `nit <pr-url>` reviews a pull request in its own worktree.
     let opened = match checkout::parse_pr_arg(arg) {
-        Some(pr) => Some(checkout::checkout_pr(&here, &pr, checkout).await?),
+        Some(pr) => Some(checkout::checkout_pr(&here, &pr, checkout, say).await?),
         None => None,
     };
     let root = opened

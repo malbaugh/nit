@@ -46,7 +46,7 @@ impl Lang {
         Self::Zig,
     ];
 
-    /// nit's name for the grammar (`Grammar` in web/core/types.ts).
+    /// nit's name for the grammar (`Grammar` in web/shared/server/types.ts).
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -112,7 +112,9 @@ impl Lang {
         }
     }
 
-    pub(crate) const fn is_js_like(self) -> bool {
+    /// TypeScript or JavaScript, in any spelling.
+    #[must_use]
+    pub const fn is_js_like(self) -> bool {
         matches!(self, Self::TypeScript | Self::Tsx | Self::JavaScript)
     }
 

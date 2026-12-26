@@ -551,6 +551,13 @@ async fn hover_from_syntax(
         return None;
     };
     let at = only["path"].as_str().unwrap_or(path);
+    // A guess by name alone: another language's declaration of it is most likely something else.
+    let lang = nit_core::Lang::from_path;
+    if let (Some(here), Some(there)) = (lang(path), lang(at)) {
+        if !here.shares_names_with(there) {
+            return None;
+        }
+    }
     let source = git::read_working(&s.root, at).await;
     signature_card(only, source.as_deref(), path)
 }

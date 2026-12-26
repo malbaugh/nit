@@ -261,7 +261,10 @@ fn scope_at(root: Node, row: usize) -> Option<Node> {
     'down: loop {
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            if child.start_position().row <= row && row <= child.end_position().row {
+            // One that ends as this line starts (Rust's `///` takes its line break) isn't on it.
+            let end = child.end_position();
+            let ends_before = end.column == 0 && end.row == row && child.start_position().row < row;
+            if child.start_position().row <= row && row <= end.row && !ends_before {
                 if SCOPES.contains(&child.kind()) {
                     scope = Some(child);
                 }
@@ -284,6 +287,25 @@ fn comprehensions_at(scope: Node, row: usize) -> Vec<Node> {
         around
     });
     found
+}
+
+/// The declaration of `name` on `row` itself, where the name there can be nothing else: a
+/// parameter, or the only mention on the line (`let x = x()` reads another `x`).
+fn declared_on<'t>(scope: Node<'t>, name: &str, row: usize, source: &str) -> Option<Node<'t>> {
+    let (mut found, mut mentions) = (None, 0);
+    walk(scope, |node| {
+        let around = node.start_position().row <= row && row <= node.end_position().row;
+        if around && node.named_child_count() == 0 && text(node, source) == name {
+            mentions += 1;
+            if matches!(node.kind(), "identifier" | "name") {
+                let by = declaring(node, std::iter::successors(node.parent(), Node::parent));
+                found = found.or(by.map(|by| (node, by)));
+            }
+        }
+        around
+    });
+    let (node, by) = found?;
+    (mentions == 1 || by.kind().contains("parameter")).then_some(node)
 }
 
 /// The latest declaration of `name` in `scope` before row `before`, outside the functions and
@@ -326,7 +348,8 @@ pub fn local_definition(
         .into_iter()
         .rev()
         .find_map(|c| bound(c).into_iter().find(|n| text(*n, source) == name))
-        .or_else(|| collect(scope?, name, row, source));
+        .or_else(|| collect(scope?, name, row, source))
+        .or_else(|| declared_on(scope?, name, row, source));
     Ok(found.map(|n| {
         let at = n.start_position();
         (to_u32(at.row + 1), utf16_col(source, n.start_byte(), at))
@@ -384,6 +407,23 @@ mod tests {
             local_definition(rs, Lang::Rust, 4, "x").unwrap(),
             Some((3, 8)),
             "the latest one"
+        );
+        let rs = "/// Says it.\nfn said(id: u64, body: &str) -> u64 {\n    let own = id;\n    let said = said(own);\n    said\n}\n";
+        let at = |line, name| local_definition(rs, Lang::Rust, line, name).unwrap();
+        assert_eq!(
+            at(2, "body"),
+            Some((2, 17)),
+            "a parameter, asked where it is declared"
+        );
+        assert_eq!(
+            at(3, "own"),
+            Some((3, 8)),
+            "a `let`, asked where it is declared"
+        );
+        assert_eq!(
+            at(4, "said"),
+            None,
+            "the name in a `let`'s own value is another"
         );
     }
 

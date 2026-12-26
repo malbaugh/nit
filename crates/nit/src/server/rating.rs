@@ -2,7 +2,7 @@
 //! what nit already reads of it, and what a co-review found there. Kept per review with the patch
 //! it rates, so the Launchpad lists each review's last rating without reading its diff again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::extract::State;
 use serde_json::{json, Value};
@@ -110,20 +110,6 @@ fn hunk_lines(hunk: &patch::Hunk) -> u32 {
         .sum()
 }
 
-/// Lines in the blocks a file's change only moved, both where they left and where they went.
-fn moved_lines(token_diff: &Value) -> u32 {
-    let span = |r: &Value| {
-        let (a, b) = (r[0].as_u64().unwrap_or(0), r[1].as_u64().unwrap_or(0));
-        u32::try_from(b.saturating_sub(a) + 1).unwrap_or(0)
-    };
-    token_diff["moves"].as_array().map_or(0, |moves| {
-        moves
-            .iter()
-            .map(|m| span(&m["old"]) + span(&m["new"]))
-            .sum()
-    })
-}
-
 /// Lines of a migration that only copy the SQL functions it restates: each restated
 /// definition's lines less those that differ from the definition it replaces.
 fn restated_copy(restated: &Value) -> u32 {
@@ -145,6 +131,14 @@ fn restated_copy(restated: &Value) -> u32 {
     })
 }
 
+/// Whether a file has a run of lines both removed and added: without one, nothing in it moved.
+fn changes_both_sides(f: &FileDiff) -> bool {
+    f.hunks
+        .iter()
+        .flat_map(|h| &h.parts)
+        .any(|p| matches!(p, Part::Change(c) if c.additions > 0 && c.deletions > 0))
+}
+
 /// Each file's lines, and of them those that need no reading.
 async fn lines_of(
     s: &AppState,
@@ -152,14 +146,25 @@ async fn lines_of(
     files: &[FileDiff],
     categories: &BTreeMap<String, FileCategory>,
 ) -> Vec<FileLines> {
+    let is_generated =
+        |f: &FileDiff| categories.get(&f.name).copied() == Some(FileCategory::Generated);
+    let compared: Vec<&str> = files
+        .iter()
+        .filter(|f| f.kind == Kind::Change && !is_generated(f) && changes_both_sides(f))
+        .take(MOST_COMPARED)
+        .map(|f| f.name.as_str())
+        .collect();
+    let moved: HashMap<&str, u32> = compared
+        .iter()
+        .copied()
+        .zip(s.nav.moved_lines(&compared, text).await)
+        .collect();
     let noise = s.nav.noise_hunks(text, &NOISE).await;
-    let mut compared = 0;
     let mut out = Vec::with_capacity(files.len());
     for f in files {
-        let category = categories.get(&f.name).copied();
         let lines: u32 = f.hunks.iter().map(hunk_lines).sum();
         let mut reformatted = 0;
-        if category != Some(FileCategory::Generated) {
+        if !is_generated(f) {
             if let Some(hunks) = noise.get(&f.name) {
                 reformatted += hunks
                     .iter()
@@ -167,22 +172,14 @@ async fn lines_of(
                     .map(hunk_lines)
                     .sum::<u32>();
             }
-            let both_sides = f
-                .hunks
-                .iter()
-                .flat_map(|h| &h.parts)
-                .any(|p| matches!(p, Part::Change(c) if c.additions > 0 && c.deletions > 0));
-            if f.kind == Kind::Change && both_sides && compared < MOST_COMPARED {
-                compared += 1;
-                reformatted += moved_lines(&s.nav.token_diff(&f.name, text).await);
-            }
+            reformatted += moved.get(f.name.as_str()).copied().unwrap_or(0);
             if f.name.to_ascii_lowercase().ends_with(".sql") {
                 reformatted += restated_copy(&s.nav.restated(&f.name, text).await);
             }
         }
         out.push(FileLines {
             path: f.name.clone(),
-            category,
+            category: categories.get(&f.name).copied(),
             lines,
             reformatted: reformatted.min(lines),
         });
@@ -267,18 +264,19 @@ async fn work_out(s: &AppState, text: &str) -> Rating {
     let files = patch::parse(text);
     let paths = changed_paths(text);
     let categories = super::review::categorized(&s.root, &paths).await;
-    let lines = lines_of(s, text, &files, &categories).await;
-
-    let mut risks = Vec::new();
-    let impact = s.nav.impact(text).await;
-    let reaching = reaching(&impact, &categories);
-    risks.extend(callers(&reaching));
     let added: Vec<String> = files
         .iter()
         .filter(|f| f.kind == Kind::New)
         .map(|f| f.name.clone())
         .collect();
-    let backdated = git::backdated(&s.root, &s.base, &added).await;
+    let (lines, impact, backdated) = tokio::join!(
+        lines_of(s, text, &files, &categories),
+        s.nav.impact(text),
+        git::backdated(&s.root, &s.base, &added),
+    );
+    let mut risks = Vec::new();
+    let reaching = reaching(&impact, &categories);
+    risks.extend(callers(&reaching));
     for (path, newest) in &backdated {
         let newest = newest.rsplit('/').next().unwrap_or(newest).to_owned();
         risks.push(Risk::Backdated {
@@ -362,14 +360,6 @@ mod tests {
             })
         );
         assert_eq!(found(&drafts[..3]), None);
-    }
-
-    #[test]
-    fn a_moved_block_counts_where_it_left_and_where_it_went() {
-        let d =
-            json!({"moves": [{"old": [10, 14], "new": [30, 34]}, {"old": [1, 1], "new": [5, 5]}]});
-        assert_eq!(moved_lines(&d), 12);
-        assert_eq!(moved_lines(&Value::Null), 0);
     }
 
     #[test]

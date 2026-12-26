@@ -1,4 +1,4 @@
-//! The page's wire shapes that more than one part of the server uses, as `web/core/types.ts` defines
+//! The page's wire shapes that more than one part of the server uses, as `web/shared/server/types.ts` defines
 //! them. Field names and values must match it exactly: the page is unchanged.
 
 use std::collections::BTreeMap;
@@ -220,7 +220,7 @@ pub struct FileContents {
     pub new: Option<String>,
 }
 
-/// Your preferences, shared by every review. `DEFAULT` is `DEFAULT_PREFS` in `web/core/types.ts`.
+/// Your preferences, shared by every review. `DEFAULT` is `DEFAULT_PREFS` in `web/shared/server/types.ts`.
 /// Its many switches are the page's settings screen, field for field.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -229,8 +229,13 @@ pub struct Prefs {
     #[serde(serialize_with = "js_number")]
     pub font_size: f64,
     pub wrap: bool,
+    pub focus: bool,
+    pub color_vision: String,
+    pub reduce_motion: bool,
     pub indicators: String,
     pub inline_changes: String,
+    pub minimap: bool,
+    pub sticky_scroll: bool,
     pub model: String,
     pub effort: String,
     pub nits: bool,
@@ -275,8 +280,13 @@ impl Default for Prefs {
         Self {
             font_size: 12.5,
             wrap: false,
+            focus: false,
+            color_vision: "standard".into(),
+            reduce_motion: false,
             indicators: "bars".into(),
             inline_changes: "syntax".into(),
+            minimap: true,
+            sticky_scroll: true,
             model: "default".into(),
             effort: "default".into(),
             nits: true,

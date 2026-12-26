@@ -1,14 +1,19 @@
 //! `nit 2227`, `nit #2227`, `nit <pr-url>`: a pull request in its own worktree.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::Deserialize;
 
 use crate::config;
+use crate::fetch::Origin;
 use crate::git;
 use crate::github::{token, Api, ApiError};
+use nit_app::progress::{Say, Step};
+use nit_app::sync::lock;
 use nit_app::term::{self, color as c, explained};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +105,9 @@ struct Pr {
     merged_at: Option<String>,
     head: Head,
     base: BaseRef,
+    /// You may push to its branch, though it is in a fork.
+    #[serde(default)]
+    maintainer_can_modify: bool,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +121,8 @@ struct Head {
 #[derive(Deserialize)]
 struct HeadRepo {
     full_name: String,
+    clone_url: String,
+    ssh_url: String,
 }
 
 #[derive(Deserialize)]
@@ -315,7 +325,7 @@ fn worktree_with(list: &str, branch: &str, local: &str) -> Option<PathBuf> {
 ///
 /// `command` is the checkout command the run that asks was given (`NIT_COMMANDS_CHECKOUT` where
 /// `nit` was typed): it wins over every config layer, for this one checkout. The server's own
-/// environment is not that run's.
+/// environment is not that run's. `say` is told of each step.
 ///
 /// # Errors
 /// With an explained failure.
@@ -323,7 +333,12 @@ pub async fn checkout_pr(
     root: &Path,
     pr_ref: &PrRef,
     command: Option<&str>,
+    say: &Say,
 ) -> anyhow::Result<Opened> {
+    // Asked for twice at once (from the page and a terminal), the second finds the first's folder.
+    static OPENING: Turns = LazyLock::new(Mutex::default);
+    let step = Step::start(say, format!("Finding pull request #{}", pr_ref.number));
+    let _turn = turn(&OPENING, root, pr_ref.number).await;
     let Some(remote) = git::origin(root).await else {
         return Err(explained(
             "This repository isn't on GitHub",
@@ -354,67 +369,274 @@ pub async fn checkout_pr(
     let Some(auth) = auth else {
         let web = format!("https://{}/{}/{}", remote.host, remote.owner, remote.name);
         let command = checkout_command(root, command);
-        return by_git(root, kind, &web, pr_ref.number, command).await;
+        step.done("");
+        return by_git(root, kind, &web, pr_ref.number, command, say).await;
     };
-    let api = Api::new(&remote.host, &auth);
-    let repo = format!("{}/{}", remote.owner, remote.name);
-    let pr = find_pr(&api, &repo, pr_ref.number).await?;
-    let branch = pr.head.name.clone();
-    let env = [
-        ("NIT_PR", pr.number.to_string()),
-        ("NIT_BRANCH", branch.clone()),
-        ("NIT_URL", pr.html_url.clone()),
-        ("NIT_REPO_ROOT", root.display().to_string()),
-    ];
-    let local = format!("pr-{}", pr.number);
-    let local_branch = &pr.local_branch(&repo);
-
-    let mut behind = None;
-    let mut reused = false;
-    // GitHub's word on where the base is, when it was asked beside the worktree's own work.
-    let mut base_tip = None;
-    let path = if let Some(command) = checkout_command(root, command) {
-        run_checkout_command(root, &command, &env).await?
+    let hub = Hub {
+        api: Api::new(&remote.host, &auth),
+        origin: Origin::on_github(&remote, &auth),
+        repo: format!("{}/{}", remote.owner, remote.name),
+    };
+    let command = checkout_command(root, command);
+    // The first time, its commits are on their way while GitHub is asked about it.
+    let ahead = if command.is_none() && !is_fetched(root, pr_ref.number).await {
+        let (root, origin, number) = (root.to_owned(), hub.origin.clone(), pr_ref.number);
+        // Apart, so one that turns out not to be needed is let finish, not cut off in the middle.
+        Some(tokio::spawn(async move {
+            fetch_once(&root, &origin, number).await
+        }))
     } else {
-        let main = main_checkout(root).await;
-        let list = worktrees(root, &main, &branch).await;
-        let path = if let Some(path) = worktree_with(&list, local_branch, &local) {
-            let on_forge = |sha| on_github(&api, &repo, sha);
-            let from = format!("refs/pull/{}/head", pr.number);
-            let (left, tip) = tokio::join!(
-                reuse(&path, pr.number, &from, Some(&pr.head.sha), on_forge),
-                tip(&api, &repo, &pr.base.name)
-            );
-            behind = left;
-            base_tip = Some(tip);
-            reused = !is_own(&path, &main, &branch);
-            path
-        } else {
-            let into = free_worktree(&main, &branch, &list);
-            let on_forge = |sha| on_github(&api, &repo, sha);
-            check_out(root, &into, &pr, local_branch, &env, on_forge).await?;
-            into
-        };
-        crate::packages::link(&main, &path).await;
-        path
+        None
     };
+    let pr = find_pr(&hub.api, &hub.repo, pr_ref.number).await?;
+    step.done(&format!("{} → {}", pr.head.name, pr.base.name));
 
-    let base_tip = match base_tip {
-        Some(tip) => tip,
-        None => tip(&api, &repo, &pr.base.name).await,
+    let placed = if let Some(command) = command {
+        let env = [
+            ("NIT_PR", pr.number.to_string()),
+            ("NIT_BRANCH", pr.head.name.clone()),
+            ("NIT_URL", pr.html_url.clone()),
+            ("NIT_REPO_ROOT", root.display().to_string()),
+        ];
+        let step = Step::start(say, "Running your checkout command");
+        let path = run_checkout_command(root, &command, &env).await?;
+        step.done(&folder(&path));
+        hub.fetch_base(&path, &pr, ahead).await;
+        Placed {
+            path,
+            behind: None,
+            reused: false,
+        }
+    } else {
+        hub.place(root, &pr, ahead, say).await?
     };
-    fetch_base(&path, &pr.base.name, base_tip.as_deref()).await;
     Ok(Opened {
-        path,
+        path: placed.path,
         base: format!("origin/{}", pr.base.name),
         base_name: pr.base.name,
-        head: branch,
+        head: pr.head.name,
         number: pr.number,
         title: pr.title,
-        behind,
-        reused,
+        behind: placed.behind,
+        reused: placed.reused,
         base_assumed: false,
     })
+}
+
+/// A repository on GitHub, as nit asks it and fetches from it.
+struct Hub {
+    api: Api,
+    origin: Origin,
+    repo: String,
+}
+
+/// A pull request's folder: `Opened`'s own `behind` and `reused`.
+struct Placed {
+    path: PathBuf,
+    behind: Option<String>,
+    reused: bool,
+}
+
+/// A pull request's fetch under way: the base branch it brings with it.
+type Ahead = tokio::task::JoinHandle<Option<String>>;
+
+impl Hub {
+    /// The worktree that has `pr`'s branch, brought up to it, or a new one beside the main
+    /// checkout. `ahead` is its fetch, when one is under way.
+    async fn place(
+        &self,
+        root: &Path,
+        pr: &Pr,
+        ahead: Option<Ahead>,
+        say: &Say,
+    ) -> anyhow::Result<Placed> {
+        let branch = &pr.head.name;
+        let local_branch = &pr.local_branch(&self.repo);
+        let main = main_checkout(root).await;
+        let list = worktrees(root, &main, branch).await;
+        let on_forge = |sha| on_github(&self.api, &self.repo, sha);
+        let had = worktree_with(&list, local_branch, &format!("pr-{}", pr.number));
+        let placed = if let Some(path) = had {
+            let step = Step::start(say, "Looking for new commits");
+            // Two fetches of one pull request at once would each hold the other's ref.
+            if commit_at(&path, "HEAD^{commit}").await != pr.head.sha {
+                if let Some(ahead) = ahead {
+                    let _ = ahead.await;
+                }
+            }
+            let from = format!("refs/pull/{}/head", pr.number);
+            let want = Some(pr.head.sha.as_str());
+            let (behind, tip) = tokio::join!(
+                reuse(&path, &self.origin, pr.number, &from, want, on_forge),
+                tip(&self.api, &self.repo, &pr.base.name)
+            );
+            fetch_base(&path, &self.origin, &pr.base.name, tip.as_deref()).await;
+            step.done(&folder(&path));
+            Placed {
+                reused: !is_own(&path, &main, branch),
+                path,
+                behind,
+            }
+        } else {
+            let into = free_worktree(&main, branch, &list);
+            let step = Step::start(say, "Fetching its commits");
+            // Yours, or fetched by you: nothing to wait for.
+            let is_here = !commit_at(root, &format!("{}^{{commit}}", pr.head.sha))
+                .await
+                .is_empty();
+            let (came_with, ahead) = match ahead {
+                Some(ahead) if !is_here => (ahead.await.ok().flatten(), None),
+                ahead => (None, ahead),
+            };
+            let has_base = fetch_head(root, &self.origin, pr).await?
+                || came_with.as_deref() == Some(&pr.base.name);
+            step.done("");
+            let step = Step::start(say, "Checking it out");
+            let base = async {
+                if !has_base {
+                    self.fetch_base(root, pr, ahead).await;
+                }
+            };
+            let (checked_out, ()) =
+                tokio::join!(check_out(root, &into, pr, local_branch, on_forge), base);
+            checked_out?;
+            step.done(&folder(&into));
+            Placed {
+                path: into,
+                behind: None,
+                reused: false,
+            }
+        };
+        crate::packages::link(&main, &placed.path).await;
+        Ok(placed)
+    }
+
+    /// `fetch_base` of `pr`'s own, once GitHub has said where it is. One that moved may be on its
+    /// way with `ahead`: two fetches at once would each hold the other's ref.
+    async fn fetch_base(&self, path: &Path, pr: &Pr, ahead: Option<Ahead>) {
+        let base = &pr.base.name;
+        let tip = tip(&self.api, &self.repo, base).await;
+        if let Some(ahead) = ahead {
+            if tip.as_deref() != Some(&commit_at(path, &tracked(base)).await) {
+                let _ = ahead.await;
+            }
+        }
+        fetch_base(path, &self.origin, base, tip.as_deref()).await;
+    }
+}
+
+/// A folder by its own name.
+fn folder(path: &Path) -> String {
+    path.file_name()
+        .map_or_default(|n| n.to_string_lossy().into_owned())
+}
+
+/// The ref nit fetches pull request `number`'s head into. What a worktree was last brought to is
+/// apart from it, in `refs/nit/pull/<n>`.
+fn next_ref(number: u64) -> String {
+    format!("refs/nit/next/{number}")
+}
+
+async fn is_fetched(root: &Path, number: u64) -> bool {
+    git::exists(root, &next_ref(number)).await
+}
+
+/// Fetches pull request `number` before it is opened: its row is on show, and opening it is what
+/// most often comes next. Only its commits, into refs of nit's own; no folder is made. Nothing
+/// happens when nit has them, isn't signed in to GitHub, or your own command checks out.
+pub async fn fetch_ahead(root: &Path, number: u64) {
+    let Some(remote) = git::origin(root).await else {
+        return;
+    };
+    if git::host_kind(&remote.host) != "github"
+        || checkout_command(root, None).is_some()
+        || is_fetched(root, number).await
+    {
+        return;
+    }
+    if let Some(auth) = token(&remote.host).await {
+        fetch_once(root, &Origin::on_github(&remote, &auth), number).await;
+    }
+}
+
+/// Fetches a pull request nit knows only the number of, and the origin's default branch with it:
+/// most are against that, and asking for both takes one connection. Gives the branch it brought.
+/// Asked again while it is on its way, it waits for that one.
+async fn fetch_once(root: &Path, origin: &Origin, number: u64) -> Option<String> {
+    static FETCHING: Turns = LazyLock::new(Mutex::default);
+    let _turn = turn(&FETCHING, root, number).await;
+    if is_fetched(root, number).await {
+        return None;
+    }
+    let head = format!("+refs/pull/{number}/head:{}", next_ref(number));
+    // As this clone has it recorded: asking the origin would take another connection.
+    let base = git::remote_head(root, "origin")
+        .and_then(|name| name.strip_prefix("origin/").map(str::to_owned));
+    let with = base
+        .as_ref()
+        .map(|b| format!("+refs/heads/{b}:refs/remotes/origin/{b}"));
+    let refspecs: Vec<&str> = [Some(head.as_str()), with.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let fetched = origin.fetch(root, &refspecs).await;
+    base.filter(|_| fetched.is_some_and(|o| o.status.success()))
+}
+
+/// Whose turn it is, for work done once at a time on a pull request of a clone.
+type Turns = LazyLock<Mutex<HashMap<(PathBuf, u64), Arc<tokio::sync::Mutex<()>>>>>;
+
+async fn turn(turns: &Turns, root: &Path, number: u64) -> tokio::sync::OwnedMutexGuard<()> {
+    let this = {
+        let mut turns = lock(turns);
+        // Only one that is held or waited for is kept.
+        turns.retain(|_, t| Arc::strong_count(t) > 1);
+        Arc::clone(turns.entry((root.to_owned(), number)).or_default())
+    };
+    this.lock_owned().await
+}
+
+/// Has `pr`'s head in this clone, fetched with its base unless it was fetched ahead. `true` when
+/// that brought the base too.
+async fn fetch_head(root: &Path, origin: &Origin, pr: &Pr) -> anyhow::Result<bool> {
+    let next = next_ref(pr.number);
+    if commit_at(root, &format!("{next}^{{commit}}")).await == pr.head.sha {
+        return Ok(false);
+    }
+    // In this clone already, by your own fetch or because the commits are yours.
+    let kept = git::run(
+        root,
+        ["update-ref", &next, &format!("{}^{{commit}}", pr.head.sha)],
+    )
+    .await;
+    if kept.is_some_and(|o| o.status.success()) {
+        return Ok(false);
+    }
+    let base = &pr.base.name;
+    let from = format!("refs/pull/{}/head", pr.number);
+    let head = format!("+{from}:{next}");
+    let with = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+    let both = origin.fetch(root, &[&head, &with]).await;
+    if both.is_some_and(|o| o.status.success()) {
+        return Ok(true);
+    }
+    // A base branch that is gone takes the head's fetch down with it.
+    fetched(origin.fetch(root, &[&head]).await, &from)?;
+    Ok(false)
+}
+
+/// A fetch of the pull request's ref `from`, as an explained failure when it wasn't there.
+fn fetched(out: Option<std::process::Output>, from: &str) -> anyhow::Result<()> {
+    if let Some(o) = out.as_ref().filter(|o| !o.status.success()) {
+        if String::from_utf8_lossy(&o.stderr).contains("couldn't find remote ref") {
+            return Err(explained(
+                format!("The origin has no {from}"),
+                Some("That is where the host keeps the pull request's commits, and there is none with this number.".into()),
+                "Check the number, or pass the pull request's URL.",
+            ));
+        }
+    }
+    git_ok(out, "fetch")
 }
 
 /// The pull request by git alone, with no word from the host's API: its head fetched from the
@@ -426,6 +648,7 @@ async fn by_git(
     web: &str,
     number: u64,
     command: Option<config::Configured>,
+    say: &Say,
 ) -> anyhow::Result<Opened> {
     let what = named(kind, number);
     let Some(from) = pull_ref(kind, number) else {
@@ -439,6 +662,7 @@ async fn by_git(
     };
     let local = format!("pr-{number}");
     let never = |_: String| async { false };
+    let origin = Origin::default();
     let mut behind = None;
     let mut reused = false;
     let path = if let Some(command) = command {
@@ -458,24 +682,32 @@ async fn by_git(
         let main = main_checkout(root).await;
         let list = worktrees(root, &main, &local).await;
         let path = if let Some(path) = worktree_with(&list, &local, &local) {
-            behind = reuse(&path, number, &from, None, never).await;
+            let step = Step::start(say, "Looking for new commits");
+            behind = reuse(&path, &origin, number, &from, None, never).await;
+            step.done(&folder(&path));
             reused = !is_own(&path, &main, &local);
             path
         } else {
             let into = free_worktree(&main, &local, &list);
+            let step = Step::start(say, "Fetching its commits");
+            let head = format!("+{from}:{}", next_ref(number));
             term::try_task(
                 &format!("Fetching {what} by git"),
-                pull_into(root, &into, number, &from, &never),
-                |()| format!("Checked out into {}", term::tilde(&into)),
+                async { fetched(origin.fetch(root, &[&head]).await, &from) },
+                |()| format!("Fetched {what}"),
             )
             .await?;
+            step.done("");
+            let step = Step::start(say, "Checking it out");
+            pull_into(root, &into, number, &never).await?;
+            step.done(&folder(&into));
             into
         };
         crate::packages::link(&main, &path).await;
         path
     };
     let base_name = git::default_branch(&path).await;
-    fetch_base(&path, &base_name, None).await;
+    fetch_base(&path, &origin, &base_name, None).await;
     let base = format!("origin/{base_name}");
     if commit_at(&path, &format!("{base}^{{commit}}"))
         .await
@@ -531,18 +763,22 @@ async fn commit_at(path: &Path, name: &str) -> String {
     git::out(path, ["rev-parse", "--verify", "--quiet", name]).await
 }
 
+/// The commit this clone has the origin's `base` at, as git names it.
+fn tracked(base: &str) -> String {
+    format!("refs/remotes/origin/{base}^{{commit}}")
+}
+
 /// Fetches `origin/<base>`, unless it is already where GitHub says the branch is (`tip`): an old
 /// base would diff against the wrong commits, and a fetch that brings nothing still takes
 /// seconds to connect. Failing to fetch it is not worth stopping for. The refspec is spelled out:
 /// a single-branch clone's own would leave `origin/<base>` where it was.
-async fn fetch_base(path: &Path, base: &str, tip: Option<&str>) {
-    let tracking = format!("refs/remotes/origin/{base}");
-    let have = commit_at(path, &format!("{tracking}^{{commit}}")).await;
+async fn fetch_base(path: &Path, origin: &Origin, base: &str, tip: Option<&str>) {
+    let have = commit_at(path, &tracked(base)).await;
     if tip.is_some_and(|tip| tip == have) {
         return;
     }
-    let refspec = format!("+refs/heads/{base}:{tracking}");
-    let _ = git::run(path, ["fetch", "origin", &refspec, "--quiet"]).await;
+    let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+    let _ = origin.fetch(path, &[&refspec]).await;
 }
 
 /// Uses the worktree that already has pull request `number`, brought up to its head when that
@@ -550,6 +786,7 @@ async fn fetch_base(path: &Path, base: &str, tip: Option<&str>) {
 /// Gives why it was left behind, when it was.
 async fn reuse<F, Fut>(
     path: &Path,
+    origin: &Origin,
     number: u64,
     from: &str,
     want: Option<&str>,
@@ -564,7 +801,7 @@ where
     if want.is_some() && want == Some(commit_at(path, "HEAD^{commit}").await.as_str()) {
         return None;
     }
-    match bring_up(path, number, from, want, on_forge).await {
+    match bring_up(path, origin, number, from, want, on_forge).await {
         Brought::Current => None,
         Brought::Moved(to) => {
             term::step(&format!("moved it to the pull request's head, {to}"));
@@ -602,6 +839,7 @@ enum Brought {
 /// left as it is, and the reason is the reviewer's to read.
 async fn bring_up<F, Fut>(
     path: &Path,
+    origin: &Origin,
     number: u64,
     from: &str,
     want: Option<&str>,
@@ -622,20 +860,24 @@ where
     // head the worktree was last brought to stays in `pull` until it is brought to this one:
     // what it has from there is the pull request's, however often this is tried.
     let pull = format!("refs/nit/pull/{number}");
-    let next = format!("refs/nit/next/{number}");
+    let next = next_ref(number);
     let before = commit_at(path, &format!("{pull}^{{commit}}")).await;
+    let next_commit = async || commit_at(path, &format!("{next}^{{commit}}")).await;
+    // Fetched ahead, or by another review of it: there is nothing to ask for.
+    let has = want.is_some() && want == Some(next_commit().await.as_str());
     let refspec = format!("+{from}:{next}");
-    let fetched = git::run(path, ["fetch", "--quiet", "origin", &refspec]).await;
-    if !fetched.is_some_and(|o| o.status.success()) {
+    if !has
+        && !origin
+            .fetch(path, &[&refspec])
+            .await
+            .is_some_and(|o| o.status.success())
+    {
         return Brought::Left(format!(
             "Couldn't fetch pull request #{number}'s head, so the checkout at {} may be behind it.",
             term::tilde(path)
         ));
     }
-    let (head, theirs) = (
-        commit_at(path, "HEAD^{commit}").await,
-        commit_at(path, &format!("{next}^{{commit}}")).await,
-    );
+    let (head, theirs) = (commit_at(path, "HEAD^{commit}").await, next_commit().await);
     if head.is_empty() || theirs.is_empty() {
         return left("git couldn't read its commits.");
     }
@@ -820,13 +1062,23 @@ fn git_ok(out: Option<std::process::Output>, what: &str) -> anyhow::Result<()> {
     }
 }
 
-/// Pull request `number` from the origin's ref `from`, as branch `pr-<n>` in a new worktree at
-/// `into`. Fetched into nit's own ref first: `pr-<n>` moves only when that loses nothing of yours.
+/// Makes a worktree at `into` for `args`: a branch, or a new one and where it starts. git writes
+/// its files on as many threads as there are cores: a third off a checkout of ten thousand.
+async fn add_worktree(root: &Path, into: &Path, args: &[&str]) -> anyhow::Result<()> {
+    let into = into.display().to_string();
+    let add = ["-c", "checkout.workers=0", "worktree", "add", &into];
+    git_ok(
+        git::run(root, [add.as_slice(), args].concat()).await,
+        "worktree add",
+    )
+}
+
+/// Pull request `number` as nit fetched it (`next_ref`), as branch `pr-<n>` in a new worktree at
+/// `into`. The branch moves only when that loses nothing of yours.
 async fn pull_into<F, Fut>(
     root: &Path,
     into: &Path,
     number: u64,
-    from: &str,
     on_forge: &F,
 ) -> anyhow::Result<()>
 where
@@ -834,96 +1086,55 @@ where
     Fut: Future<Output = bool>,
 {
     let local = format!("pr-{number}");
-    let into_arg = into.display().to_string();
     let pull = format!("refs/nit/pull/{number}");
     let before = commit_at(root, &format!("{pull}^{{commit}}")).await;
-    let refspec = format!("+{from}:{pull}");
-    let fetched = git::run(root, ["fetch", "origin", &refspec]).await;
-    if let Some(o) = fetched.as_ref().filter(|o| !o.status.success()) {
-        if String::from_utf8_lossy(&o.stderr).contains("couldn't find remote ref") {
-            return Err(explained(
-                format!("The origin has no {from}"),
-                Some("That is where the host keeps the pull request's commits, and there is none with this number.".into()),
-                "Check the number, or pass the pull request's URL.",
-            ));
-        }
-    }
-    git_ok(fetched, "fetch")?;
+    let taken = git::run(root, ["update-ref", &pull, &next_ref(number)]).await;
+    git_ok(taken, "update-ref")?;
     nothing_of_yours_on(root, number, &local, &before, on_forge).await?;
     git_ok(
-        git::run(root, ["branch", "--force", &local, &pull]).await,
+        git::run(root, ["branch", "--no-track", "--force", &local, &pull]).await,
         "branch",
     )?;
-    git_ok(
-        git::run(root, ["worktree", "add", &into_arg, &local]).await,
-        "worktree add",
-    )
+    add_worktree(root, into, &[&local]).await
 }
 
-/// The built-in checkout: `gh pr checkout` into a new worktree (it sets push tracking, so a push
-/// from there updates the pull request, forks included), else the pull request's own ref.
-/// `on_forge` says whether the forge has a commit, as for `bring_up`.
+/// The built-in checkout: the pull request's head in a new worktree at `into`, on `branch`
+/// (`Pr::local_branch`), set up so a push from there updates the pull request. One that has ended
+/// is only read: its branch is often gone. `on_forge` says whether the forge has a commit, as for
+/// `bring_up`.
 async fn check_out<F, Fut>(
     root: &Path,
     into: &Path,
     pr: &Pr,
     branch: &str,
-    env: &[(&str, String)],
     on_forge: F,
 ) -> anyhow::Result<()>
 where
     F: Fn(String) -> Fut,
     Fut: Future<Output = bool>,
 {
-    // A merged or closed pull request's branch is often deleted, and a fork's can be: GitHub keeps
-    // its commits at refs/pull/<n>/head either way.
-    let from_pull_ref = pr.state == "closed" || pr.head.repo.is_none();
-    let into_arg = into.display().to_string();
-    let from = format!("refs/pull/{}/head", pr.number);
-    let from_ref = || pull_into(root, into, pr.number, &from, &on_forge);
-    let has_gh = tokio::process::Command::new("gh")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .is_ok_and(|s| s.success());
+    let has_ended = pr.state == "closed" || pr.head.repo.is_none();
     let ended = pr.merged_at.as_ref().map_or("closed", |_| "merged");
     term::try_task(
         &format!("Checking out PR #{}", pr.number),
         async {
-            if from_pull_ref || !has_gh {
-                return from_ref().await;
+            let is_ours = branch != format!("pr-{}", pr.number);
+            if !has_ended && is_ours {
+                if own_branch(root, into, pr, branch).await? {
+                    return Ok(());
+                }
+                term::warn(&format!(
+                    "Your {branch} isn't part of the pull request; using the pull request's commits instead"
+                ));
             }
-            git_ok(
-                git::run(root, ["worktree", "add", "--detach", &into_arg]).await,
-                "worktree add",
-            )?;
-            let checked = tokio::process::Command::new("gh")
-                .args(["pr", "checkout", &pr.number.to_string(), "--branch", branch])
-                .current_dir(into)
-                .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await
-                .is_ok_and(|s| s.success());
-            // Its word isn't enough: a worktree still where it was made would be reviewed as the
-            // pull request.
-            if checked && git::current_branch(into).await == branch {
-                return Ok(());
+            pull_into(root, into, pr.number, &on_forge).await?;
+            if !has_ended && !is_ours {
+                follow_fork(root, pr, branch).await;
             }
-            // Its branch is gone or unreachable: the pull request's ref still has its commits.
-            let _ = git::run(root, ["worktree", "remove", "--force", &into_arg]).await;
-            term::warn(&format!(
-                "gh couldn't check out {}; using the pull request's commits instead",
-                pr.head.name
-            ));
-            from_ref().await
+            Ok(())
         },
         |()| {
-            let how = if from_pull_ref {
+            let how = if has_ended {
                 c::dim(&format!("  ({ended}: from the PR's commits)"))
             } else {
                 String::new()
@@ -934,9 +1145,71 @@ where
     .await
 }
 
+/// Checks out `pr`'s own branch, one of this repository's, as `git switch` would: made at its head,
+/// or yours brought up to it. `false`, with nothing changed, when yours has gone another way.
+async fn own_branch(root: &Path, into: &Path, pr: &Pr, branch: &str) -> anyhow::Result<bool> {
+    let next = next_ref(pr.number);
+    let head = commit_at(root, &format!("{next}^{{commit}}")).await;
+    let yours = commit_at(root, &format!("refs/heads/{branch}^{{commit}}")).await;
+    let is_in = |old: String, new: String| async move {
+        git::run(root, ["merge-base", "--is-ancestor", &old, &new])
+            .await
+            .is_some_and(|o| o.status.success())
+    };
+    if yours.is_empty() {
+        add_worktree(root, into, &["--no-track", "-b", branch, &next]).await?;
+    } else if is_in(yours.clone(), head.clone()).await {
+        let forward = ["branch", "--no-track", "--force", branch, &next];
+        git_ok(git::run(root, forward).await, "branch")?;
+        add_worktree(root, into, &[branch]).await?;
+    } else if is_in(head.clone(), yours).await {
+        // Commits you haven't pushed yet, on top of it.
+        add_worktree(root, into, &[branch]).await?;
+    } else {
+        return Ok(false);
+    }
+    // The branch is where the pull request's head is: a fetch of it would say so.
+    let tracking = format!("refs/remotes/origin/{branch}");
+    let _ = git::run(root, ["update-ref", &tracking, &head]).await;
+    follow(root, branch, "origin", &format!("refs/heads/{branch}")).await;
+    Ok(true)
+}
+
+/// Sets `branch` to pull from a fork's pull request, and to push to it where you may.
+async fn follow_fork(root: &Path, pr: &Pr, branch: &str) {
+    let Some(repo) = pr.head.repo.as_ref().filter(|_| pr.maintainer_can_modify) else {
+        let from = format!("refs/pull/{}/head", pr.number);
+        return follow(root, branch, "origin", &from).await;
+    };
+    // The way you reach the origin is the way you reach GitHub.
+    let origin = git::out(root, ["remote", "get-url", "origin"]).await;
+    let is_https = origin.starts_with("https://") || origin.starts_with("http://");
+    let url = if is_https {
+        &repo.clone_url
+    } else {
+        &repo.ssh_url
+    };
+    follow(root, branch, url, &format!("refs/heads/{}", pr.head.name)).await;
+    let push = format!("branch.{branch}.pushRemote");
+    let _ = git::run(root, ["config", &push, url]).await;
+}
+
+/// Has `branch` pull from `merge` on `remote`, unless you set it to follow something.
+async fn follow(root: &Path, branch: &str, remote: &str, merge: &str) {
+    let key = |name: &str| format!("branch.{branch}.{name}");
+    if git::out(root, ["config", "--get", &key("merge")])
+        .await
+        .is_empty()
+    {
+        let _ = git::run(root, ["config", &key("remote"), remote]).await;
+        let _ = git::run(root, ["config", &key("merge"), merge]).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nit_app::progress::unsaid;
 
     #[tokio::test]
     async fn a_branch_is_reviewed_in_the_worktree_that_has_it_or_one_of_its_own() {
@@ -1064,19 +1337,19 @@ mod tests {
         let now = pushed(&origin, "two\n", false);
 
         // GitHub names the commit the checkout has: nothing is fetched.
-        fetch_base(&tree, "main", Some(&was)).await;
+        fetch_base(&tree, &Origin::default(), "main", Some(&was)).await;
         assert_eq!(base().await, was);
         // It names another, or says nothing: the base is fetched.
-        fetch_base(&tree, "main", Some(&now)).await;
+        fetch_base(&tree, &Origin::default(), "main", Some(&now)).await;
         assert_eq!(base().await, now);
         let later = pushed(&origin, "three\n", false);
-        fetch_base(&tree, "main", None).await;
+        fetch_base(&tree, &Origin::default(), "main", None).await;
         assert_eq!(base().await, later);
         // A clone that fetches only another branch still gets the base.
         let only = "+refs/heads/other:refs/remotes/origin/other";
         crate::git::tests::git(&tree, &["config", "remote.origin.fetch", only]);
         let last = pushed(&origin, "four\n", false);
-        fetch_base(&tree, "main", None).await;
+        fetch_base(&tree, &Origin::default(), "main", None).await;
         assert_eq!(base().await, last);
     }
 
@@ -1088,18 +1361,20 @@ mod tests {
         let read = || std::fs::read_to_string(tree.join("a.txt")).unwrap();
         let base = commit_at(&tree, "HEAD^{commit}").await;
         assert_eq!(
-            bring_up(&tree, 7, PULL, Some(&base), never).await,
+            bring_up(&tree, &Origin::default(), 7, PULL, Some(&base), never).await,
             Brought::Current
         );
 
         // New commits: the worktree follows, but only to the head GitHub named.
         let head = pushed(&origin, "two\n", false);
-        let stale = bring_up(&tree, 7, PULL, Some(&base), never).await;
+        // GitHub named the head from before a push that landed while nit fetched.
+        git(&tree, &["update-ref", "-d", "refs/nit/next/7"]);
+        let stale = bring_up(&tree, &Origin::default(), 7, PULL, Some(&base), never).await;
         assert!(
             matches!(&stale, Brought::Left(why) if why.contains("changed while")),
             "{stale:?}"
         );
-        let moved = bring_up(&tree, 7, PULL, Some(&head), never).await;
+        let moved = bring_up(&tree, &Origin::default(), 7, PULL, Some(&head), never).await;
         assert_eq!(moved, Brought::Moved(head[..7].to_owned()));
         assert_eq!(read(), "two\n");
 
@@ -1108,14 +1383,14 @@ mod tests {
         git(&origin, &["reset", "-q", "--hard", "HEAD~1"]);
         let head = pushed(&origin, "rewritten\n", false);
         std::fs::write(tree.join("a.txt"), "mine\n").unwrap();
-        let dirty = bring_up(&tree, 7, PULL, None, never).await;
+        let dirty = bring_up(&tree, &Origin::default(), 7, PULL, None, never).await;
         assert!(
             matches!(&dirty, Brought::Left(why) if why.contains("changes of your own")),
             "{dirty:?}"
         );
         git(&tree, &["checkout", "-q", "--", "a.txt"]);
         assert_eq!(
-            bring_up(&tree, 7, PULL, None, never).await,
+            bring_up(&tree, &Origin::default(), 7, PULL, None, never).await,
             Brought::Moved(head[..7].to_owned())
         );
         assert_eq!(read(), "rewritten\n");
@@ -1124,14 +1399,14 @@ mod tests {
         git(&tree, &["commit", "-q", "--allow-empty", "-m", "mine"]);
         git(&origin, &["reset", "-q", "--hard", "HEAD~1"]);
         let head = pushed(&origin, "again\n", false);
-        let yours = bring_up(&tree, 7, PULL, Some(&head), never).await;
+        let yours = bring_up(&tree, &Origin::default(), 7, PULL, Some(&head), never).await;
         assert!(
             matches!(&yours, Brought::Left(why) if why.contains("commits of your own")),
             "{yours:?}"
         );
         let on_github = |_: String| async { true };
         assert_eq!(
-            bring_up(&tree, 7, PULL, Some(&head), on_github).await,
+            bring_up(&tree, &Origin::default(), 7, PULL, Some(&head), on_github).await,
             Brought::Moved(head[..7].to_owned())
         );
         assert_eq!(read(), "again\n");
@@ -1139,7 +1414,7 @@ mod tests {
         // Changes of your own are never written over.
         let head = pushed(&origin, "three\n", false);
         std::fs::write(tree.join("a.txt"), "mine\n").unwrap();
-        let dirty = bring_up(&tree, 7, PULL, Some(&head), on_github).await;
+        let dirty = bring_up(&tree, &Origin::default(), 7, PULL, Some(&head), on_github).await;
         assert!(
             matches!(&dirty, Brought::Left(why) if why.contains("changes of your own")),
             "{dirty:?}"
@@ -1167,6 +1442,13 @@ mod tests {
         assert!(detail.contains("no such pull request"), "{detail}");
     }
 
+    /// Pull request 7's head, as nit has it before it checks out.
+    async fn fetch_next(tree: &Path) {
+        let head = "+refs/pull/7/head:refs/nit/next/7";
+        let out = Origin::default().fetch(tree, &[head]).await;
+        fetched(out, "refs/pull/7/head").unwrap();
+    }
+
     fn a_pr(full_name: Option<&str>) -> Pr {
         Pr {
             number: 4,
@@ -1179,11 +1461,14 @@ mod tests {
                 sha: String::new(),
                 repo: full_name.map(|n| HeadRepo {
                     full_name: n.into(),
+                    clone_url: format!("https://github.com/{n}.git"),
+                    ssh_url: format!("git@github.com:{n}.git"),
                 }),
             },
             base: BaseRef {
                 name: "main".into(),
             },
+            maintainer_can_modify: false,
         }
     }
 
@@ -1201,7 +1486,8 @@ mod tests {
         pr.number = 7;
         let into = dir.path().join("pr");
         let never = |_: String| async { false };
-        let out = check_out(&tree, &into, &pr, "pr-7", &[], never).await;
+        fetch_next(&tree).await;
+        let out = check_out(&tree, &into, &pr, "pr-7", never).await;
         let why = out.unwrap_err();
         let why = why.downcast_ref::<term::NitError>().unwrap();
         assert!(why.title.contains("pr-7"), "{}", why.title);
@@ -1210,7 +1496,8 @@ mod tests {
         assert!(!into.exists());
 
         git(&tree, &["branch", "-qD", "pr-7"]);
-        let out = check_out(&tree, &into, &pr, "pr-7", &[], never).await;
+        fetch_next(&tree).await;
+        let out = check_out(&tree, &into, &pr, "pr-7", never).await;
         assert!(out.is_ok(), "{out:?}");
         assert_eq!(
             std::fs::read_to_string(into.join("a.txt")).unwrap(),
@@ -1227,18 +1514,137 @@ mod tests {
         let into = dir.path().join("pr");
         let never = |_: String| async { false };
         pushed(&origin, "two\n", false);
-        let out = check_out(&tree, &into, &pr, "pr-7", &[], never).await;
+        fetch_next(&tree).await;
+        let out = check_out(&tree, &into, &pr, "pr-7", never).await;
         assert!(out.is_ok(), "{out:?}");
         git(&tree, &["worktree", "remove", into.to_str().unwrap()]);
 
         let head = pushed(&origin, "rewritten\n", true);
-        let out = check_out(&tree, &into, &pr, "pr-7", &[], never).await;
+        fetch_next(&tree).await;
+        let out = check_out(&tree, &into, &pr, "pr-7", never).await;
         assert!(out.is_ok(), "{out:?}");
         assert_eq!(git(&tree, &["rev-parse", "pr-7"]).trim(), head);
         assert_eq!(
             std::fs::read_to_string(into.join("a.txt")).unwrap(),
             "rewritten\n"
         );
+    }
+
+    /// The origin's branch `feat` as pull request 7, and what nit has of it: an open one of this
+    /// repository's own.
+    async fn own(origin: &Path, tree: &Path, text: &str, amend: bool) -> (Pr, String) {
+        let head = pushed(origin, text, amend);
+        fetch_next(tree).await;
+        let mut pr = a_pr(Some("acme/shop"));
+        pr.number = 7;
+        pr.head.name = "feat".into();
+        pr.head.sha.clone_from(&head);
+        (pr, head)
+    }
+
+    #[tokio::test]
+    async fn its_own_branch_is_checked_out_once_and_set_to_push_to_the_origin() {
+        use crate::git::tests::git;
+        let (dir, origin, tree) = checked_out();
+        let into = dir.path().join("pr");
+        let never = |_: String| async { false };
+        let (pr, head) = own(&origin, &tree, "two\n", false).await;
+        check_out(&tree, &into, &pr, "feat", never).await.unwrap();
+        assert_eq!(git(&into, &["rev-parse", "HEAD"]).trim(), head);
+        assert_eq!(git::current_branch(&into).await, "feat");
+        let set = |name: &str| git(&into, &["config", &format!("branch.feat.{name}")]);
+        assert_eq!(set("remote").trim(), "origin");
+        assert_eq!(set("merge").trim(), "refs/heads/feat");
+        // Where a fetch of the branch would put it: nothing is ahead or behind.
+        assert_eq!(commit_at(&tree, "refs/remotes/origin/feat").await, head);
+
+        // Yours is behind: brought up to it.
+        git(&tree, &["worktree", "remove", into.to_str().unwrap()]);
+        let (pr, head) = own(&origin, &tree, "three\n", false).await;
+        check_out(&tree, &into, &pr, "feat", never).await.unwrap();
+        assert_eq!(git(&into, &["rev-parse", "HEAD"]).trim(), head);
+
+        // Yours has a commit you haven't pushed: it stays, and is what you see.
+        std::fs::write(into.join("a.txt"), "mine\n").unwrap();
+        git(&into, &["commit", "-qam", "mine"]);
+        let mine = git(&into, &["rev-parse", "HEAD"]);
+        git(&tree, &["worktree", "remove", into.to_str().unwrap()]);
+        check_out(&tree, &into, &pr, "feat", never).await.unwrap();
+        assert_eq!(git(&into, &["rev-parse", "HEAD"]), mine);
+
+        // Yours went another way: it is left alone, and the pull request's commits are used.
+        git(&tree, &["worktree", "remove", into.to_str().unwrap()]);
+        let (pr, head) = own(&origin, &tree, "rewritten\n", true).await;
+        check_out(&tree, &into, &pr, "feat", never).await.unwrap();
+        assert_eq!(git(&tree, &["rev-parse", "feat"]), mine);
+        assert_eq!(git::current_branch(&into).await, "pr-7");
+        assert_eq!(git(&into, &["rev-parse", "HEAD"]).trim(), head);
+    }
+
+    #[tokio::test]
+    async fn a_forks_pull_request_pushes_to_the_fork_only_where_you_may() {
+        use crate::git::tests::git;
+        let (dir, origin, tree) = checked_out();
+        let into = dir.path().join("pr");
+        let never = |_: String| async { false };
+        let (mut pr, _) = own(&origin, &tree, "two\n", false).await;
+        let set = |name: &str| {
+            let key = format!("branch.pr-7.{name}");
+            let tree = tree.clone();
+            async move { git::out(&tree, ["config", "--get", &key]).await }
+        };
+        check_out(&tree, &into, &pr, "pr-7", never).await.unwrap();
+        assert_eq!(set("remote").await, "origin");
+        assert_eq!(set("merge").await, "refs/pull/7/head");
+        assert_eq!(set("pushRemote").await, "");
+
+        git(&tree, &["worktree", "remove", into.to_str().unwrap()]);
+        git(&tree, &["branch", "-qD", "pr-7"]);
+        pr.maintainer_can_modify = true;
+        check_out(&tree, &into, &pr, "pr-7", never).await.unwrap();
+        // The origin isn't over HTTPS here, so the fork isn't either.
+        assert_eq!(set("pushRemote").await, "git@github.com:acme/shop.git");
+        assert_eq!(set("merge").await, "refs/heads/feat");
+    }
+
+    #[tokio::test]
+    async fn a_first_open_fetches_the_head_and_the_base_together_and_never_twice() {
+        use crate::git::tests::git;
+        let (_dir, origin, tree) = checked_out();
+        let from = Origin::default();
+        let was = commit_at(&tree, "refs/remotes/origin/main").await;
+        let head = pushed(&origin, "two\n", false);
+        let (one, two) = tokio::join!(fetch_once(&tree, &from, 7), fetch_once(&tree, &from, 7));
+        assert_eq!([one, two].iter().flatten().collect::<Vec<_>>(), ["main"]);
+        assert_eq!(commit_at(&tree, "refs/nit/next/7").await, head);
+        assert_ne!(commit_at(&tree, "refs/remotes/origin/main").await, was);
+
+        // GitHub names the head it has: nothing to fetch. It names another: both again.
+        let mut pr = a_pr(None);
+        pr.number = 7;
+        pr.head.sha = head;
+        assert!(!fetch_head(&tree, &from, &pr).await.unwrap());
+        pr.head.sha = pushed(&origin, "three\n", false);
+        assert!(fetch_head(&tree, &from, &pr).await.unwrap());
+        assert_eq!(commit_at(&tree, "refs/nit/next/7").await, pr.head.sha);
+
+        // Its commits are here by your own fetch, before nit's: none of its own.
+        let yours = pushed(&origin, "yours\n", false);
+        git(&tree, &["fetch", "-q", "origin", "refs/pull/7/head"]);
+        pr.head.sha.clone_from(&yours);
+        assert!(!fetch_head(&tree, &from, &pr).await.unwrap());
+        assert_eq!(commit_at(&tree, "refs/nit/next/7").await, yours);
+
+        // Its base is gone from the origin: the head still comes.
+        pr.base.name = "deleted".into();
+        pr.head.sha = pushed(&origin, "four\n", false);
+        assert!(!fetch_head(&tree, &from, &pr).await.unwrap());
+        assert_eq!(commit_at(&tree, "refs/nit/next/7").await, pr.head.sha);
+        // And one with no such number says so.
+        git(&origin, &["update-ref", "-d", "refs/pull/7/head"]);
+        pr.head.sha = "0".into();
+        let why = fetch_head(&tree, &from, &pr).await.unwrap_err();
+        assert!(why.to_string().contains("refs/pull/7/head"), "{why}");
     }
 
     #[tokio::test]
@@ -1250,7 +1656,7 @@ mod tests {
         std::fs::create_dir(&taken).unwrap();
         std::fs::write(taken.join("mine.txt"), "mine\n").unwrap();
 
-        let open = || by_git(&app, "github", "https://h/o/r", 7, None);
+        let open = || by_git(&app, "github", "https://h/o/r", 7, None, &unsaid);
         let opened = open().await.unwrap();
         let next = dir.path().join("app-pr-7-2");
         assert_eq!(git::real_of(&opened.path), git::real_of(&next));
@@ -1311,7 +1717,7 @@ mod tests {
     async fn a_pull_request_opens_by_number_with_no_sign_in_against_the_default_branch() {
         use crate::git::tests::git;
         let (dir, origin, app) = hosted("refs/pull/7/head");
-        let opened = by_git(&app, "github", "https://h/o/r", 7, None)
+        let opened = by_git(&app, "github", "https://h/o/r", 7, None, &unsaid)
             .await
             .unwrap();
         assert_eq!(
@@ -1340,7 +1746,7 @@ mod tests {
         git(&origin, &["commit", "-qam", "more"]);
         git(&origin, &["update-ref", "refs/pull/7/head", "HEAD"]);
         git(&origin, &["checkout", "-q", "trunk"]);
-        let again = by_git(&app, "github", "https://h/o/r", 7, None)
+        let again = by_git(&app, "github", "https://h/o/r", 7, None, &unsaid)
             .await
             .unwrap();
         assert_eq!(again.path, opened.path);
@@ -1348,7 +1754,7 @@ mod tests {
         assert_eq!(read(), "three\n");
 
         // A number the origin has nothing for is said as that.
-        let none = by_git(&app, "github", "https://h/o/r", 8, None)
+        let none = by_git(&app, "github", "https://h/o/r", 8, None, &unsaid)
             .await
             .unwrap_err();
         let none = none.downcast_ref::<term::NitError>().unwrap();
@@ -1363,14 +1769,14 @@ mod tests {
         assert_eq!(pull_ref("bitbucket", 7), None);
 
         let (_dir, _origin, app) = hosted("refs/merge-requests/7/head");
-        let opened = by_git(&app, "gitlab", "https://h/o/r", 7, None)
+        let opened = by_git(&app, "gitlab", "https://h/o/r", 7, None, &unsaid)
             .await
             .unwrap();
         assert_eq!(opened.title, "Merge request !7");
         let read = std::fs::read_to_string(opened.path.join("a.txt")).unwrap();
         assert_eq!(read, "two\n");
         // Bitbucket keeps no such ref, and is told so before any fetch.
-        let none = by_git(&app, "bitbucket", "https://h/o/r", 7, None)
+        let none = by_git(&app, "bitbucket", "https://h/o/r", 7, None, &unsaid)
             .await
             .unwrap_err();
         let none = none.downcast_ref::<term::NitError>().unwrap();

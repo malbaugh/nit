@@ -286,6 +286,34 @@ pub(super) async fn about(
     }))
 }
 
+/// How much of the log's end a report may carry: its lines, and the most read to find them.
+const LOG_LINES: usize = 40;
+const LOG_BYTES: u64 = 32 * 1024;
+
+/// The end of nit's log, for a bug report you chose to add it to.
+pub(super) async fn log_tail() -> Json<serde_json::Value> {
+    let lines = tokio::task::spawn_blocking(|| last_lines(&super::files().log))
+        .await
+        .unwrap_or_default();
+    Json(json!({ "lines": lines }))
+}
+
+fn last_lines(path: &std::path::Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut end = Vec::new();
+    let read = std::fs::File::open(path).and_then(|mut file| {
+        let from = file.metadata()?.len().saturating_sub(LOG_BYTES);
+        file.seek(SeekFrom::Start(from))?;
+        file.read_to_end(&mut end)
+    });
+    if read.is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&end);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(LOG_LINES)..].join("\n")
+}
+
 /// Whether starting at login was offered (or turned on or off) before: it is offered once.
 const LOGIN_OFFERED: &str = "login-offered";
 
@@ -400,6 +428,18 @@ pub(super) async fn update_now(State(d): State<Arc<Daemon>>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_carries_the_end_of_the_log_and_a_log_that_is_not_there_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("nit.log");
+        assert_eq!(last_lines(&log), "");
+        let lines: Vec<String> = (0..5_000).map(|n| format!("line {n}")).collect();
+        std::fs::write(&log, lines.join("\n\n")).unwrap();
+        let end = last_lines(&log);
+        assert_eq!(end.lines().count(), LOG_LINES);
+        assert!(end.starts_with("line 4960\n") && end.ends_with("line 4999"));
+    }
 
     #[test]
     fn nit_installs_an_update_itself_only_when_asked_and_only_a_release_of_its_own() {

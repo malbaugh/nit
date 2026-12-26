@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 
-pub use api::{fail, internal, ok, ApiResult};
+pub use api::{fail, internal, ok, told, ApiResult};
 pub use code::intel;
-pub use page::{asset, boot_script, index, panel};
+pub use page::{asset, boot_script, editor_theme, index, panel};
 pub use rating::{kept as kept_rating, rated};
 pub use review::{coreview_key, guide_key, read_again};
 pub use settings::{save_shared, watch_settings};
@@ -74,6 +74,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/desk", get(desk::state))
         .route("/api/revert", post(drafts::revert_change))
         .route("/api/boot.js", get(page::boot_js))
+        .route("/api/editor-theme", get(page::editor_theme))
         .route("/api/symbols", get(code::symbols))
         .route("/api/files", get(code::files))
         .route("/api/files/all", get(code::all_files))

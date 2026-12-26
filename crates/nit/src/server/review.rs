@@ -5,9 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
-use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
@@ -15,13 +13,14 @@ use axum::Json;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
-use super::api::{fail, internal, ok, q, ApiError, ApiResult, Q};
+use super::api::{fail, internal, ok, q, told, ApiError, ApiResult, Q};
 use super::marks;
 use super::shape;
 use super::state::{AppState, Shared};
 use nit_ai::coreview::{place_guide, FileDiffs};
 use nit_ai::guidelines::changed_paths;
 use nit_app::conf::{ConfigFile, Files};
+use nit_app::progress::{unsaid, Say, Step};
 use nit_app::sync::lock;
 use nit_app::types::{FileCategory, FileContents, GuideChapter, LiveEvent, PatchFile, ReviewData};
 use nit_code::pixeldiff::{self, Unreadable};
@@ -61,37 +60,20 @@ pub(super) async fn review(State(s): State<Shared>, Query(query): Q) -> Result<R
         .map(str::to_owned)
         .collect();
     if !query.contains_key("progress") {
-        return ok(build_review(&s, &hide, q(&query, "have"), &|_| ()).await?);
+        return ok(build_review(&s, &hide, q(&query, "have"), &unsaid).await?);
     }
     // The first load: each step as it starts and ends, then the review, one JSON line each, so
     // the page can say what is being done.
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
-        let say = |event: Value| {
-            // The page went away: nobody to tell.
-            let _ = tx.send(format!("{event}\n"));
-        };
-        match build_review(&s, &hide, "", &say).await {
+    Ok(told(move |say| async move {
+        match build_review(&s, &hide, "", &*say).await {
             // Written out as it is, not first copied into a JSON value.
             Ok(data) => match serde_json::to_string(&data) {
-                Ok(data) => {
-                    let _ = tx.send(format!("{{\"review\":{data}}}\n"));
-                }
-                Err(e) => say(json!({"error": internal(e).1})),
+                Ok(data) => format!("{{\"review\":{data}}}"),
+                Err(e) => json!({"error": internal(e).1}).to_string(),
             },
-            Err(ApiError(_, message)) => say(json!({"error": message})),
+            Err(ApiError(_, message)) => json!({"error": message}).to_string(),
         }
-    });
-    let lines = futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv()
-            .await
-            .map(|line| (Ok::<_, std::convert::Infallible>(line), rx))
-    });
-    Ok((
-        [(header::CONTENT_TYPE, "application/x-ndjson")],
-        Body::from_stream(lines),
-    )
-        .into_response())
+    }))
 }
 
 /// What was sorted for the patch the page was told of (`rev`), while it is the one kept: the page
@@ -127,30 +109,6 @@ pub(super) async fn patch_parts(State(s): State<Shared>, Query(query): Q) -> Api
         })
         .collect();
     ok(parts)
-}
-
-/// One step of building the review, for the page's loader: `start` with what is being done,
-/// then `done` with what came of it and how long it took.
-struct Step<'a> {
-    say: &'a (dyn Fn(Value) + Sync),
-    label: String,
-    started: Instant,
-}
-
-impl<'a> Step<'a> {
-    fn start(say: &'a (dyn Fn(Value) + Sync), label: String) -> Self {
-        say(json!({"start": label}));
-        Self {
-            say,
-            label,
-            started: Instant::now(),
-        }
-    }
-
-    fn done(self, detail: &str) {
-        let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        (self.say)(json!({"done": self.label, "detail": detail, "ms": ms}));
-    }
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -262,11 +220,7 @@ pub(super) fn parts_of(patch: &str) -> Vec<Part> {
     parts
 }
 
-async fn sorted(
-    s: &AppState,
-    hide: &BTreeSet<String>,
-    say: &(dyn Fn(Value) + Sync),
-) -> Arc<Sorted> {
+async fn sorted(s: &AppState, hide: &BTreeSet<String>, say: &Say) -> Arc<Sorted> {
     let step = Step::start(say, format!("Reading the diff against {}", s.base));
     let (text, spaced) = tokio::join!(s.patch(false), s.patch(true));
     let files = ConfigFile::shared().get().config.files.clone();
@@ -278,7 +232,7 @@ async fn sorted(
     });
     if let Some(kept) = kept {
         step.done(&kept.read);
-        Step::start(say, "Sorting the files".into()).done(&kept.sort);
+        Step::start(say, "Sorting the files").done(&kept.sort);
         return kept;
     }
     let all = changed_paths(&text);
@@ -291,7 +245,7 @@ async fn sorted(
     );
     step.done(&read);
 
-    let step = Step::start(say, "Sorting the files".into());
+    let step = Step::start(say, "Sorting the files");
     let shown_from = if hide.contains("space") {
         &spaced
     } else {
@@ -395,7 +349,7 @@ pub async fn read_again(s: &AppState) {
     .filter(|(is_hidden, _)| *is_hidden)
     .map(|(_, kind)| kind.to_owned())
     .collect();
-    let sorted = sorted(s, &hide, &|_| ()).await;
+    let sorted = sorted(s, &hide, &unsaid).await;
     keep_shape(s, &sorted);
     super::rating::rate_now(s, true).await;
 }
@@ -406,7 +360,7 @@ async fn build_review(
     s: &AppState,
     hide: &BTreeSet<String>,
     have: &str,
-    say: &(dyn Fn(Value) + Sync),
+    say: &Say,
 ) -> Result<ReviewData, ApiError> {
     let seen = s.follow_branch().await;
     let sorted = sorted(s, hide, say).await;
@@ -414,7 +368,7 @@ async fn build_review(
 
     keep_shape(s, &sorted);
 
-    let step = Step::start(say, "Placing your comments".into());
+    let step = Step::start(say, "Placing your comments");
     let (viewed, changed_since_viewed) = viewed_now(s, text, &sorted.patch);
     let guide = serde_json::from_value::<Vec<GuideChapter>>(s.store.setting(&guide_key(s)))
         .ok()
@@ -532,7 +486,7 @@ pub(super) async fn file(State(s): State<Shared>, Query(query): Q) -> ApiResult 
     })
 }
 
-/// The images the diff shows as pictures (`web/review/ImageDiff.tsx` keeps the same list).
+/// The images the diff shows as pictures (`web/modules/diff/ui/ImageDiff.tsx` keeps the same list).
 pub(super) fn image_type(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {

@@ -4,6 +4,7 @@
 pub mod categories;
 pub mod checkout;
 pub mod config;
+mod fetch;
 pub mod git;
 pub mod github;
 pub mod merge;

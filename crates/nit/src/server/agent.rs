@@ -436,9 +436,10 @@ pub(super) async fn tested(
             .or_else(|| nit_repo::categories::category_by_path(file))
             == Some(FileCategory::Test)
     };
+    let names: Vec<&str> = declared.iter().map(|(_, name, _)| name.as_str()).collect();
+    let found = s.nav.references_each(&names, diff).await;
     let mut out = Vec::new();
-    for (file, name, line) in declared {
-        let uses = s.nav.references(&name, diff).await;
+    for ((file, name, line), uses) in declared.into_iter().zip(found) {
         let (mut in_change, mut elsewhere): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         for key in ["changed", "untouched"] {
             for place in uses[key].as_array().map_or(&[][..], Vec::as_slice) {

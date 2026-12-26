@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use nit_core::{DiffLang, Finder, GrepOptions};
+use nit_core::{DiffLang, Finder, GrepOptions, Words};
 
 fn repo() -> (tempfile::TempDir, Finder) {
     let dir = tempfile::tempdir().unwrap();
@@ -256,4 +256,70 @@ fn a_shape_is_found_in_the_files_that_hold_its_words_in_every_language_it_parses
         .map(|m| (m.path.as_str(), m.line))
         .collect();
     assert_eq!(found, [("lib/raise.py", 2)]);
+}
+
+/// Every place `among` gives for `name`, as text.
+fn listed(finder: &Finder, among: &Words, name: &str) -> [String; 2] {
+    [
+        format!("{:?}", finder.references_among(among, name, &[]).unwrap()),
+        format!("{:?}", finder.mentions_among(among, name).unwrap()),
+    ]
+}
+
+#[test]
+fn names_looked_for_together_are_found_where_each_is_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = format!("const pad = \"{}\"; load(loadAll);\n", "x".repeat(700));
+    let many = "load(1); load(2);\n".repeat(260);
+    let files: [(&str, &str); 5] = [
+        (
+            "a.ts",
+            "function load() {}\nfunction loadAll() { load(); $load(); }\nconst éload = 1;\n",
+        ),
+        ("b.ts", &long),
+        ("c.ts", &many),
+        (
+            "d.ts",
+            "throw new Error(\"not found\");\nstore.$load(\"not founded\");\nglob(\"a/*.ts !b\");\n",
+        ),
+        ("e.md", "Call load, then loadAll.\n"),
+    ];
+    for (path, text) in files {
+        std::fs::write(dir.path().join(path), text).unwrap();
+    }
+    let finder = Finder::open(dir.path().to_str().unwrap()).unwrap();
+    assert!(finder.wait_until_ready(Duration::from_secs(10)));
+    let names = [
+        "load",
+        "loadAll",
+        "$load",
+        "éload",
+        "not found",
+        "a/*.ts !b",
+        "nowhere",
+        "load",
+    ];
+    let together = finder.words(names).unwrap();
+    for name in names {
+        let alone = listed(&finder, &Words::default(), name);
+        assert_eq!(listed(&finder, &together, name), alone, "{name}");
+    }
+    assert!(!finder.references("load", &[]).unwrap().items.is_empty());
+}
+
+#[test]
+fn a_name_on_very_many_lines_leaves_the_others_found_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    // More lines than one pass reads, before the only file with the other name.
+    for i in 0..120 {
+        std::fs::write(dir.path().join(format!("a{i}.ts")), "item();\n".repeat(200)).unwrap();
+    }
+    std::fs::write(dir.path().join("z.ts"), "rare();\nitem();\n").unwrap();
+    let finder = Finder::open(dir.path().to_str().unwrap()).unwrap();
+    assert!(finder.wait_until_ready(Duration::from_secs(10)));
+    let together = finder.words(["item", "rare", "none"]).unwrap();
+    for name in ["item", "rare", "none"] {
+        let alone = listed(&finder, &Words::default(), name);
+        assert_eq!(listed(&finder, &together, name), alone, "{name}");
+    }
 }

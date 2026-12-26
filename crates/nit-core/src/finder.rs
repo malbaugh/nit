@@ -3,11 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use crate::cols::{to_u32, utf16_at};
 use crate::{facts, EngineError, Lang, Symbol, Written};
+use aho_corasick::AhoCorasick;
 use fff_search::{
     FilePicker, FilePickerOptions, FuzzySearchOptions, GrepMode, GrepResult, GrepSearchOptions,
     PaginationArgs, QueryParser, SharedFilePicker, SharedFrecency,
@@ -19,6 +20,12 @@ use regex::Regex;
 const MAX_FILES_CHECKED: usize = 150;
 /// The most lines one whole-word search returns.
 const WORD_PAGE: usize = 1000;
+/// The most lines one whole-word search returns from a file.
+const WORD_PER_FILE: usize = 200;
+/// The most lines one pass for several names reads into memory.
+const WORDS_PAGE: usize = 20_000;
+/// How long one search for whole words goes on once it has found some.
+const WORD_BUDGET_MS: u64 = 2000;
 /// The bytes of a matched line fff keeps, at most; it cuts the rest at a character boundary.
 const FFF_LINE_BYTES: usize = 512;
 
@@ -101,6 +108,7 @@ pub struct Definition {
 }
 
 /// A raw match with byte offsets, before it is shaped for a caller.
+#[derive(Clone)]
 struct Hit {
     path: String,
     line: u32,
@@ -293,7 +301,7 @@ pub(crate) fn read(root: &Path, path: &str) -> Option<String> {
 }
 
 /// Hits grouped by file, files in the order they first matched.
-fn by_file(hits: Vec<Hit>) -> Vec<(String, Vec<Hit>)> {
+fn by_file(hits: Vec<Hit>) -> Lines {
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut files: Vec<(String, Vec<Hit>)> = Vec::new();
     for hit in hits {
@@ -306,6 +314,59 @@ fn by_file(hits: Vec<Hit>) -> Vec<(String, Vec<Hit>)> {
         }
     }
     files
+}
+
+/// Lines by file, in the order the search came to them.
+type Lines = Vec<(String, Vec<Hit>)>;
+
+/// The lines that hold each of several names, found together ([`Finder::words`]).
+#[derive(Default)]
+pub struct Words(HashMap<String, Lines>);
+
+/// `text` as a pattern with nothing in it fff reads as its own: a space would end the pattern,
+/// and a word with a slash or a star would narrow the files.
+fn literal(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_' {
+            let _ = write!(out, "\\x{:02X}", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether `name`, found at `at`, ends where a word ends: `\b` on each side that is a word's
+/// letter, as [`edges`] asks fff for it.
+fn on_edges(line: &str, name: &str, at: usize) -> bool {
+    let letter = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+    let (line, word) = (line.as_bytes(), name.as_bytes());
+    let end = at + word.len();
+    !(word.first().is_some_and(letter) && at > 0 && line.get(at - 1).is_some_and(letter)
+        || word.last().is_some_and(letter) && line.get(end).is_some_and(letter))
+}
+
+/// The lines of one file with each of `names`, by its place among them. `any` finds the names.
+fn split(any: &AhoCorasick, names: &[&str], hits: &[Hit]) -> Vec<Vec<Hit>> {
+    let mut of = vec![Vec::new(); names.len()];
+    let mut on_line = HashSet::new();
+    for hit in hits {
+        on_line.clear();
+        for found in any.find_overlapping_iter(hit.line_text()) {
+            let i = found.pattern().as_usize();
+            if let (Some(name), Some(lines)) = (names.get(i), of.get_mut(i)) {
+                if lines.len() < WORD_PER_FILE
+                    && on_edges(hit.line_text(), name, found.start())
+                    && on_line.insert(i)
+                {
+                    lines.push(hit.clone());
+                }
+            }
+        }
+    }
+    of
 }
 
 /// The index of one repository. Scanning and watching run on fff's background threads.
@@ -467,48 +528,119 @@ impl Finder {
         Ok((files.into_iter().map(|(path, _)| path).collect(), all))
     }
 
-    fn word(&self, name: &str) -> Result<Vec<(String, Vec<Hit>)>, EngineError> {
-        let escaped = regex::escape(name);
-        let whole = pattern(&format!(
-            r"(^|[^\p{{L}}\p{{N}}_$]){escaped}($|[^\p{{L}}\p{{N}}_$])"
-        ))?;
+    fn word(&self, name: &str) -> Result<Lines, EngineError> {
         let found = self.with(|picker| {
             let (start, end) = edges(name);
-            let query = format!("{start}{escaped}{end}");
+            let query = format!("{start}{}{end}", regex::escape(name));
             let parsed = fff_search::parse_grep_query(&query);
             let options = GrepSearchOptions {
-                max_matches_per_file: 200,
+                max_matches_per_file: WORD_PER_FILE,
                 smart_case: false,
                 page_limit: WORD_PAGE,
                 mode: GrepMode::Regex,
-                time_budget_ms: 2000,
+                time_budget_ms: WORD_BUDGET_MS,
                 classify_definitions: true,
                 ..GrepSearchOptions::default()
             };
             Ok(hits(&picker.grep(&parsed, &options), picker))
         })?;
         let mut files = by_file(found);
-        for (path, hits) in &mut files {
-            if hits.iter().any(Hit::cut) {
-                let source = read(&self.root, path).unwrap_or_default();
-                let lines: Vec<&str> = source.split('\n').collect();
-                for hit in hits.iter_mut().filter(|h| h.cut()) {
-                    let line = lines.get(hit.line.saturating_sub(1) as usize);
-                    hit.full = line.map(|l| l.trim_end_matches('\r').to_owned());
+        self.complete(&mut files);
+        Ok(whole(name, files))
+    }
+
+    /// Reads the lines fff cut short.
+    fn complete(&self, files: &mut Lines) {
+        for (path, hits) in files {
+            if !hits.iter().any(Hit::cut) {
+                continue;
+            }
+            let source = read(&self.root, path).unwrap_or_default();
+            let lines: Vec<&str> = source.split('\n').collect();
+            for hit in hits.iter_mut().filter(|h| h.cut()) {
+                let line = lines.get(hit.line.saturating_sub(1) as usize);
+                hit.full = line.map(|l| l.trim_end_matches('\r').to_owned());
+            }
+        }
+    }
+
+    /// Looks for all of `names` in one pass over the files, where asking for each opens the same
+    /// files again and again. What it finds of a name is what a search for it alone does; a name
+    /// it leaves out is searched for alone when it is asked about.
+    ///
+    /// # Errors
+    /// When the index is closed.
+    pub fn words<'n>(
+        &self,
+        names: impl IntoIterator<Item = &'n str>,
+    ) -> Result<Words, EngineError> {
+        let mut words = Words::default();
+        let mut left: Vec<&str> = names.into_iter().filter(|n| !n.is_empty()).collect();
+        left.sort_unstable();
+        left.dedup();
+        while left.len() > 1 {
+            // As one pattern, not fff's search for several texts: that one passes over files
+            // when its index can't narrow one of them.
+            let query = format!(
+                "({})",
+                left.iter()
+                    .map(|n| literal(n))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            );
+            let (found, all) = self.with(|picker| {
+                let options = GrepSearchOptions {
+                    max_matches_per_file: usize::MAX,
+                    smart_case: false,
+                    page_limit: WORDS_PAGE,
+                    mode: GrepMode::Regex,
+                    time_budget_ms: WORD_BUDGET_MS,
+                    classify_definitions: true,
+                    ..GrepSearchOptions::default()
+                };
+                let result = picker.grep(&fff_search::parse_grep_query(&query), &options);
+                Ok((hits(&result, picker), result.next_file_offset == 0))
+            })?;
+            let mut files = by_file(found);
+            self.complete(&mut files);
+            let Ok(any) = AhoCorasick::new(&left) else {
+                break;
+            };
+            let mut by_name: Vec<(usize, Lines)> = vec![(0, Vec::new()); left.len()];
+            let split = parallel(&files, |(_, hits)| split(&any, &left, hits));
+            for ((path, _), of) in files.iter().zip(split) {
+                for ((count, lines), hits) in by_name.iter_mut().zip(of) {
+                    if *count < WORD_PAGE && !hits.is_empty() {
+                        *count += hits.len();
+                        lines.push((path.clone(), hits));
+                    }
                 }
             }
-            hits.retain_mut(|hit| {
-                // What comes before the name ends where the name starts.
-                let at = whole.captures(hit.line_text()).and_then(|c| c.get(1));
-                let Some(at) = at.map(|b| b.end()) else {
-                    return false;
-                };
-                hit.col = at;
-                true
-            });
+            // The page ended before the files did: the names with a full answer are done, and
+            // the rest, without those common ones, are looked for again from the start.
+            let asked = left.len();
+            let mut next = Vec::new();
+            for (name, (count, lines)) in left.into_iter().zip(by_name) {
+                if all || count >= WORD_PAGE {
+                    words.0.insert(name.to_owned(), whole(name, lines));
+                } else {
+                    next.push(name);
+                }
+            }
+            if next.len() == asked {
+                break;
+            }
+            left = next;
         }
-        files.retain(|(_, hits)| !hits.is_empty());
-        Ok(files)
+        Ok(words)
+    }
+
+    /// The lines with `name`: those `words` has, or a search for it.
+    fn word_among(&self, words: &Words, name: &str) -> Result<Lines, EngineError> {
+        words
+            .0
+            .get(name)
+            .map_or_else(|| self.word(name), |lines| Ok(lines.clone()))
     }
 
     /// Uses of `name` in code: matches that are identifiers, not text in comments or strings.
@@ -517,11 +649,24 @@ impl Finder {
     /// # Errors
     /// When the index is closed.
     pub fn references(&self, name: &str, in_diff: &[String]) -> Result<References, EngineError> {
+        self.references_among(&Words::default(), name, in_diff)
+    }
+
+    /// [`Self::references`], of a name looked for with others.
+    ///
+    /// # Errors
+    /// When the index is closed.
+    pub fn references_among(
+        &self,
+        words: &Words,
+        name: &str,
+        in_diff: &[String],
+    ) -> Result<References, EngineError> {
         let docs = pattern(r"(?i)\.(md|mdx|markdown|txt|rst|adoc)$")?;
         let in_diff: HashSet<&str> = in_diff.iter().map(String::as_str).collect();
         // A mention in documentation isn't a use.
         let mut files: Vec<_> = self
-            .word(name)?
+            .word_among(words, name)?
             .into_iter()
             .filter(|(path, _)| !docs.is_match(path))
             .collect();
@@ -544,8 +689,16 @@ impl Finder {
     /// # Errors
     /// When the index is closed.
     pub fn mentions(&self, name: &str) -> Result<References, EngineError> {
+        self.mentions_among(&Words::default(), name)
+    }
+
+    /// [`Self::mentions`], of a name looked for with others.
+    ///
+    /// # Errors
+    /// When the index is closed.
+    pub fn mentions_among(&self, words: &Words, name: &str) -> Result<References, EngineError> {
         let docs = pattern(r"(?i)\.(md|mdx|markdown|txt|rst|adoc)$")?;
-        let files = self.word(name)?;
+        let files = self.word_among(words, name)?;
         let items = files
             .into_iter()
             .filter(|(path, _)| !docs.is_match(path))
@@ -616,6 +769,41 @@ impl Finder {
             .map(|(path, _)| path)
             .collect())
     }
+}
+
+/// Whether a character is part of a word, in any alphabet.
+fn in_word(c: char) -> bool {
+    static LETTER: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}]$").ok());
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    }
+    let mut text = [0; 4];
+    LETTER
+        .as_ref()
+        .is_some_and(|r| r.is_match(c.encode_utf8(&mut text)))
+}
+
+/// Where `name` first stands in `line` as a whole word, in bytes.
+fn whole_word(line: &str, name: &str) -> Option<usize> {
+    line.match_indices(name).map(|(at, _)| at).find(|&at| {
+        let before = line.get(..at).and_then(|t| t.chars().next_back());
+        let after = line.get(at + name.len()..).and_then(|t| t.chars().next());
+        !(before.is_some_and(in_word) || after.is_some_and(in_word))
+    })
+}
+
+/// The lines of `files` where `name` is a whole word, each with where it stands.
+fn whole(name: &str, mut files: Lines) -> Lines {
+    for (_, hits) in &mut files {
+        hits.retain_mut(|hit| {
+            whole_word(hit.line_text(), name).is_some_and(|at| {
+                hit.col = at;
+                true
+            })
+        });
+    }
+    files.retain(|(_, hits)| !hits.is_empty());
+    files
 }
 
 /// A line that reads as a declaration of `name`, in any of the languages nit reads.

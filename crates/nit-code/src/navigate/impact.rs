@@ -6,14 +6,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::pin::pin;
+use std::sync::Arc;
 
 use futures_util::StreamExt;
-
-use nit_core::{is_member, Lang, Reference, Symbol, Written};
+use nit_core::{is_member, Lang, Reference, Symbol, Words, Written};
 use nit_lsp::code_intel::{Answer, Place};
 use serde_json::{json, Value};
 
-use super::{blocking, DiffInfo, Navigator};
+use super::change::Reading;
+use super::old_form::Replacement;
+use super::{blocking, cores, side_by_side, DiffInfo, Navigator};
 use crate::patch::{FileDiff, Kind, Part};
 use nit_app::sync::lock;
 use nit_app::types::Side;
@@ -232,10 +235,6 @@ const MOST_LEFT_PER_REPLACED: usize = 2;
 /// it answers with nit's own reading for the rest rather than make the agent wait.
 const EXACT_BUDGET: std::time::Duration = std::time::Duration::from_millis(800);
 
-/// How many changed files, or changed declarations, are read at once: each is a few searches
-/// of the repository that wait on the disk as much as on a core.
-const AT_ONCE: usize = 8;
-
 /// One changed declaration's answer.
 enum Outcome {
     Found(Radius),
@@ -254,14 +253,15 @@ pub(super) struct Impact {
     truncated: bool,
 }
 
+/// Whether SQL declares it: its uses are found as text.
+fn is_sql(t: &Touched) -> bool {
+    Lang::from_path(&t.path) == Some(Lang::Sql)
+}
+
 impl Navigator {
-    /// The declarations the diff changes or removes, in the patch's order.
-    /// The declarations the change touches, and whether it changes more files nit can read
-    /// than it reads ([`MOST_CHANGED_READ`]).
+    /// The declarations to ask about: the first [`MOST_SYMBOLS`] the change touches, in the
+    /// patch's order, and whether there are more.
     async fn touched(&self, info: &DiffInfo) -> (Vec<Touched>, bool) {
-        // Each changed file is read and parsed on its own, several at once, in their order.
-        // Past the cap the rest go unread in patch order; read the files with the
-        // most changed lines first if a huge change needs a better pick.
         let readable: Vec<&String> = info
             .names
             .iter()
@@ -276,14 +276,25 @@ impl Navigator {
             .take(MOST_CHANGED_READ)
             .filter_map(|name| Some(self.touched_in(name, by_name.get(name.as_str())?)))
             .collect();
-        let touched = futures_util::stream::iter(each)
-            .buffered(AT_ONCE)
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-        (touched, cut)
+        // Several files are read at once and taken in order, and only until there are enough:
+        // a large change has far more declarations than are asked about.
+        let mut files = pin!(futures_util::stream::iter(each).buffered(cores()));
+        // One question per declaration: two files' declarations of one name are each asked
+        // about, and the uses that import one are its own (`whose`).
+        let mut asked = HashSet::new();
+        let mut touched = Vec::new();
+        while touched.len() <= MOST_SYMBOLS {
+            let Some(found) = files.next().await else {
+                break;
+            };
+            touched.extend(found.into_iter().filter(|t| {
+                t.symbol.name.chars().count() >= 3
+                    && asked.insert((t.path.clone(), t.symbol.name.clone()))
+            }));
+        }
+        let more = touched.len() > MOST_SYMBOLS;
+        touched.truncate(MOST_SYMBOLS);
+        (touched, cut || more)
     }
 
     /// The declarations the change touches in the changed file `name`.
@@ -339,11 +350,18 @@ impl Navigator {
 
     /// Calls the change replaced with another in several places, that code it left alone still
     /// makes: `{old, new, replaced, left, places}` each, the places at most [`MOST_PLACES`].
-    async fn old_forms(&self, info: &DiffInfo) -> Vec<Value> {
+    async fn old_forms(
+        &self,
+        info: &DiffInfo,
+        replaced: Vec<Replacement>,
+        words: &Arc<Words>,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
-        for r in super::old_form::replacements(&info.files) {
-            let (finder, name, in_diff) = (self.finder.clone(), r.old.clone(), info.names.clone());
-            let Ok(found) = blocking(move || finder.references(&name, &in_diff)).await else {
+        for r in replaced {
+            let (finder, words) = (Arc::clone(&self.finder), Arc::clone(words));
+            let (name, in_diff) = (r.old.clone(), info.names.clone());
+            let found = blocking(move || finder.references_among(&words, &name, &in_diff)).await;
+            let Ok(found) = found else {
                 continue;
             };
             let left: Vec<&Reference> = found
@@ -619,10 +637,7 @@ impl Navigator {
                 Some(file.imports_on(u.line))
             })
             .collect();
-        let imports: Vec<Option<bool>> = futures_util::stream::iter(each)
-            .buffered(AT_ONCE * 2)
-            .collect()
-            .await;
+        let imports: Vec<Option<bool>> = side_by_side(each).await;
         for (u, import) in uses.iter_mut().zip(imports) {
             if let Some(import) = import {
                 u.import = import;
@@ -632,26 +647,32 @@ impl Navigator {
 
     async fn impact_of(&self, info: &DiffInfo) -> Impact {
         self.ready.clone().await;
-        let (mut touched, cut) = self.touched(info).await;
-        // One question per declaration: two files' declarations of one name are each asked
-        // about, and the uses that import one are its own (`whose`).
-        let mut asked = HashSet::new();
-        touched.retain(|t| {
-            t.symbol.name.chars().count() >= 3
-                && asked.insert((t.path.clone(), t.symbol.name.clone()))
-        });
-        let truncated = cut || touched.len() > MOST_SYMBOLS;
-        touched.truncate(MOST_SYMBOLS);
+        let (touched, truncated) = self.touched(info).await;
         let (mut found, mut quiet) = (Vec::new(), Vec::new());
-        // Each declaration's searches are its own: several at once, kept in their order.
+        // Every name, value and replaced call is known before the first search, so one pass over
+        // the files finds them all.
+        let each: Vec<_> = touched.iter().map(|t| self.change_of(info, t)).collect();
+        let changes = side_by_side(each).await;
+        let replaced = super::old_form::replacements(&info.files);
+        let sought: Vec<String> = (touched.iter().filter(|t| !is_sql(t)))
+            .map(|t| t.symbol.name.clone())
+            .chain(
+                changes
+                    .iter()
+                    .flat_map(|c| &c.observables)
+                    .map(|v| v.needle().to_owned()),
+            )
+            .chain(replaced.iter().map(|r| r.old.clone()))
+            .collect();
+        let finder = Arc::clone(&self.finder);
+        let words = blocking(move || finder.words(sought.iter().map(String::as_str)));
+        let words = Arc::new(words.await.unwrap_or_default());
         let each: Vec<_> = touched
             .into_iter()
-            .map(|t| self.radius_of(info, t))
+            .zip(changes)
+            .map(|(t, change)| self.radius_of(info, t, change, &words))
             .collect();
-        let outcomes: Vec<Outcome> = futures_util::stream::iter(each)
-            .buffered(AT_ONCE)
-            .collect()
-            .await;
+        let outcomes: Vec<Outcome> = side_by_side(each).await;
         for outcome in outcomes {
             match outcome {
                 Outcome::Found(radius) => found.push(radius),
@@ -663,13 +684,19 @@ impl Navigator {
             found,
             quiet,
             truncated,
-            old_forms: self.old_forms(info).await,
+            old_forms: self.old_forms(info, replaced, &words).await,
         }
     }
 
     /// What the change to `t` can break: its uses, or what reads the value it changed.
-    async fn radius_of(&self, info: &DiffInfo, t: Touched) -> Outcome {
-        if Lang::from_path(&t.path) == Some(Lang::Sql) {
+    async fn radius_of(
+        &self,
+        info: &DiffInfo,
+        t: Touched,
+        change: Reading,
+        words: &Arc<Words>,
+    ) -> Outcome {
+        if is_sql(&t) {
             let uses = self.sql_uses(&t, info).await;
             return if uses.is_empty() {
                 Outcome::Quiet(quiet_one(&t))
@@ -685,12 +712,15 @@ impl Navigator {
                 })
             };
         }
-        let (finder, name, in_diff) = (
+        let (finder, among, name, in_diff) = (
             self.finder.clone(),
+            Arc::clone(words),
             t.symbol.name.clone(),
             info.names.clone(),
         );
-        let Ok(references) = blocking(move || finder.references(&name, &in_diff)).await else {
+        let Ok(references) =
+            blocking(move || finder.references_among(&among, &name, &in_diff)).await
+        else {
             return Outcome::Unread;
         };
         let declared = references.items.iter().filter(|r| r.definition).count();
@@ -712,11 +742,7 @@ impl Navigator {
         let (mut uses, unsettled) = self.settle(&t, uses, contested, references.truncated).await;
         let ambiguous = unsettled || references.truncated;
         self.mark_imports(&mut uses).await;
-        let (change, readers) = if t.removed {
-            (Vec::new(), Vec::new())
-        } else {
-            self.change_of(info, &t).await
-        };
+        let readers = self.readers_of(info, &t, &change, words).await;
         if uses.is_empty() && readers.is_empty() {
             return Outcome::Quiet(quiet_one(&t));
         }
@@ -726,7 +752,7 @@ impl Navigator {
             uses,
             exact: false,
             by_string: false,
-            change,
+            change: change.kinds,
             readers,
         })
     }
@@ -780,10 +806,7 @@ impl Navigator {
             }
         };
         let each: Vec<_> = uses.into_iter().map(decide).collect();
-        let decided: Vec<(Option<Use>, bool)> = futures_util::stream::iter(each)
-            .buffered(AT_ONCE * 2)
-            .collect()
-            .await;
+        let decided: Vec<(Option<Use>, bool)> = side_by_side(each).await;
         let mut kept = Vec::with_capacity(decided.len());
         for (u, doubt) in decided {
             unsettled |= doubt;
@@ -795,16 +818,16 @@ impl Navigator {
     /// What kind of change `t` had, and for a changed thrown value or string, what reads it:
     /// the lines outside the change that hold one of the values it carries (a status, a
     /// message, the class thrown, a content type), in code, tests and specs.
-    async fn change_of(
-        &self,
-        info: &DiffInfo,
-        t: &Touched,
-    ) -> (Vec<&'static str>, Vec<(String, Vec<Use>)>) {
+    async fn change_of(&self, info: &DiffInfo, t: &Touched) -> Reading {
+        let none = Reading::default();
+        if t.removed || is_sql(t) {
+            return none;
+        }
         let Some(file) = info.files.iter().rev().find(|f| f.name == t.path) else {
-            return (Vec::new(), Vec::new());
+            return none;
         };
         let Some(new) = self.parsed(&t.path, Side::Additions).await else {
-            return (Vec::new(), Vec::new());
+            return none;
         };
         let old_path = file.prev_name.as_deref().unwrap_or(&t.path);
         let old = self.parsed(old_path, Side::Deletions).await;
@@ -822,14 +845,26 @@ impl Navigator {
         if reading.kinds == ["body"] && matches!(new.lang, Lang::Rust | Lang::Ruby) {
             reading.kinds = vec!["returns"];
         }
-        let read = reading
-            .kinds
-            .iter()
-            .any(|k| matches!(*k, "throws" | "returns" | "literal"));
+        let is_read = |k: &&str| matches!(*k, "throws" | "returns" | "literal");
+        if !reading.kinds.iter().any(is_read) {
+            reading.observables.clear();
+        }
+        reading
+    }
+
+    /// What reads the values `t`'s change carries, by value.
+    async fn readers_of(
+        &self,
+        info: &DiffInfo,
+        t: &Touched,
+        change: &Reading,
+        words: &Arc<Words>,
+    ) -> Vec<(String, Vec<Use>)> {
         let mut readers = Vec::new();
-        for value in reading.observables.iter().filter(|_| read) {
-            let (finder, needle) = (self.finder.clone(), value.needle().to_owned());
-            let Ok(found) = blocking(move || finder.mentions(&needle)).await else {
+        for value in &change.observables {
+            let (finder, words) = (Arc::clone(&self.finder), Arc::clone(words));
+            let needle = value.needle().to_owned();
+            let Ok(found) = blocking(move || finder.mentions_among(&words, &needle)).await else {
                 continue;
             };
             let own = |r: &Reference| {
@@ -851,7 +886,7 @@ impl Navigator {
                 readers.push((value.label(), places));
             }
         }
-        (reading.kinds, readers)
+        readers
     }
 
     /// Where a SQL declaration is used, by its name's text: the grammar can't read every

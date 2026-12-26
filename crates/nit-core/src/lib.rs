@@ -23,17 +23,18 @@ pub use entries::{merge_entries, Entries, Format};
 pub use facts::{keep as keep_facts, Kept as KeptFacts, Written};
 pub use finder::{
     is_member, stamp, Definition, FileHit, Finder, GrepOptions, Match, Page, Reference, References,
+    Words,
 };
 pub use identifiers::FIELDS as IDENTIFIER_FIELDS;
 pub use imports::{DefaultExport, Import, ModuleShape, Reexport};
 pub use lang::Lang;
 pub use locals::local_definition;
 pub use merge::{merge3, syntax_error, Chunk};
-pub use moves::Move;
+pub use moves::{moves, Move};
 pub use structural::{Shaped, StructuralMatch, StructuralMatches};
 pub use symbols::Symbol;
 pub use tokens::{
-    diff_language, diff_syntax, token_diff, Change, DiffLang, DiffSyntax, Noise, TokenDiff,
+    diff_language, diff_syntax, noise, token_diff, Change, DiffLang, DiffSyntax, Noise, TokenDiff,
 };
 pub use wand::{propose, Proposal};
 

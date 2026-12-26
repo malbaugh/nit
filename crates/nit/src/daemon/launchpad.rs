@@ -15,6 +15,7 @@ use super::spec::{resolve, specs, Spec};
 use super::{folder, Daemon, Open};
 use crate::app::VERSION;
 use crate::server::{self, fail};
+use nit_app::progress::{unsaid, Say};
 use nit_app::sync::lock;
 use nit_app::term;
 use nit_repo::{checkout, git, github};
@@ -284,6 +285,7 @@ fn reviews(spec: &Spec, host: &str, repo: &str) -> bool {
 /// last reviewed its repository in, as the Launchpad's Review does.
 pub(super) async fn open_pull(
     State(d): State<Arc<Daemon>>,
+    Query(told): Query<Told>,
     Json(pr): Json<PullLinkBody>,
 ) -> Response {
     let specs = specs();
@@ -297,7 +299,7 @@ pub(super) async fn open_pull(
         )
         .into_response();
     };
-    open_in(&d, &spec.clone, Some(&pr.number.to_string())).await
+    open_in(d, spec.clone.clone(), Some(pr.number.to_string()), &told).await
 }
 
 #[derive(Deserialize)]
@@ -310,12 +312,23 @@ pub(super) struct PullLinkBody {
 /// Opens a review from the Launchpad, in a clone nit has reviewed before.
 pub(super) async fn open_here(
     State(d): State<Arc<Daemon>>,
+    Query(told): Query<Told>,
     Json(body): Json<OpenBody>,
 ) -> Response {
     if !specs().iter().any(|s| s.clone == body.clone) {
         return fail(400, "nit hasn't reviewed in that folder").into_response();
     }
-    open_in(&d, &body.clone, body.target.as_deref()).await
+    open_in(d, body.clone, body.target, &told).await
+}
+
+/// Fetches a pull request whose row is on show, so opening it has only to check it out. The page
+/// asks and goes on: there is nothing to tell it.
+pub(super) async fn open_ahead(Json(body): Json<OpenBody>) -> Response {
+    let number = body.target.as_deref().and_then(|t| t.parse().ok());
+    if let Some(number) = number.filter(|_| specs().iter().any(|s| s.clone == body.clone)) {
+        tokio::spawn(async move { checkout::fetch_ahead(&body.clone, number).await });
+    }
+    Json(json!({"ok": true})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -337,7 +350,8 @@ pub(super) async fn open_other(
     if target.is_empty() {
         return fail(400, "Name a branch, a commit or a pull request.").into_response();
     }
-    open_in(&d, &open.spec.clone, Some(target)).await
+    let target = Some(target.to_owned());
+    open_in(d, open.spec.clone, target, &Told::default()).await
 }
 
 /// What a review can be compared with: what it is now (`base`), its pull request's own base, the
@@ -393,14 +407,29 @@ pub(super) async fn change_base(
     }
 }
 
-/// The review of `target` in `clone`, opened: its id, or why it couldn't be, in one line.
-async fn open_in(d: &Arc<Daemon>, clone: &std::path::Path, target: Option<&str>) -> Response {
-    let opened = async {
-        let spec = resolve(clone, target, None, None).await?;
+/// Whether the page follows the steps (`?progress`).
+#[derive(Deserialize, Default)]
+pub(super) struct Told {
+    progress: Option<String>,
+}
+
+/// The review of `target` in `clone`, opened: its id, or why it couldn't be, in one line. A page
+/// that follows is told each step on the way.
+async fn open_in(d: Arc<Daemon>, clone: PathBuf, target: Option<String>, told: &Told) -> Response {
+    let open = async move |say: &Say| {
+        let spec = resolve(&clone, target.as_deref(), None, None, say).await?;
         d.open(spec).await
+    };
+    if told.progress.is_some() {
+        return server::told(move |say| async move {
+            match open(&*say).await {
+                Ok(open) => json!({"id": open.spec.id}),
+                Err(e) => json!({"error": super::update::reason(&e)}),
+            }
+            .to_string()
+        });
     }
-    .await;
-    match opened {
+    match open(&unsaid).await {
         Ok(open) => Json(json!({"id": open.spec.id})).into_response(),
         Err(e) => fail(400, super::update::reason(&e)).into_response(),
     }
@@ -436,7 +465,7 @@ pub(super) async fn refresh_review(
             name: None,
             number,
         };
-        match checkout::checkout_pr(&open.spec.clone, &pr, None).await {
+        match checkout::checkout_pr(&open.spec.clone, &pr, None, &unsaid).await {
             Ok(opened) => behind = opened.behind,
             Err(e) => {
                 term::error(&e);

@@ -1,6 +1,6 @@
 //! nit in the menu bar, on a Mac: `nit menubar`, a process the server starts beside itself
 //! (`daemon/menubar.rs`) and that ends when the server does. Its icon opens a panel under it:
-//! a page the server serves (`/menubar`, `web/launchpad/MenuBar.tsx`) in a web view, so it is
+//! a page the server serves (`/menubar`, `web/modules/launchpad/ui/MenuBar.tsx`) in a web view, so it is
 //! drawn with the components and the theme of the rest of nit.
 //!
 //! A process of its own, because the Mac's windows want the main thread, which in the server is

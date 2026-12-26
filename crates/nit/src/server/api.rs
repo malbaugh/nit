@@ -2,13 +2,17 @@
 //! it sends.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::Query;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
+use nit_app::progress::Say;
 use nit_app::term;
 
 /// An error as the page reads it: `{ "error": message }` with a status.
@@ -34,6 +38,34 @@ pub type ApiResult = Result<Response, ApiError>;
 #[allow(clippy::unnecessary_wraps)]
 pub fn ok(value: impl serde::Serialize) -> ApiResult {
     Ok(Json(value).into_response())
+}
+
+/// An answer that takes a while, told as it is made: each step as it starts and ends, then `work`'s
+/// own answer, one JSON line each. The work goes on if the page leaves.
+pub fn told<F, Fut>(work: F) -> Response
+where
+    F: FnOnce(Arc<Say>) -> Fut + Send + 'static,
+    Fut: Future<Output = String> + Send,
+{
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        // The page went away: nobody to tell.
+        let steps = tx.clone();
+        let say: Arc<Say> = Arc::new(move |step| {
+            let _ = steps.send(format!("{step}\n"));
+        });
+        let _ = tx.send(work(say).await + "\n");
+    });
+    let lines = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|line| (Ok::<_, std::convert::Infallible>(line), rx))
+    });
+    (
+        [(header::CONTENT_TYPE, "application/x-ndjson")],
+        Body::from_stream(lines),
+    )
+        .into_response()
 }
 
 /// Something went wrong in nit itself: logged where nit runs, never sent to the page.

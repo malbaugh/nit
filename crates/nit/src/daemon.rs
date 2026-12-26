@@ -453,9 +453,8 @@ impl Daemon {
         let warm = Arc::clone(&state);
         tokio::spawn(async move {
             let patch = warm.patch(false).await;
-            warm.nav.impact(&patch).await;
-            // And its rating, kept for the Launchpad.
-            server::rated(&warm).await;
+            // With its rating, kept for the Launchpad: a kept one asks for neither.
+            tokio::join!(warm.nav.impact(&patch), server::rated(&warm));
         });
         spec.key.clone_from(&state.review);
         spec.branch.clone_from(&state.branch);

@@ -13,6 +13,7 @@ use crate::app::VERSION;
 use crate::server::AppState;
 use nit_ai::guidelines::changed_paths;
 use nit_ai::jobs;
+use nit_app::progress::unsaid;
 use nit_app::term::{self, NitError};
 
 pub(super) async fn listen(d: Arc<Daemon>, socket: tokio::net::UnixListener) {
@@ -99,7 +100,7 @@ async fn tools_for_cli(d: &Arc<Daemon>, request: &Value) -> Value {
             Some(t) if nit_repo::checkout::parse_pr_arg(Some(t)).is_none() => {
                 branch_spec(&cwd, t).await?
             }
-            _ => resolve(&cwd, target, None, None).await?,
+            _ => resolve(&cwd, target, None, None, &unsaid).await?,
         };
         d.open(spec).await
     }
@@ -120,13 +121,13 @@ async fn tools_for_cli(d: &Arc<Daemon>, request: &Value) -> Value {
 /// request. (`nit <branch>` on the command line compares the folder's branch with it instead.)
 async fn branch_spec(cwd: &std::path::Path, branch: &str) -> anyhow::Result<super::spec::Spec> {
     let Some(here) = nit_repo::git::repo_root(cwd).await else {
-        return resolve(cwd, None, None, None).await;
+        return resolve(cwd, None, None, None, &unsaid).await;
     };
     if nit_repo::git::current_branch(&here).await == branch {
-        return resolve(&here, None, None, None).await;
+        return resolve(&here, None, None, None, &unsaid).await;
     }
     let (path, reused) = nit_repo::checkout::checkout_branch(&here, branch).await?;
-    let mut spec = resolve(&path, None, None, None).await?;
+    let mut spec = resolve(&path, None, None, None, &unsaid).await?;
     spec.clone = here;
     spec.reused = reused;
     Ok(spec)
@@ -286,7 +287,7 @@ async fn open_for_cli(d: &Arc<Daemon>, request: &Value) -> Value {
     let opened = async {
         // The checkout command of the run that asks: its environment is not this server's.
         let (arg, pr) = (request["arg"].as_str(), request["pr"].as_u64());
-        let spec = resolve(&cwd, arg, pr, request["checkout"].as_str()).await?;
+        let spec = resolve(&cwd, arg, pr, request["checkout"].as_str(), &unsaid).await?;
         let behind = spec.behind.clone();
         Ok::<_, anyhow::Error>((d.open(spec).await?, behind))
     }

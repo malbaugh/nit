@@ -27,6 +27,7 @@ futures-util.workspace = true
 icu_collator.workspace = true
 moka.workspace = true
 async-trait.workspace = true
+base64 = "0.22"
 
 [dev-dependencies]
 # Tests never read your config.toml or your keychain.

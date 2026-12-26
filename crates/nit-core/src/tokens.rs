@@ -526,18 +526,12 @@ fn on_lines<'d, 's>(atoms: &'d [Atom<'s>], start: u32, count: u32) -> (usize, &'
     (first, atoms.get(first..end).unwrap_or_default())
 }
 
-/// Every change in a file's diff, compared by syntax. A change that only adds or only removes
-/// lines gets no highlights: the whole line is already marked.
-///
-/// # Errors
-/// When a grammar fails to load or a parse is abandoned.
-pub fn token_diff(
-    old: (&str, impl Into<DiffSyntax>),
-    new: (&str, impl Into<DiffSyntax>),
+/// Both sides of a file, read in detail around its changes.
+fn sides<'s>(
+    old: (&'s str, DiffSyntax),
+    new: (&'s str, DiffSyntax),
     changes: &[Change],
-) -> Result<TokenDiff, EngineError> {
-    let (old, new): ((&str, DiffSyntax), (&str, DiffSyntax)) =
-        ((old.0, old.1.into()), (new.0, new.1.into()));
+) -> Result<(syntax::Doc<'s>, syntax::Doc<'s>), EngineError> {
     // Only the code around the changes is read in detail; the rest is compared whole.
     let near =
         |start: u32, count: u32| (start.saturating_sub(2) as usize, (start + count) as usize);
@@ -558,7 +552,55 @@ pub fn token_diff(
     let (Some(old_doc), Some(new_doc)) = (docs.next(), docs.next()) else {
         return Err(EngineError::Parse);
     };
-    let (old_doc, new_doc) = (old_doc?, new_doc?);
+    Ok((old_doc?, new_doc?))
+}
+
+/// Whether a change left its tokens as they were. One that only adds or only removes is real.
+fn noise_of(change: &Change, was: &[Atom], is: &[Atom]) -> Noise {
+    if change.deletions == 0 || change.additions == 0 {
+        Noise::None
+    } else if same_text(was.iter(), is.iter()) {
+        Noise::Layout
+    } else if same_text(no_trailing_commas(was), no_trailing_commas(is)) {
+        Noise::Commas
+    } else {
+        Noise::None
+    }
+}
+
+/// Each change's noise alone, as [`token_diff`] has it, without comparing the two trees.
+///
+/// # Errors
+/// When a grammar fails to load or a parse is abandoned.
+pub fn noise(
+    old: (&str, impl Into<DiffSyntax>),
+    new: (&str, impl Into<DiffSyntax>),
+    changes: &[Change],
+) -> Result<Vec<Noise>, EngineError> {
+    let (old_doc, new_doc) = sides((old.0, old.1.into()), (new.0, new.1.into()), changes)?;
+    Ok(changes
+        .iter()
+        .map(|c| {
+            let (_, was) = on_lines(&old_doc.atoms, c.old_line, c.deletions);
+            let (_, is) = on_lines(&new_doc.atoms, c.new_line, c.additions);
+            noise_of(c, was, is)
+        })
+        .collect())
+}
+
+/// Every change in a file's diff, compared by syntax. A change that only adds or only removes
+/// lines gets no highlights: the whole line is already marked.
+///
+/// # Errors
+/// When a grammar fails to load or a parse is abandoned.
+pub fn token_diff(
+    old: (&str, impl Into<DiffSyntax>),
+    new: (&str, impl Into<DiffSyntax>),
+    changes: &[Change],
+) -> Result<TokenDiff, EngineError> {
+    let (old, new): ((&str, DiffSyntax), (&str, DiffSyntax)) =
+        ((old.0, old.1.into()), (new.0, new.1.into()));
+    let (old_doc, new_doc) = sides(old, new, changes)?;
     // A syntax error makes the trees unreliable: compare each change's tokens in order instead.
     let by_tree = !(old_doc.errors || new_doc.errors);
     let novel = by_tree.then(|| treediff::novel(&old_doc, &new_doc));
@@ -568,17 +610,8 @@ pub fn token_diff(
     for change in changes {
         let (b0, was) = on_lines(&old_doc.atoms, change.old_line, change.deletions);
         let (a0, is) = on_lines(&new_doc.atoms, change.new_line, change.additions);
-        let paired = change.deletions > 0 && change.additions > 0;
-        noise.push(if !paired {
-            Noise::None
-        } else if same_text(was.iter(), is.iter()) {
-            Noise::Layout
-        } else if same_text(no_trailing_commas(was), no_trailing_commas(is)) {
-            Noise::Commas
-        } else {
-            Noise::None
-        });
-        if !paired {
+        noise.push(noise_of(change, was, is));
+        if change.deletions == 0 || change.additions == 0 {
             continue;
         }
         let flags = match &novel {

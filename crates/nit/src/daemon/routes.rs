@@ -38,6 +38,7 @@ pub(super) fn router(d: Arc<Daemon>) -> Router {
                 )
             }),
         )
+        .route("/api/editor-theme", get(server::editor_theme))
         // The theme the Launchpad's page saves, as a review's page does.
         .route(
             "/api/settings",
@@ -58,9 +59,11 @@ pub(super) fn router(d: Arc<Daemon>) -> Router {
         )
         .route("/api/launchpad/{id}/read", post(launchpad::read_review))
         .route("/api/open", post(launchpad::open_here))
+        .route("/api/open/ahead", post(launchpad::open_ahead))
         .route("/api/open-pull", post(launchpad::open_pull))
         .route("/api/update", post(update::update_now))
         .route("/api/about", get(update::about))
+        .route("/api/log", get(update::log_tail))
         .route("/api/changes", get(changes_here))
         .route("/api/changes/seen", post(changes_seen))
         .route("/api/changes/{version}", get(changes_of))

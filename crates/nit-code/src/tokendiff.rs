@@ -17,7 +17,7 @@ pub const NOISE: [&str; 3] = ["layout", "commas", "imports"];
 /// Ranges to highlight by 1-based line, each `[start column, length]` in UTF-16 units.
 pub type Spans = BTreeMap<u32, Vec<[u32; 2]>>;
 
-/// `TokenDiff` in `web/core/types.ts`. `noise` has, per hunk, one entry per change: its kind of
+/// `TokenDiff` in `web/shared/server/types.ts`. `noise` has, per hunk, one entry per change: its kind of
 /// noise, or null for a real change. `moves` are the blocks that moved within the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TokenDiff {
@@ -42,14 +42,10 @@ fn spans(table: &[u32]) -> Spans {
     out
 }
 
-/// Every change in a file's diff compared by syntax, in the language each path names (any of
-/// ast-grep's); `None` when nit has no grammar for a side.
-/// `old` and `now` are the file's path and text before and after.
-#[must_use]
-pub fn token_diff(file: &FileDiff, old: (&str, &str), now: (&str, &str)) -> Option<TokenDiff> {
-    let (old_lang, new_lang) = (nit_core::diff_syntax(old.0)?, nit_core::diff_syntax(now.0)?);
+/// A file's changes in order, by the lines each covers, and how many each hunk has.
+fn changes_by_line(file: &FileDiff) -> (Vec<nit_core::Change>, Vec<usize>) {
     let mut changes = Vec::new();
-    let mut counts = Vec::new(); // changes per hunk
+    let mut counts = Vec::new();
     for hunk in &file.hunks {
         let (mut old_line, mut new_line) = (hunk.deletion_start, hunk.addition_start);
         let mut count = 0;
@@ -74,17 +70,26 @@ pub fn token_diff(file: &FileDiff, old: (&str, &str), now: (&str, &str)) -> Opti
         }
         counts.push(count);
     }
-    let d = nit_core::token_diff((old.1, old_lang), (now.1, new_lang), &changes).ok()?;
+    (changes, counts)
+}
+
+/// Each change's kind of noise by hunk: what nit-core says of its tokens, and the imports that
+/// only changed places.
+fn kinds(
+    file: &FileDiff,
+    noise: &[nit_core::Noise],
+    counts: &[usize],
+) -> Vec<Vec<Option<&'static str>>> {
     // Import lines that only changed places: taken out in one spot and put back, unchanged, in another.
     let moved = import_moves(file);
     let mut at = 0;
-    let noise = counts
+    counts
         .iter()
         .enumerate()
         .map(|(h, &count)| {
             (0..count)
                 .map(|i| {
-                    let kind = match d.noise.get(at) {
+                    let kind = match noise.get(at) {
                         Some(nit_core::Noise::Layout) => Some("layout"),
                         Some(nit_core::Noise::Commas) => Some("commas"),
                         _ => moved.contains(&(h, i)).then_some("imports"),
@@ -94,7 +99,32 @@ pub fn token_diff(file: &FileDiff, old: (&str, &str), now: (&str, &str)) -> Opti
                 })
                 .collect()
         })
-        .collect();
+        .collect()
+}
+
+/// Only the noise of [`token_diff`], for a fraction of its work: the two sides are parsed, not
+/// compared as trees.
+#[must_use]
+pub fn noise(
+    file: &FileDiff,
+    old: (&str, &str),
+    now: (&str, &str),
+) -> Option<Vec<Vec<Option<&'static str>>>> {
+    let (old_lang, new_lang) = (nit_core::diff_syntax(old.0)?, nit_core::diff_syntax(now.0)?);
+    let (changes, counts) = changes_by_line(file);
+    let noise = nit_core::noise((old.1, old_lang), (now.1, new_lang), &changes).ok()?;
+    Some(kinds(file, &noise, &counts))
+}
+
+/// Every change in a file's diff compared by syntax, in the language each path names (any of
+/// ast-grep's); `None` when nit has no grammar for a side.
+/// `old` and `now` are the file's path and text before and after.
+#[must_use]
+pub fn token_diff(file: &FileDiff, old: (&str, &str), now: (&str, &str)) -> Option<TokenDiff> {
+    let (old_lang, new_lang) = (nit_core::diff_syntax(old.0)?, nit_core::diff_syntax(now.0)?);
+    let (changes, counts) = changes_by_line(file);
+    let d = nit_core::token_diff((old.1, old_lang), (now.1, new_lang), &changes).ok()?;
+    let noise = kinds(file, &d.noise, &counts);
     Some(TokenDiff {
         additions: spans(&d.additions),
         deletions: spans(&d.deletions),
@@ -210,10 +240,21 @@ pub fn noise_candidates(file: &FileDiff) -> Vec<usize> {
         .collect()
 }
 
+/// Lines in the blocks a change only moved, both where they left and where they went. Moves are
+/// found in the text alone, so counting them costs none of the parsing [`token_diff`] does.
+#[must_use]
+pub fn moved_lines(file: &FileDiff, old: &str, now: &str) -> u32 {
+    let span = |(first, last): (u32, u32)| last.saturating_sub(first) + 1;
+    nit_core::moves(old, now, &changes_by_line(file).0)
+        .iter()
+        .map(|m| span(m.old) + span(m.new))
+        .sum()
+}
+
 /// The hunks made only of the kinds of noise in `hide`.
 #[must_use]
-pub fn noise_hunks(d: &TokenDiff, hide: &[&str]) -> Vec<usize> {
-    d.noise
+pub fn noise_hunks(noise: &[Vec<Option<&'static str>>], hide: &[&str]) -> Vec<usize> {
+    noise
         .iter()
         .enumerate()
         .filter(|(_, kinds)| {
@@ -262,6 +303,8 @@ mod tests {
     fn diff(before: &str, after: &str, patch: &str) -> (FileDiff, TokenDiff) {
         let file = patch::parse(patch).remove(0);
         let d = token_diff(&file, ("a.ts", before), ("a.ts", after)).unwrap();
+        let alone = noise(&file, ("a.ts", before), ("a.ts", after));
+        assert_eq!(alone.as_ref(), Some(&d.noise), "noise asked on its own");
         (file, d)
     }
 
@@ -336,8 +379,8 @@ mod tests {
         // Both hunks hold the same characters without whitespace; only the first keeps the same tokens.
         assert_eq!(noise_candidates(&file), [0, 1]);
         assert_eq!(d.noise, [vec![Some("layout")], vec![None]]);
-        assert_eq!(noise_hunks(&d, &["layout"]), [0]);
-        assert_eq!(noise_hunks(&d, &["commas", "imports"]).len(), 0);
+        assert_eq!(noise_hunks(&d.noise, &["layout"]), [0]);
+        assert_eq!(noise_hunks(&d.noise, &["commas", "imports"]).len(), 0);
         let drop = |hunks: &[usize]| {
             BTreeMap::from([("a.ts".to_owned(), hunks.iter().copied().collect())])
         };
@@ -362,8 +405,8 @@ mod tests {
         let patch = format!("{HEADER}@@ -1 +1,4 @@\n-foo(a, b);\n+foo(\n+  a,\n+  b,\n+);\n");
         let (_, d) = diff("foo(a, b);\n", "foo(\n  a,\n  b,\n);\n", &patch);
         assert_eq!(d.noise, [vec![Some("commas")]]);
-        assert_eq!(noise_hunks(&d, &["layout"]).len(), 0);
-        assert_eq!(noise_hunks(&d, &["commas"]), [0]);
+        assert_eq!(noise_hunks(&d.noise, &["layout"]).len(), 0);
+        assert_eq!(noise_hunks(&d.noise, &["commas"]), [0]);
     }
 
     #[test]
@@ -374,11 +417,29 @@ mod tests {
         let patch = format!("{HEADER}@@ -1,3 +1,3 @@\n-import b from \"b\";\n import a from \"a\";\n+import b from \"b\";\n run();\n");
         let (_, d) = diff(&before, &after, &patch);
         assert_eq!(d.noise, [vec![Some("imports"), Some("imports")]]);
-        assert_eq!(noise_hunks(&d, &["imports"]), [0]);
+        assert_eq!(noise_hunks(&d.noise, &["imports"]), [0]);
 
         let other = format!("import a from \"a\";\nimport c from \"c\";\n{rest}");
         let patch = format!("{HEADER}@@ -1,3 +1,3 @@\n-import b from \"b\";\n import a from \"a\";\n+import c from \"c\";\n run();\n");
         assert_eq!(diff(&before, &other, &patch).1.noise, [vec![None, None]]);
+    }
+
+    #[test]
+    fn a_moved_block_counts_where_it_left_and_where_it_went() {
+        let block = "function one() {\n  return first();\n}\n";
+        let rest = "const a = 1;\nconst b = 2;\n";
+        let (before, after) = (format!("{block}{rest}"), format!("{rest}{block}"));
+        let patch = format!("{HEADER}@@ -1,5 +1,5 @@\n-function one() {{\n-  return first();\n-}}\n const a = 1;\n const b = 2;\n+function one() {{\n+  return first();\n+}}\n");
+        let (file, d) = diff(&before, &after, &patch);
+        assert_eq!(moved_lines(&file, &before, &after), 6);
+        assert_eq!(
+            d.moves,
+            [Moved {
+                old: [1, 3],
+                new: [3, 5]
+            }]
+        );
+        assert_eq!(moved_lines(&file, &before, rest), 0);
     }
 
     #[test]

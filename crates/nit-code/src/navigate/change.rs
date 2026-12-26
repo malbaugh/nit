@@ -128,6 +128,7 @@ pub(super) const MOST_OBSERVABLES: usize = 8;
 
 /// What a changed declaration had changed: its kinds (`signature`, `throws`, `returns`,
 /// `literal`, `body`), and what the changed thrown or returned values and strings carry.
+#[derive(Default)]
 pub(super) struct Reading {
     pub kinds: Vec<&'static str>,
     pub observables: Vec<Observable>,

@@ -23,10 +23,16 @@ pub(super) struct ReviewBody {
     single: bool,
 }
 
-pub(super) async fn github_review(
-    State(s): State<Shared>,
-    Json(body): Json<ReviewBody>,
-) -> ApiResult {
+/// Posts to the end whatever becomes of the page that asked: a request whose page went away is
+/// dropped where it stands, which would leave comments on GitHub and their drafts here, to be
+/// posted a second time.
+pub(super) async fn github_review(state: State<Shared>, body: Json<ReviewBody>) -> ApiResult {
+    tokio::spawn(post_to_the_end(state, body))
+        .await
+        .unwrap_or_else(|e| Err(fail(500, format!("posting stopped: {e}"))))
+}
+
+async fn post_to_the_end(State(s): State<Shared>, Json(body): Json<ReviewBody>) -> ApiResult {
     let event = body
         .event
         .filter(|e| matches!(e.as_str(), "COMMENT" | "APPROVE" | "REQUEST_CHANGES"));

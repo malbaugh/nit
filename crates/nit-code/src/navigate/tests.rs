@@ -109,6 +109,55 @@ async fn the_blast_radius_is_the_uses_a_change_leaves_untouched() {
 }
 
 #[tokio::test]
+async fn a_large_change_is_asked_about_in_order_and_read_no_further_than_that() {
+    let name = |i: usize| (format!("src/f{i:03}.ts"), format!("changed{i:03}"));
+    let files: Vec<(String, String)> = (0..200)
+        .map(|i| {
+            (
+                name(i).0,
+                format!("export function {}() {{\n  return 2;\n}}\n", name(i).1),
+            )
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let (_dir, nav) = repo(&files).await;
+    let patch = |count: usize| -> String {
+        let each: Vec<String> = (0..count)
+            .map(|i| {
+                let (path, name) = name(i);
+                format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,3 @@\n export function {name}() {{\n-  return 1;\n+  return 2;\n }}\n")
+            })
+            .collect();
+        each.concat()
+    };
+    let asked = |impact: &Value| -> Vec<String> {
+        let quiet = impact["quiet"].as_array().unwrap();
+        quiet
+            .iter()
+            .map(|q| q["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first: Vec<String> = (0..60).map(|i| name(i).1).collect();
+
+    let impact = nav.impact(&patch(200)).await;
+    assert_eq!(
+        (asked(&impact), &impact["truncated"]),
+        (first.clone(), &json!(true))
+    );
+    let read = nit_app::sync::lock(&nav.working).len();
+    assert!((60..200).contains(&read), "{read} files read");
+
+    let impact = nav.impact(&patch(60)).await;
+    assert_eq!(
+        (asked(&impact), &impact["truncated"]),
+        (first, &json!(false))
+    );
+}
+
+#[tokio::test]
 async fn two_changed_declarations_of_one_name_each_get_the_uses_that_import_them() {
     let (_dir, nav) = repo(&[
         ("src/sales.server.ts", "export function updateContact() {\n  return service();\n}\n"),
@@ -1083,6 +1132,19 @@ async fn the_old_side_comes_from_the_merge_base() {
         Some(vec![0])
     );
     assert_eq!(nav.noise_hunks(&patch, &["layout"]).await.len(), 0);
+    // The page, the noise and the rating read one comparison of a file, kept with its patch.
+    let kept = |nav: &Navigator| {
+        let info = nav.diff_info(&patch);
+        let diffs = nit_app::sync::lock(&info.token_diffs);
+        diffs.get("a.ts").cloned().flatten().unwrap()
+    };
+    let first = kept(&nav);
+    assert_eq!(
+        nav.moved_lines(&["a.ts", "missing.ts"], &patch).await,
+        [0, 0]
+    );
+    nav.noise_hunks(&patch, &["imports"]).await;
+    assert!(Arc::ptr_eq(&first, &kept(&nav)));
 
     let s = nav.symbols("a.ts", None, true).await;
     assert_eq!(
@@ -1370,6 +1432,36 @@ async fn a_local_shadows_an_import_but_not_a_member() {
     );
 }
 
+#[tokio::test]
+async fn a_name_leads_to_its_own_language_before_another_and_never_from_code_to_a_stylesheet() {
+    let (_dir, nav) = repo(&[
+        (
+            "main.rs",
+            "fn main() {\n    let r = ask();\n    r.body;\n    total();\n}\n",
+        ),
+        ("lib.rs", "pub fn total() {}\n"),
+        ("total.py", "def total():\n    pass\n"),
+        ("site.css", "body { margin: 0 }\n.card { margin: 0 }\n"),
+        (
+            "card.tsx",
+            "export const card = styles.card;\nstyles.body;\n",
+        ),
+    ])
+    .await;
+    let from = async |name: &str, path: &str, line: u32| {
+        places(&nav.definition(name, path, Side::Additions, line, "").await)
+    };
+    assert!(
+        from("body", "main.rs", 3).await.is_empty(),
+        "a field is no selector"
+    );
+    let total = from("total", "main.rs", 4).await;
+    assert!(
+        total.len() == 1 && total[0].starts_with("lib.rs"),
+        "{total:?}"
+    );
+}
+
 /// A refactor that missed a place: the change moved two files from `toCents` to `money` and left
 /// a third calling `toCents`. The one it left is listed; a comment naming it isn't.
 #[tokio::test]
@@ -1473,4 +1565,30 @@ fn words_of_a_language_nit_has_no_grammar_for_have_utf16_columns() {
     );
     assert_eq!(words("\"😀\" + café"), [at("café", 7)]);
     assert_eq!(words(""), []);
+}
+
+#[tokio::test]
+async fn names_asked_about_together_have_the_uses_each_has_alone() {
+    let (_dir, nav) = repo(&FILES).await;
+    let names = ["resolveToken", "cfg", "nowhere", "resolveToken"];
+    let together = nav.references_each(&names, PATCH).await;
+    for (name, uses) in names.iter().zip(together) {
+        assert_eq!(uses, nav.references(name, PATCH).await, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_written_since_it_was_read_is_read_again() {
+    let (dir, nav) = repo(&FILES).await;
+    let lines = |f: Arc<Parsed>| f.source.lines().count();
+    let first = nav.parsed("src/token.ts", Side::Additions).await.unwrap();
+    let again = nav.parsed("src/token.ts", Side::Additions).await.unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    assert_eq!(lines(first), 3);
+    write(
+        dir.path(),
+        &[("src/token.ts", "export const resolveToken = 1;\n")],
+    );
+    let now = nav.parsed("src/token.ts", Side::Additions).await.unwrap();
+    assert_eq!(lines(now), 1);
 }

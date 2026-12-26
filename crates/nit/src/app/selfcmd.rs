@@ -172,15 +172,16 @@ pub fn checks_off() -> bool {
 
 /// A newer release's version however nit was installed, asked of GitHub when the last answer is
 /// `within` milliseconds old or older (0 asks now). For the page, which shows a nit built from
-/// source the command to run instead.
+/// source the command to run instead. With GitHub out of reach, what the last check found stands:
+/// an update offered once isn't taken back for want of a connection.
 pub async fn newer_release(within: i64) -> Option<String> {
     if checks_off() {
         return None;
     }
-    latest(within)
-        .await
-        .filter(|l| newer(&l.version, VERSION))
-        .map(|l| l.version)
+    match latest(within).await {
+        Some(l) => newer(&l.version, VERSION).then_some(l.version),
+        None => newer_in(std::fs::read_to_string(cache()).ok().as_deref(), VERSION),
+    }
 }
 
 /// How this nit was installed, as the page names it: `binary`, `brew` or `source`.

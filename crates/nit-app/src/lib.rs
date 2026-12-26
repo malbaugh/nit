@@ -11,9 +11,11 @@ pub mod id;
 pub mod keychain;
 pub mod license;
 pub mod prefs;
+pub mod progress;
 pub mod store;
 pub mod sync;
 pub mod term;
+pub mod themes;
 pub mod types;
 pub mod upgrade;
 

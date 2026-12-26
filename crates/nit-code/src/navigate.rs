@@ -7,14 +7,17 @@
 //! or strings.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::{Duration, SystemTime};
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
+use futures_util::StreamExt;
 use nit_core::{
-    EngineError, Finder, GrepOptions, Lang, ModuleShape, Page, Symbol, IDENTIFIER_FIELDS as FIELDS,
+    EngineError, Finder, GrepOptions, Lang, ModuleShape, Page, Symbol, Words,
+    IDENTIFIER_FIELDS as FIELDS,
 };
 use regex::Regex;
 use serde::Serialize;
@@ -33,6 +36,25 @@ const SNIPPET_LINES: u32 = 15;
 const MAX_FILE_CHARS: usize = 1_500_000;
 /// Parsed files keep their source, so the cache is bounded by how much source it holds.
 const MAX_PARSED_CHARS: u64 = 8_000_000;
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(4, std::num::NonZero::get)
+}
+
+/// Runs `each` side by side, as many at once as there are cores, and gives their answers in the order asked.
+/// They go on as places free up: one slow file doesn't hold back the ones behind it.
+async fn side_by_side<F: Future>(each: Vec<F>) -> Vec<F::Output> {
+    let numbered = each
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| f.map(move |answer| (i, answer)));
+    let mut answers: Vec<_> = futures_util::stream::iter(numbered)
+        .buffer_unordered(cores())
+        .collect()
+        .await;
+    answers.sort_unstable_by_key(|(i, _)| *i);
+    answers.into_iter().map(|(_, answer)| answer).collect()
+}
 
 fn too_big(text: &str) -> bool {
     text.len() > MAX_FILE_CHARS && text.encode_utf16().count() > MAX_FILE_CHARS
@@ -54,6 +76,20 @@ fn cut(s: &str, n: usize) -> &str {
 /// The most places a structural search lists: the agent narrows with scope past it.
 const MOST_SHAPED: usize = 400;
 
+/// Leaves out of `out` what a name in `path` can't mean: declarations in other languages, when its
+/// own has one, and a stylesheet's, but for a script (`styles.card`) or another stylesheet.
+fn keep_own_language(out: &mut Vec<Location>, path: &str) {
+    let Some(here) = Lang::from_path(path) else {
+        return;
+    };
+    let own = |l: &Location| Lang::from_path(&l.path).is_none_or(|t| here.shares_names_with(t));
+    if out.iter().any(own) {
+        out.retain(own);
+    } else if !here.is_js_like() {
+        out.retain(|l| Lang::from_path(&l.path) != Some(Lang::Css));
+    }
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, EngineError> + Send + 'static,
 ) -> Result<T, String> {
@@ -63,7 +99,7 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
-/// `Symbol` in `web/core/types.ts`.
+/// `Symbol` in `web/shared/server/types.ts`.
 fn symbol_json(s: &Symbol) -> Value {
     let mut v = json!({
         "name": s.name,
@@ -359,7 +395,7 @@ fn last<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// `Location` in `web/core/types.ts`.
+/// `Location` in `web/shared/server/types.ts`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Location {
@@ -384,8 +420,9 @@ struct DiffInfo {
     names: Vec<String>,
     added: HashMap<String, HashSet<u32>>,
     /// Token diffs already worked out for this patch, by path: the page asks again each time a
-    /// file is shown, and a new patch is a new `DiffInfo`.
-    token_diffs: Mutex<HashMap<String, Value>>,
+    /// file is shown, the rating and the hidden noise read them too, and a new patch is a new
+    /// `DiffInfo`.
+    token_diffs: Mutex<HashMap<String, Option<Arc<TokenDiff>>>>,
     /// What this patch can break, once worked out (`impact.rs`): by name and syntax, and with
     /// the language servers' answers once they have all given one.
     impact: OnceCell<impact::Impact>,
@@ -481,6 +518,9 @@ const AGENT_GREP: GrepOptions = GrepOptions {
     classify_definitions: true,
 };
 
+/// When a file was last written, and its size.
+type Stamp = (SystemTime, u64);
+
 pub struct Navigator {
     root: PathBuf,
     /// The repo root may be reached through a symlink; resolved imports are real paths.
@@ -492,6 +532,9 @@ pub struct Navigator {
     ready: Shared<BoxFuture<'static, bool>>,
     /// Parsed files by their content's hash, weighed by the source they hold.
     parsed: moka::future::Cache<u64, Arc<Parsed>>,
+    /// The working tree's files as last parsed, each with the time and size it had: one that
+    /// still has them isn't read again. Weak, so `parsed` alone says how much source is held.
+    working: Mutex<HashMap<String, (Stamp, Weak<Parsed>)>>,
     /// The last patch read, and what it says.
     diff: Mutex<Option<(String, Arc<DiffInfo>)>>,
     noise: Mutex<Option<(String, NoiseHunks)>>,
@@ -536,6 +579,7 @@ impl Navigator {
                     u32::try_from(p.source.len()).unwrap_or(u32::MAX)
                 })
                 .build(),
+            working: Mutex::default(),
             diff: Mutex::new(None),
             noise: Mutex::new(None),
             resolver: resolve::Imports::new(),
@@ -622,8 +666,26 @@ impl Navigator {
     }
 
     async fn parsed(&self, path: &str, side: Side) -> Option<Arc<Parsed>> {
+        if side == Side::Deletions {
+            let source = self.source(path, side).await?;
+            return self.parse(path, source).await;
+        }
+        // Before the read: a file written meanwhile has another stamp, and is read again.
+        let stamp = std::fs::metadata(self.root.join(path))
+            .and_then(|m| Ok((m.modified()?, m.len())))
+            .ok();
+        let known = lock(&self.working).get(path).cloned();
+        if let Some((_, file)) = known.filter(|(then, _)| Some(*then) == stamp) {
+            if let Some(file) = file.upgrade() {
+                return Some(file);
+            }
+        }
         let source = self.source(path, side).await?;
-        self.parse(path, source).await
+        let file = self.parse(path, source).await?;
+        if let Some(stamp) = stamp {
+            lock(&self.working).insert(path.to_owned(), (stamp, Arc::downgrade(&file)));
+        }
+        Some(file)
     }
 
     fn diff_info(&self, patch: &str) -> Arc<DiffInfo> {
@@ -635,6 +697,7 @@ impl Navigator {
         }
         // The tree changed: what the resolver saw of it may not hold.
         self.resolver.clear();
+        lock(&self.working).clear();
         let files = patch::parse(patch);
         let mut added = HashMap::new();
         let mut names = Vec::new();
@@ -662,8 +725,9 @@ impl Navigator {
         info
     }
 
-    /// A file's changes compared by syntax token, or `None` where nit can't read one side of it.
-    async fn token_diff_of(&self, file: &FileDiff) -> Option<TokenDiff> {
+    /// The path a changed file had, and its text before and after; `None` where there is nothing
+    /// to compare: one side only, no grammar, or too big.
+    async fn both_sides(&self, file: &FileDiff) -> Option<(String, String, String)> {
         if matches!(file.kind, Kind::New | Kind::Deleted) {
             return None;
         }
@@ -672,12 +736,32 @@ impl Navigator {
             return None;
         }
         let old_path = file.prev_name.clone().unwrap_or_else(|| file.name.clone());
+        nit_core::diff_syntax(&old_path)?;
+        nit_core::diff_syntax(&file.name)?;
         let old = self.source(&old_path, Side::Deletions).await?;
         let now = self.source(&file.name, Side::Additions).await?;
         // A file too big for the outline is too big to compare by token as well.
-        if too_big(&old) || too_big(&now) {
-            return None;
-        }
+        (!too_big(&old) && !too_big(&now)).then_some((old_path, old, now))
+    }
+
+    async fn noise_of(&self, file: &FileDiff) -> Option<Vec<Vec<Option<&'static str>>>> {
+        let (old_path, old, now) = self.both_sides(file).await?;
+        let file = file.clone();
+        blocking(move || {
+            Ok(tokendiff::noise(
+                &file,
+                (&old_path, &old),
+                (&file.name, &now),
+            ))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// A file's changes compared by syntax token, or `None` where nit can't read one side of it.
+    async fn token_diff_of(&self, file: &FileDiff) -> Option<TokenDiff> {
+        let (old_path, old, now) = self.both_sides(file).await?;
         let file = file.clone();
         blocking(move || {
             Ok(tokendiff::token_diff(
@@ -720,20 +804,65 @@ impl Navigator {
     /// side can't be read: the page keeps its word diff.
     #[allow(clippy::similar_names, reason = "the server's names")]
     pub async fn token_diff(&self, path: &str, patch: &str) -> Value {
+        self.compared(&self.diff_info(patch), path)
+            .await
+            .and_then(|d| serde_json::to_value(&*d).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    /// How many lines the blocks a change only moved have, where they left and where they went,
+    /// for each of `paths` in `patch`, in order.
+    pub async fn moved_lines(&self, paths: &[&str], patch: &str) -> Vec<u32> {
         let info = self.diff_info(patch);
+        let each: Vec<_> = paths.iter().map(|p| self.moved_in(&info, p)).collect();
+        let counts = side_by_side(each).await;
+        counts.into_iter().map(Option::unwrap_or_default).collect()
+    }
+
+    async fn moved_in(&self, info: &DiffInfo, path: &str) -> Option<u32> {
+        let file = info.files.iter().rev().find(|f| f.name == path)?;
+        let (_, old, now) = self.both_sides(file).await?;
+        let file = file.clone();
+        blocking(move || Ok(tokendiff::moved_lines(&file, &old, &now)))
+            .await
+            .ok()
+    }
+
+    /// One file of the patch compared by token, once for each patch.
+    async fn compared(&self, info: &DiffInfo, path: &str) -> Option<Arc<TokenDiff>> {
         if let Some(done) = lock(&info.token_diffs).get(path) {
             return done.clone();
         }
-        let Some(file) = info.files.iter().rev().find(|f| f.name == path) else {
-            return Value::Null;
-        };
-        let diff = self
-            .token_diff_of(file)
-            .await
-            .and_then(|d| serde_json::to_value(d).ok())
-            .unwrap_or(Value::Null);
+        let file = info.files.iter().rev().find(|f| f.name == path)?;
+        let diff = self.token_diff_of(file).await.map(Arc::new);
         lock(&info.token_diffs).insert(path.to_owned(), diff.clone());
         diff
+    }
+
+    /// The hunks of one changed file whose changes are only the kinds in `hide`. `info` is its
+    /// patch's, where that is the one kept, so a comparison made for the page serves here too.
+    async fn noise_in(
+        &self,
+        file: FileDiff,
+        info: Option<&DiffInfo>,
+        hide: &[&str],
+    ) -> (String, BTreeSet<usize>) {
+        let likely = tokendiff::noise_candidates(&file);
+        if likely.is_empty() {
+            return (file.name, BTreeSet::new());
+        }
+        // The page may have the whole comparison already; on its own, noise needs only the tokens.
+        let done = info.and_then(|i| lock(&i.token_diffs).get(&file.name).cloned());
+        let kinds = match done {
+            Some(done) => done.map(|d| d.noise.clone()),
+            None => self.noise_of(&file).await,
+        };
+        let confirmed = kinds.map_or_default(|k| tokendiff::noise_hunks(&k, hide));
+        let hunks = likely
+            .into_iter()
+            .filter(|h| confirmed.contains(h))
+            .collect();
+        (file.name, hunks)
     }
 
     /// For each file, the hunks (by index) whose changes are only the noise kinds in `hide`: a
@@ -750,24 +879,20 @@ impl Navigator {
                 return noise.clone();
             }
         }
-        let mut out = BTreeMap::new();
-        for file in patch::parse(patch) {
-            let likely = tokendiff::noise_candidates(&file);
-            if likely.is_empty() {
-                continue;
-            }
-            let confirmed = self
-                .token_diff_of(&file)
-                .await
-                .map_or_default(|d| tokendiff::noise_hunks(&d, hide));
-            let hunks: BTreeSet<usize> = likely
-                .into_iter()
-                .filter(|h| confirmed.contains(h))
-                .collect();
-            if !hunks.is_empty() {
-                out.insert(file.name, hunks);
-            }
-        }
+        // Asked, not made: one read without whitespace doesn't take the place of the page's own.
+        let info = lock(&self.diff)
+            .as_ref()
+            .filter(|(kept, _)| kept == patch)
+            .map(|(_, info)| Arc::clone(info));
+        let each: Vec<_> = patch::parse(patch)
+            .into_iter()
+            .map(|file| self.noise_in(file, info.as_deref(), hide))
+            .collect();
+        let out: BTreeMap<_, _> = side_by_side(each)
+            .await
+            .into_iter()
+            .filter(|(_, hunks)| !hunks.is_empty())
+            .collect();
         *lock(&self.noise) = Some((key, out.clone()));
         out
     }
@@ -1112,6 +1237,7 @@ impl Navigator {
                 .count()
         };
         self.drop_re_exports(&mut out, name).await;
+        keep_own_language(&mut out, path);
         // JavaScript's localeCompare, approximated as case-insensitive, then byte order.
         out.sort_by(|a, b| {
             (b.path == path)
@@ -1151,14 +1277,28 @@ impl Navigator {
     /// split into lines this diff changed and lines it didn't. Matches in files nit has no
     /// grammar for can't be checked; they're reported apart, as `text`.
     pub async fn references(&self, name: &str, patch: &str) -> Value {
+        self.references_among(&Arc::default(), name, patch).await
+    }
+
+    /// [`Self::references`] of each of `names`, in order, found together.
+    pub async fn references_each(&self, names: &[&str], patch: &str) -> Vec<Value> {
+        self.ready.clone().await;
+        let finder = Arc::clone(&self.finder);
+        let sought: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let words = blocking(move || finder.words(sought.iter().map(String::as_str)));
+        let words = Arc::new(words.await.unwrap_or_default());
+        let each: Vec<_> = (names.iter())
+            .map(|n| self.references_among(&words, n, patch))
+            .collect();
+        side_by_side(each).await
+    }
+
+    async fn references_among(&self, words: &Arc<Words>, name: &str, patch: &str) -> Value {
         let info = self.diff_info(patch);
         self.ready.clone().await;
-        let (finder, wanted, in_diff) = (
-            Arc::clone(&self.finder),
-            name.to_owned(),
-            info.names.clone(),
-        );
-        let mut found = blocking(move || finder.references(&wanted, &in_diff))
+        let (finder, words) = (Arc::clone(&self.finder), Arc::clone(words));
+        let (wanted, in_diff) = (name.to_owned(), info.names.clone());
+        let mut found = blocking(move || finder.references_among(&words, &wanted, &in_diff))
             .await
             .unwrap_or_default();
         // A line that has the name twice is listed once.

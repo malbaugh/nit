@@ -1,5 +1,5 @@
 //! The forge seam, which nit's GitHub (`crates/nit-repo/src/github.rs`) implements. The types
-//! serialize as the page reads them (`web/platform/types.ts`).
+//! serialize as the page reads them (`web/shared/server/types.ts`).
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};

@@ -254,16 +254,18 @@ fn a_new_file_gets_the_header_and_a_map_entry_can_be_removed() {
 fn the_pages_prefs_are_a_view_of_the_config() {
     let dir = tempfile::tempdir().unwrap();
     let (st, f) = (store(dir.path()), file(dir.path()));
-    let patch = json!({"inlineChanges": "word", "auth": "apiKey", "codexModel": "  gpt-5  ", "pollSeconds": 0, "syncViewed": false, "unknown": 1});
+    let patch = json!({"inlineChanges": "word", "minimap": false, "stickyScroll": false, "auth": "apiKey", "codexModel": "  gpt-5  ", "pollSeconds": 0, "syncViewed": false, "unknown": 1});
     set_all(&f, &st, &prefs_patch(&patch)).unwrap();
     let c = f.get().config.clone();
     assert_eq!(c.diff.inline_changes, Inline::Words);
+    assert!(!c.diff.minimap && !c.diff.sticky_scroll);
     assert_eq!(c.ai.claude.sign_in, SignIn::ApiKey);
     assert_eq!(c.ai.codex.model, "gpt-5");
     assert_eq!(c.github.poll_seconds, 0);
     assert!(!c.github.sync_viewed);
     let p = prefs(&c);
     assert_eq!(p.inline_changes, "word");
+    assert!(!p.minimap && !p.sticky_scroll);
     assert_eq!(p.auth, "apiKey");
     assert_eq!(p.codex_model, "gpt-5");
     assert_eq!(prefs(&Config::default()), crate::types::Prefs::default());

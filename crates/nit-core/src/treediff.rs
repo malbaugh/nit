@@ -247,9 +247,12 @@ type State = ((Pos, Pos, u32), u32, Option<(u32, Edge)>);
 /// other is an entry on top of an older stack. Lists entered on one side only don't depend on those
 /// entered on the other, so between lists entered together the old side's come first: the same
 /// lists entered in another order are the same state.
+#[derive(Default)]
 struct Stacks {
     nodes: Vec<(Entry, u32)>,
     ids: HashMap<(Entry, u32), u32>,
+    /// Entries off the top while one below them is put in or taken out: empty between steps.
+    lifted: Vec<Entry>,
 }
 
 impl Stacks {
@@ -276,13 +279,17 @@ impl Stacks {
             return self.push_raw(under, entry);
         }
         // An old-side entry goes below the new-side ones of the current run.
-        let mut lifted = Vec::new();
         while let Some((e @ Entry::New(_), below)) = self.top(under) {
-            lifted.push(e);
+            self.lifted.push(e);
             under = below;
         }
-        let mut id = self.push_raw(under, entry);
-        for e in lifted.into_iter().rev() {
+        let id = self.push_raw(under, entry);
+        self.put_back(id)
+    }
+
+    /// Puts the lifted entries back, on top of `id`.
+    fn put_back(&mut self, mut id: u32) -> u32 {
+        while let Some(e) = self.lifted.pop() {
             id = self.push_raw(id, e);
         }
         id
@@ -291,24 +298,20 @@ impl Stacks {
     /// Takes out the nearest entry of one side (or the nearest entered together, which stays),
     /// returning where to go and the stack without it.
     fn leave(&mut self, id: u32, old: bool) -> Option<(Pos, u32)> {
-        let mut lifted = Vec::new();
         let mut at = id;
         while let Some((e, below)) = self.top(at) {
             match (e, old) {
                 (Entry::Old(back), true) | (Entry::New(back), false) => {
-                    let mut rebuilt = below;
-                    for e in lifted.into_iter().rev() {
-                        rebuilt = self.push_raw(rebuilt, e);
-                    }
-                    return Some((back, rebuilt));
+                    return Some((back, self.put_back(below)));
                 }
-                (Entry::Both(..), _) => return None,
+                (Entry::Both(..), _) => break,
                 _ => {
-                    lifted.push(e);
+                    self.lifted.push(e);
                     at = below;
                 }
             }
         }
+        self.lifted.clear();
         None
     }
 }
@@ -636,10 +639,7 @@ fn search(old: &Doc, new: &Doc, lhs: &[u32], rhs: &[u32], out: &mut Novel) -> bo
         new,
         l: lhs,
         r: rhs,
-        stacks: Stacks {
-            nodes: Vec::new(),
-            ids: HashMap::new(),
-        },
+        stacks: Stacks::default(),
     };
     let start = walk.settle((0, 0), (0, 0), 0);
     let end = ((0, to_u32(lhs.len())), (0, to_u32(rhs.len())), 0);
