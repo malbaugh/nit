@@ -1,5 +1,5 @@
 import { type Browser, test as base } from "@e2e-dev/web";
-import { expect } from "e2e";
+import { expect, type Screen } from "e2e";
 import { type FakeGitHub, startGitHub } from "./github.ts";
 import { makeRepo, type Nit, type Repo, startNit } from "./nit.ts";
 
@@ -8,6 +8,11 @@ export { expect };
 /** `count` numbered lines of text, "line 1" to "line N" unless `line` says otherwise. */
 export function lines(count: number, line = (n: number) => `line ${n}`) {
   return `${Array.from({ length: count }, (_, i) => line(i + 1)).join("\n")}\n`;
+}
+
+/** A file or folder in the file list, by its own name: the row's full name says its counts and status too. */
+export function fileRow(screen: Screen, name: string) {
+  return screen.getByRole("treeitem", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,|$)`) });
 }
 
 /** Line `n` on the diff's new side: its code, or its number in the gutter. */

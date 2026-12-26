@@ -5,14 +5,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>nit</title>
     <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
-    <!-- The first thing drawn in the title bar: in before the page's code asks for it. -->
-    <link rel="preload" as="image" type="image/svg+xml" href="./assets/icon.svg" />
     <link rel="stylesheet" href="./style.css" />
+    <!-- An open review whose title you rest on in the list is drawn before you click it, where the browser
+         can (Chrome, Edge). What such a page must not do until it is seen waits in it: shared/lib/event.ts `onceShown`. -->
+    <script type="speculationrules">
+      { "prerender": [{ "where": { "selector_matches": "a[data-ready]" }, "eagerness": "moderate" }] }
+    </script>
+    <script>
+      // The page's code didn't arrive: nit stopped or was updated meanwhile. Nothing else is there to say so.
+      addEventListener(
+        "error",
+        ({ target }) => {
+          if (target.tagName !== "SCRIPT" || target.type !== "module") return;
+          const say = () => document.getElementById("root").replaceChildren(document.getElementById("not-loaded").content);
+          if (document.readyState === "loading") addEventListener("DOMContentLoaded", say);
+          else say();
+        },
+        true,
+      );
+    </script>
   </head>
   <body>
-    <!-- Shown until the page's code runs. A review draws its window's bars and panes where they were
-         (app/window/LoadingFrame.tsx draws the same ones, then what is in them); any other page says it is
-         loading, if that takes long enough to see. -->
+    <!-- Shown until the page's code runs. A review you were in before draws its window's bars and panes
+         where they were (app/LoadingFrame.tsx draws the same ones, then what is in them). One opened
+         for the first time goes on with the steps it was opened with (ui/Loader.tsx draws the same). Any
+         other page says it is loading, if that takes long enough to see. -->
     <div id="root">
       <div class="first-frame">
         <div class="first-title"></div>
@@ -23,18 +40,59 @@
         </div>
         <div class="first-status"></div>
       </div>
-      <div class="loading">
-        <span class="pixels" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-        <span>Loading nit</span>
+      <div class="loader">
+        <img class="loader-logo" src="./assets/icon.svg" alt="" width="40" height="40" />
+        <ol class="loader-steps">
+          <li data-still>
+            <span class="pixels" aria-hidden="true"
+              ><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+            ></span>
+            <span class="loader-label"
+              ><span class="shimmer inline-block"
+                >Loading nit<span aria-hidden="true" data-words="Loading nit"></span></span
+            ></span>
+          </li>
+        </ol>
       </div>
       <script>
         (() => {
+          const path = location.pathname;
           const panel = new URLSearchParams(location.search).get("panel");
+          const kept = (storage, key) => {
+            try {
+              return JSON.parse(window[storage].getItem(key));
+            } catch {
+              return null; // no storage, or something else wrote there
+            }
+          };
+          const isReview = path.startsWith("/r/");
+          // As shared/state/last-seen.ts reads it.
+          const isSeen = isReview && Date.now() - (kept("localStorage", `nit.seen:${path}`)?.at ?? 0) < 86_400_000;
           // Settings covers the review it is opened over.
-          const isReview = location.pathname.startsWith("/r/") && panel !== "settings";
-          document.querySelector(isReview ? ".loading" : ".first-frame").remove();
-          if (!isReview) return;
-          // As initialLayout (platform/layoutService.ts) reads it.
+          const isFramed = isSeen && panel !== "settings";
+          document.querySelector(isFramed ? ".loader" : ".first-frame").remove();
+          if (!isFramed) {
+            const loader = document.querySelector(".loader");
+            // As shared/state/last-seen.ts reads it.
+            const opened = kept("sessionStorage", "nit.opened");
+            if (opened?.path === path && opened.steps.length) {
+              loader.dataset.shown = "";
+              const loading = loader.querySelector("li");
+              for (const { label, detail, ms } of opened.steps) {
+                const step = document.createElement("li");
+                step.dataset.still = "";
+                step.innerHTML =
+                  '<svg class="loader-mark" viewBox="0 0 256 256" fill="currentColor"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg><span class="loader-label"></span><span class="loader-detail"></span><span class="loader-time"></span>';
+                const [, name, about, time] = step.children;
+                name.textContent = label;
+                about.textContent = detail ?? "";
+                time.textContent = `${((ms ?? 0) / 1000).toFixed(1)}s`;
+                loading.before(step);
+              }
+            } else if (isReview || path.includes("/pull/")) loader.style.animationDelay = "150ms";
+            return;
+          }
+          // As initialLayout (shared/services/layout-service.ts) reads it.
           const layout = window.nitLayout ?? {};
           const isWide = !matchMedia("(max-width: 1099px)").matches;
           const beside = panel === "review" || panel === "ai";
@@ -44,11 +102,31 @@
             if (isWide && isShown) el.style.width = `${width}px`;
             else el.remove();
           };
+          // As isCodeInAddress (shared/state/last-seen.ts) reads it.
+          if (window.nitPrefs?.focus && !panel && !new URLSearchParams(location.search).has("search")) {
+            document.querySelector(".first-frame").dataset.focus = "";
+            return;
+          }
           draw("files", layout.sidebar ?? true, layout.files ?? 272);
           draw("outline", beside || ((layout.outlineOpen ?? true) && !page), layout.outline ?? 320);
         })();
       </script>
     </div>
+    <template id="not-loaded">
+      <div class="loader" data-shown role="alert">
+        <div class="loader-failed">
+          <h1>nit didn't load</h1>
+          <p>It may have just restarted or updated: reload the page. If it isn't running, start it with <code>nit</code> in a terminal.</p>
+          <button
+            type="button"
+            class="relative inline-flex h-7 shrink-0 items-center rounded-control bg-surface px-2.5 text-body font-medium whitespace-nowrap text-ink shadow-raised hover:wash-hover active:scale-97 active:wash-pressed"
+            onclick="location.reload()"
+          >
+            Reload
+          </button>
+        </div>
+      </div>
+    </template>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>

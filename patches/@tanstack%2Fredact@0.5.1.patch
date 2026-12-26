@@ -1,0 +1,37 @@
+diff --git a/dist/dom/features/lazy/full.js b/dist/dom/features/lazy/full.js
+index d7c090b10a48aaeb6336576325166bbc5d8871f6..8e03bec8c03b1f9915c899ec9d00e3f1cfe6c996 100644
+--- a/dist/dom/features/lazy/full.js
++++ b/dist/dom/features/lazy/full.js
+@@ -9,6 +9,7 @@ function renderLazy(fiber) {
+     if (process.env.NODE_ENV !== "production")
+       resolved = resolveRefreshType(resolved);
+   } catch (thenable) {
++    fiber.g = false;
+     if (isThenable(thenable)) {
+       if (deferHydration(fiber, thenable))
+         return;
+diff --git a/dist/dom/features/lazy/stub.js b/dist/dom/features/lazy/stub.js
+index 15613150d7b6edbe11bd804d5e75145260037cef..c63df0e2f3d3cf16087066afa66f8d985a5544e8 100644
+--- a/dist/dom/features/lazy/stub.js
++++ b/dist/dom/features/lazy/stub.js
+@@ -6,6 +6,7 @@ function renderLazyStub(fiber) {
+   try {
+     resolved = _init(_payload);
+   } catch (thrown) {
++    fiber.g = false;
+     if (isThenable(thrown)) {
+       handleSuspended(fiber, thrown);
+       return;
+diff --git a/dist/dom/reconcile.js b/dist/dom/reconcile.js
+index 870421c2d6885416890fab851ada59d955088ef9..dd018a5cfbc3a5105ab5c8e9f9fc23659c496240 100644
+--- a/dist/dom/reconcile.js
++++ b/dist/dom/reconcile.js
+@@ -945,7 +945,7 @@ function renderNode(fiber) {
+     renderPendingChildren(fiber);
+     return;
+   }
+-  if (fiber.t !== 9)
++  if (fiber.t !== 9 && fiber.t !== 10)
+     fiber.g = false;
+   fiber.r ||= currentRoot || findRoot2(fiber);
+   if (fiber.r?.sp && fiber.p?.ld && fiber.m === null)

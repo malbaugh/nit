@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
-import { MenuBar } from "./launchpad/MenuBar";
+import { MenuBar } from "./modules/launchpad/ui/MenuBar";
 import { IconContext } from "./ui/icons";
 
 // The menu bar icon's panel (crates/nit/src/menubar.rs), which keeps this page loaded for as long

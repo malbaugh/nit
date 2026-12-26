@@ -1,19 +1,21 @@
 /* Motion: what a key did, reduced motion, the theme switch's crossfade. */
 
-/* What a key did shows at once (ui/hand.ts). A toast arrives by itself, whatever you were doing. */
-[data-by-keys] :not(.toast, .toast *),
+/* What a key did shows at once (ui/focus.ts). A toast and
+   a loader's steps arrive by themselves, whatever you were doing. */
+[data-by-keys] :not(.toast, .toast *, .loader-steps *),
 [data-by-keys] ::before,
 [data-by-keys] ::after {
   /* biome-ignore lint/complexity/noImportantStyles: must beat every component's transition */
   transition-duration: 0ms !important;
 }
 
-/* Less motion: nothing moves or fades between states. What waits still says so, standing still or,
-   for the ring that would otherwise look stuck, breathing. */
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --turn: 0ms;
-  }
+/* Less motion (Settings, or your system asks for it: shared/lib/motion.ts): nothing moves or fades
+   between states. What waits still says so, standing still or, for the ring that would otherwise
+   look stuck, breathing. */
+[data-motion="less"] {
+  --turn: 0ms;
+  /* For what is drawn in a shadow root (modules/files/tree-look.ts). */
+  --still: 1;
   *,
   ::before,
   ::after {
@@ -21,7 +23,7 @@
     transition-duration: 0ms !important;
   }
   .coming,
-  .loading {
+  .loader {
     animation-duration: 1ms;
   }
   .animate-pulse,

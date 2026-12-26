@@ -1,4 +1,4 @@
-import { expect, lines, test } from "../test.ts";
+import { expect, fileRow, lines, test } from "../test.ts";
 
 /** As coming back to the tab: the page reads the review again. */
 const comeBack = () => document.dispatchEvent(new Event("visibilitychange"));
@@ -20,7 +20,7 @@ test("main merged in: coming back shows the branch's own change, not main's file
   await expect(outOfDate).toBeVisible();
   await browser.evaluate(comeBack);
 
-  await expect(screen.getByRole("treeitem", { name: "mine.ts" })).toBeVisible();
+  await expect(fileRow(screen, "mine.ts")).toBeVisible();
   await expect(outOfDate).toBeHidden();
-  await expect(screen.getByRole("treeitem", { name: "from-main.ts" })).toHaveCount(0);
+  await expect(fileRow(screen, "from-main.ts")).toHaveCount(0);
 });

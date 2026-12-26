@@ -13,7 +13,7 @@ test("the sidebar narrows the list to a repository or a queue, a reload keeps it
   await app.open(nit.url);
   const row = browser.locator(`a[href$="${review}"]`);
   const place = (name: string | RegExp) =>
-    screen.getByRole("navigation", { name: "Reviews shown" }).getByRole("button", { name });
+    screen.getByRole("navigation", { name: "Reviews shown" }).getByRole("link", { name });
   await expect(row).toBeVisible();
   // nit keeps what it read for 30 seconds: a pull request waiting in the test before this one may still be listed.
   await screen.getByRole("button", { name: /^Refresh/ }).click();
@@ -52,7 +52,7 @@ test("a repository you archive leaves every list, stays out after a reload, and 
 
   // The browser driver has no second mouse button: this is the event one sends.
   await browser.evaluate((of: string) => {
-    const at = document.querySelector(`[data-repo="${of}"] button`)!;
+    const at = document.querySelector(`[data-repo="${of}"] a`)!;
     const { left, bottom } = at.getBoundingClientRect();
     return at.dispatchEvent(
       new MouseEvent("contextmenu", {

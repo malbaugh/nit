@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Glob } from "bun";
 
-// The review's keys stop only for a popup marked data-modal (commands/keyboard.tsx): Base UI
+// The review's keys stop only for a popup marked data-modal (modules/commands/ui/keyboard.tsx): Base UI
 // gives popovers and toasts role=dialog too, so the role can't say which ones take the page.
 test("every dialog popup nit draws is marked data-modal, so the review's keys stop under it", () => {
   const root = join(import.meta.dir, "..");

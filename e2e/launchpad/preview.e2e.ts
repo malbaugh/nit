@@ -1,4 +1,4 @@
-import { expect, test } from "../test.ts";
+import { expect, fileRow, test } from "../test.ts";
 
 test("Space shows a review beside the list, and a file on its map opens the review there", async ({
   shop,
@@ -9,7 +9,7 @@ test("Space shows a review beside the list, and a file on its map opens the revi
 }) => {
   const repo = shop.repo({ "a.ts": "a\n", "b.ts": "b\n" }, { "a.ts": "a1\n", "b.ts": "b1\n" });
   await shop.review(repo);
-  await expect(screen.getByRole("treeitem", { name: "b.ts" })).toBeVisible();
+  await expect(fileRow(screen, "b.ts")).toBeVisible();
   const review = new URL(await browser.url()).pathname;
   await app.open(nit.url);
   await browser.locator(`a[href$="${review}"]`).hover();
@@ -21,12 +21,35 @@ test("Space shows a review beside the list, and a file on its map opens the revi
   await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("b.ts");
 });
 
+test("a click on a row shows the review beside the list, and one on its title opens it", async ({
+  shop,
+  nit,
+  app,
+  screen,
+  browser,
+}) => {
+  const repo = shop.repo({ "a.ts": "a\n" }, { "a.ts": "a1\n" });
+  await shop.review(repo);
+  await expect(fileRow(screen, "a.ts")).toBeVisible();
+  const review = new URL(await browser.url()).pathname;
+  await app.open(nit.url);
+  const beside = screen.getByRole("region", { name: "The review you are on" });
+
+  await browser.locator(`[data-row]:has(a[href$="${review}"])`).click();
+  await expect(beside).toContainText("Open review");
+  expect(new URL(await browser.url()).pathname).toBe("/");
+
+  await browser.locator(`a[href$="${review}"]`).click();
+  await expect(fileRow(screen, "a.ts")).toBeVisible();
+});
+
 test("a pull request waiting for you shows its description before you open it", async ({
   shop,
   nit,
   github,
   app,
   screen,
+  browser,
 }) => {
   const repo = shop.repo({ "a.ts": "a\n" }, { "a.ts": "b\n" });
   github.waiting.push({ number: 21, title: "Totals round to cents", body: "Half a cent **rounds up**." });
@@ -34,8 +57,7 @@ test("a pull request waiting for you shows its description before you open it", 
   await app.open(nit.url);
   // nit keeps what it read for 30 seconds, and a test before this one may have opened the Launchpad.
   await screen.getByRole("button", { name: /^Refresh/ }).click();
-  await screen.getByRole("button", { name: /Totals round to cents #21/ }).hover();
-  await screen.getByRole("button", { name: "Preview" }).first().click();
+  await browser.locator("[data-row]").filter({ hasText: "Totals round to cents#21" }).click();
 
   await expect(screen.getByRole("region", { name: "The review you are on" })).toContainText("rounds up");
 });

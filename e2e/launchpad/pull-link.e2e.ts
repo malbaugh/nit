@@ -1,5 +1,5 @@
 import { rmSync } from "node:fs";
-import { expect, test } from "../test.ts";
+import { expect, fileRow, test } from "../test.ts";
 
 test("a link to a pull request opens its review, in the folder nit reviewed its repository in", async ({
   shop,
@@ -13,7 +13,7 @@ test("a link to a pull request opens its review, in the folder nit reviewed its 
   await app.open(`${nit.url}/github.com/${repo.name}/pull/7/files`);
 
   await expect(screen.getByRole("button", { name: /^Pull request #7/ })).toBeVisible({ timeout: 15_000 });
-  await expect(screen.getByRole("treeitem", { name: "total.ts" })).toBeVisible();
+  await expect(fileRow(screen, "total.ts")).toBeVisible();
 });
 
 test("a pull request whose folder you deleted is checked out again from the list", async ({
@@ -29,14 +29,15 @@ test("a pull request whose folder you deleted is checked out again from the list
   await app.open(`${nit.url}/github.com/${repo.name}/pull/7`);
   const made = () => repo.git("worktree", "list", "--porcelain").match(/(?<=^worktree ).*/gm)?.[1] ?? "";
   await expect.poll(made, { timeout: 15_000 }).toBeTruthy();
-  await expect(screen.getByRole("treeitem", { name: "total.ts" })).toBeVisible({ timeout: 15_000 });
+  await expect(fileRow(screen, "total.ts")).toBeVisible({ timeout: 15_000 });
+  const review = new URL(await browser.url()).pathname;
   rmSync(made(), { recursive: true });
 
   await app.open(nit.url);
-  const row = screen.getByRole("link", { name: new RegExp(`#7.*${repo.name}`) });
+  const row = browser.locator(`[data-row] a[href$="${review}"]`);
   await row.click();
   await expect(screen.getByRole("button", { name: /^Pull request #7/ })).toBeVisible({ timeout: 15_000 });
-  await expect(screen.getByRole("treeitem", { name: "total.ts" })).toBeVisible();
+  await expect(fileRow(screen, "total.ts")).toBeVisible();
 
   // The one whose folder went has left the list.
   await browser.goto(nit.url);

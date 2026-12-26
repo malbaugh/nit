@@ -1,4 +1,4 @@
-/* Where there is to read (review/files/Breakdown.tsx). A bar's fill says how much its files ask of a reader. */
+/* Where there is to read (modules/files/ui/Breakdown.tsx). A bar's fill says how much its files ask of a reader. */
 [data-fill] {
   background: color-mix(in oklch, var(--ink) 46%, var(--page));
 }
@@ -12,7 +12,7 @@
 [data-fill="viewed"] {
   background: color-mix(in oklch, var(--ink) 9%, var(--page));
 }
-/* What AI read (ai/ReadMap.tsx): a bar fills as it goes, brightest at the file it is on. */
+/* What AI read (modules/ai/ui/AgentPanel.tsx): a bar fills as it goes, brightest at the file it is on. */
 [data-fill="seen"] {
   background: color-mix(in oklch, var(--accent) 78%, var(--page));
 }
@@ -26,7 +26,7 @@ button[data-fill]:hover {
   background: var(--ink);
 }
 
-/* A file's icon outside the file list (ui/FileIcon.tsx), in the colour it has there. */
+/* A file's icon outside the file list (modules/files/ui/ReadingList.tsx), in the colour it has there. */
 [data-file-hue="blue"] {
   color: #1a85d4;
 }
@@ -58,7 +58,7 @@ button[data-fill]:hover {
   color: #d5a910;
 }
 
-/* The ruler beside a diff (review/ChangeRuler.tsx) stands in for its scrollbar. */
-[data-ruled] {
+/* The minimap beside a diff (modules/diff/ui/Minimap.tsx) stands in for its scrollbar. */
+[data-minimap] ~ [data-diff-scroll] {
   scrollbar-width: none;
 }

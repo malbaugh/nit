@@ -93,7 +93,7 @@ test("nothing moves as home opens, whatever is waiting for your review", async (
   await browser.evaluate(
     () =>
       new Promise<null>((done, fail) => {
-        const opening = indexedDB.open("nit", 1);
+        const opening = indexedDB.open("nit");
         opening.onerror = () => fail(opening.error);
         opening.onsuccess = () => {
           const clearing = opening.result.transaction("queries", "readwrite");
@@ -142,6 +142,75 @@ test("a link to a folded line has it on screen from the first frame with code", 
   const frames = await browser.evaluate(() => (window as unknown as { frames: boolean[] }).frames);
   expect(frames.length).toBeGreaterThan(0);
   expect(frames).not.toContain(false);
+});
+
+/** Notes what `say` reads from the page after each painted frame, once until it changes. */
+const noteFrames = (browser: Browser, say: string) =>
+  browser.evaluate((say) => {
+    const read = new Function(`return ${say}`) as () => string;
+    const noted: string[] = [];
+    Object.assign(window, { noted });
+    const painted = new MessageChannel();
+    painted.port1.onmessage = () => {
+      const now = read();
+      if (now !== noted.at(-1)) noted.push(now);
+    };
+    const step = () => {
+      painted.port2.postMessage(null);
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+    return null;
+  }, say);
+const noted = (browser: Browser) => browser.evaluate(() => (window as unknown as { noted: string[] }).noted);
+
+test("a file opened for the first time is drawn once, with what changed inside its lines marked", async ({
+  shop,
+  screen,
+  browser,
+}) => {
+  const names = Array.from({ length: 9 }, (_, i) => `src/part${i}.ts`);
+  const part = (total: string) =>
+    `export function sum(a: number) {\n  const ${total} = a + 1;\n  return ${total};\n}\n`;
+  await shop.open(
+    Object.fromEntries(names.map((n) => [n, part("total")])),
+    Object.fromEntries(names.map((n) => [n, part("amount")])),
+  );
+  await expect(newLine(browser, 2)).toBeVisible();
+  await slowly(browser, /never/);
+  await noteFrames(
+    browser,
+    `(() => {
+      const root = document.querySelector("[data-diff-scroll] diffs-container")?.shadowRoot;
+      const path = document.querySelector('nav[aria-label="File path"]')?.textContent;
+      return [path, root?.querySelectorAll("[data-line]").length, root?.querySelectorAll("[data-diff-span]").length].join(" ");
+    })()`,
+  );
+  // Neither the next file nor the one before, which nit has read ahead.
+  await screen.getByRole("treeitem", { name: /part5/ }).click();
+  await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("part5.ts");
+  await expect.poll(async () => (await noted(browser)).length).toBeGreaterThan(1);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const frames = await noted(browser);
+  expect(frames).toHaveLength(2);
+  expect(frames[1]).toMatch(/part5\.ts.* 8 [1-9]/);
+});
+
+test("Settings opens over a review drawn, with nothing coming in after", async ({ shop, screen, browser }) => {
+  await shop.open(base, feat);
+  // Its answers are asked for once the page has nothing better to do.
+  const isAsked = () =>
+    browser.evaluate(() => performance.getEntriesByType("resource").some((r) => /settings\/github/.test(r.name)));
+  await expect.poll(isAsked).toBe(true);
+  await slowly(browser, /auth|account/);
+  await noteFrames(
+    browser,
+    `document.querySelector('[role="dialog"][aria-label="Settings"], [role="dialog"]')?.textContent.slice(0, 400) ?? ""`,
+  );
+  await browser.keyboard.press("Meta+,");
+  await expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect((await noted(browser)).filter(Boolean)).toHaveLength(1);
 });
 
 test("the go-to box doesn't shrink and grow again while its first search is on the way", async ({

@@ -1,4 +1,4 @@
-import { expect, lines, test } from "../test.ts";
+import { expect, fileRow, lines, test } from "../test.ts";
 
 const base = {
   "src/pay.ts": lines(400, (n) => `pay ${n}`),
@@ -95,24 +95,24 @@ test("a file others lean on is first to read, says why, and its description neve
   await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("pay.ts");
 });
 
-test("a press on the ruler beside a diff goes to that part of the file", async ({ shop, screen, browser }) => {
+test("a press on the minimap beside a diff goes to that part of the file", async ({ shop, screen, browser }) => {
   await shop.open(base, feat);
-  await screen.getByRole("treeitem", { name: "pay.ts" }).click();
+  await fileRow(screen, "pay.ts").click();
   await expect(screen.getByRole("navigation", { name: "File path" })).toContainText("pay.ts");
   await screen.getByRole("button", { name: "More for this file" }).click();
   await screen.getByRole("menuitem", { name: /Show the whole file/ }).click();
   // Two changes, each with its removed and its added line.
-  await expect(browser.locator("[data-ruler] > span")).toHaveCount(4);
+  await expect(browser.locator("[data-minimap] > span")).toHaveCount(4);
 
   const at = await browser.evaluate(() => {
-    const box = document.querySelector("[data-ruler]")?.getBoundingClientRect();
+    const box = document.querySelector("[data-minimap]")?.getBoundingClientRect();
     return box ? { x: box.x + box.width / 2, y: box.bottom - 4 } : null;
   });
   await browser.evaluate((to: { x: number; y: number } | null) => {
-    const ruler = document.querySelector("[data-ruler]");
+    const minimap = document.querySelector("[data-minimap]");
     const press = { bubbles: true, button: 0, pointerId: 1, clientX: to?.x, clientY: to?.y };
     try {
-      ruler?.dispatchEvent(new PointerEvent("pointerdown", press));
+      minimap?.dispatchEvent(new PointerEvent("pointerdown", press));
     } catch {
       // No real pointer to capture: the press has scrolled by then.
     }
@@ -163,7 +163,7 @@ test("comments stay on their lines in every frame of a scroll", async ({ shop, g
       author: "ann",
     });
   await shop.review(repo);
-  await expect(browser.locator("[data-ruler] > .rounded-full.bg-accent-ink")).toHaveCount(5);
+  await expect(browser.locator("[data-minimap] > .rounded-full.bg-accent-ink")).toHaveCount(5);
 
   // After each painted frame, how far every comment on screen is from the place its line keeps for it.
   const seen = await browser.evaluate(
@@ -302,9 +302,13 @@ test("a commit of a thousand files draws those in view, and the last once you sc
   const drawn = await browser.evaluate(() => document.querySelectorAll('section[aria-label="Files"] li').length);
   expect(drawn).toBeLessThan(100);
 
-  await browser.evaluate(() => {
+  // Scrolled until it is at the end: the list knows its full height a frame after its first rows.
+  await browser.evaluate(async () => {
     const box = document.querySelector('section[aria-label="Files"]')?.parentElement;
-    box?.scrollTo(0, box.scrollHeight);
+    for (let frame = 0; frame < 300 && !box?.textContent?.includes("f0999.ts"); frame++) {
+      box?.scrollTo(0, box.scrollHeight);
+      await new Promise(requestAnimationFrame);
+    }
     return null;
   });
   await expect(list).toContainText("f0999.ts");

@@ -109,7 +109,7 @@
 }
 .first-title {
   position: relative;
-  height: 40px;
+  height: 36px;
   box-shadow: var(--shadow-hairline-b);
 }
 .first-middle {
@@ -140,23 +140,125 @@
   height: 24px;
   box-shadow: var(--shadow-hairline-t);
 }
+/* In focus mode: the rail of files, the code, and the bar under it. */
+.first-frame[data-focus] {
+  :is(.first-title, .first-pane[data-pane="outline"], .first-pane .first-strip) {
+    display: none;
+  }
+  .first-pane {
+    width: 40px;
+  }
+  .first-status {
+    height: 32px;
+    margin-left: 40px;
+    background: var(--page);
+  }
+}
 
-/* index.html, for any other page. */
-.loading {
+/* A review being opened (ui/Loader.tsx, and index.html until that runs): nit's mark over the steps it
+   takes. index.html also shows it on any other page, and only if that is slow to load. */
+.loader {
   position: fixed;
   inset: 0;
-  display: flex;
-  align-items: center;
+  z-index: 40;
+  display: grid;
   justify-content: center;
-  gap: 10px;
-  color: var(--ink-3);
+  align-content: start;
+  /* The first step sits a little above the middle and the next ones come under it: nothing moves. */
+  padding-top: calc(40vh - 60px);
   background: var(--page);
-  font-size: 13px;
   opacity: 0;
   animation: fade-in 200ms var(--ease-out) 500ms forwards;
 }
+.loader[data-shown] {
+  opacity: 1;
+  animation: none;
+}
+.loader-logo {
+  margin-bottom: 20px;
+}
+/* As wide whatever the steps say, so what one brings doesn't centre the list again. Each step is a row
+   of its own: a long one takes no room from the others. */
+.loader-steps {
+  display: grid;
+  gap: 10px;
+  width: min(560px, 100vw - 32px);
+  font-size: 13px;
+  line-height: 20px;
+}
+.loader-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.loader-steps li > * {
+  flex-shrink: 0;
+  transition:
+    opacity 240ms var(--ease-out),
+    transform 240ms var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+/* On screen already, in the page before this one or in index.html. */
+.loader-steps li[data-still] > * {
+  transition: none;
+}
+/* Most fit in this, so what came of them lines up. */
+.loader-steps .loader-label {
+  flex-shrink: 1;
+  min-width: 170px;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loader-steps .loader-detail {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loader-steps .loader-time {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.loader-mark {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+/* In place of the steps, when the page's code didn't arrive (index.html). */
+.loader-failed {
+  width: min(400px, 100vw - 32px);
+  font-size: 13px;
+  line-height: 20px;
+}
+.loader-failed h1 {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+.loader-failed p {
+  margin: 4px 0 16px;
+  color: var(--ink-2);
+}
+/* Its place doesn't depend on how many steps there are. */
+.loader-way {
+  position: absolute;
+  bottom: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+}
 
-/* Work under way (ui/Working.tsx Shimmer): a light passes over its words. The light is a window
+/* Work under way (ui/marks.tsx Shimmer): a light passes over its words. The light is a window
    that slides along, holding the same words brighter and sliding them back as far, so they stay
    put. Both are transforms: this can run for minutes, and repainting it took a frame's work each frame. */
 .shimmer {

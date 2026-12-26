@@ -30,7 +30,7 @@ export function Tabs<T extends string>({
             key={o.value}
             value={o.value}
             title={o.label}
-            className="group/tab relative flex h-10 not-first:-ml-px items-center border-x border-transparent px-3 text-body data-active:border-line data-active:bg-page data-active:after:absolute data-active:after:inset-x-0 data-active:after:-bottom-px data-active:after:h-px data-active:after:bg-page"
+            className="group/tab relative flex h-9 not-first:-ml-px items-center border-x border-transparent px-3 text-body data-active:border-line data-active:bg-page data-active:after:absolute data-active:after:inset-x-0 data-active:after:-bottom-px data-active:after:h-px data-active:after:bg-page"
           >
             <span className="flex items-center gap-1.5 text-ink-2 group-hover/tab:text-ink group-data-active/tab:text-ink">
               <IconContext.Provider value={{ size: 14 }}>{o.icon}</IconContext.Provider>

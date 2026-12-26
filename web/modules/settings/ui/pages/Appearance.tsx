@@ -1,0 +1,113 @@
+import type { ColorMode, ColorScheme, ThemeCatalog } from "@pierre/theming";
+import { IThemeService, themeNameFor, useTheme } from "~/shared/services/theme-service";
+import { useService } from "~/shared/state/service";
+import { NavArrowLeft, NavArrowRight } from "~/ui/icons";
+import { Select } from "~/ui/Select";
+import { SETTINGS } from "../../settings-defs";
+import { Segmented } from "../controls/fields";
+import { Card, Example, Page, Row, Section } from "../controls/layout";
+import { Setting } from "../controls/Setting";
+import { CodeSample } from "../SettingsPreview";
+
+// Shiki's themes have ids only (night-owl, github-dark-dimmed); show them as names.
+const WORDS: Record<string, string> = { github: "GitHub", vs: "VS", vscode: "VS Code", gruvbox: "Gruvbox", hc: "HC" };
+
+const pretty = (id: string) =>
+  id
+    .split("-")
+    .map((w) => WORDS[w] ?? w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+
+const themeOptions = (catalog: ThemeCatalog, scheme: ColorScheme) =>
+  catalog.getThemes({ colorScheme: scheme }).map((t) => ({ value: t.name, label: t.displayName ?? pretty(t.name) }));
+
+const MODES: { value: ColorMode; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
+/** The themes nit starts with, for marking a changed pick and resetting it. */
+const DEFAULT_THEME: Record<ColorScheme, string> = { light: "night-owl-light", dark: "vesper" };
+
+const STEP =
+  "flex size-6 shrink-0 items-center justify-center rounded-chip text-ink-3 active:scale-97 hover:bg-hover hover:text-ink";
+
+/** A theme for one colour scheme: the list, and arrows to walk it with the example following. */
+function ThemeRow({ scheme }: { scheme: ColorScheme }) {
+  const themes = useService(IThemeService);
+  const t = useTheme();
+  const options = themeOptions(themes.catalog, scheme);
+  const value = themeNameFor(t, scheme);
+  const set = (v: string) => void themes.selectTheme(scheme, v);
+  const step = (d: number) => {
+    const at = options.findIndex((o) => o.value === value);
+    set(options[(at + d + options.length) % options.length].value);
+  };
+  return (
+    <Row
+      label={scheme === "light" ? "Light theme" : "Dark theme"}
+      configKey={`appearance.${scheme}-theme`}
+      find="colour color scheme"
+      changed={value !== DEFAULT_THEME[scheme]}
+      onReset={() => set(DEFAULT_THEME[scheme])}
+    >
+      {/* One control: the list, with a step either side to walk it while the example follows. */}
+      <div className="flex h-7 items-center rounded-control bg-field p-0.5 inset-ring inset-ring-line">
+        <button type="button" aria-label="Previous theme" className={STEP} onClick={() => step(-1)}>
+          <NavArrowLeft width={14} height={14} />
+        </button>
+        <Select label={`${scheme} theme`} value={value} options={options} onChange={set} width="h-6! w-[240px]" bare />
+        <button type="button" aria-label="Next theme" className={STEP} onClick={() => step(1)}>
+          <NavArrowRight width={14} height={14} />
+        </button>
+      </div>
+    </Row>
+  );
+}
+
+export function Appearance() {
+  const themes = useService(IThemeService);
+  const t = useTheme();
+  return (
+    <Page title="Appearance" about="The theme, the size of code, and what a review shows.">
+      <Section>
+        <Card>
+          <Row
+            label="Mode"
+            configKey="appearance.theme"
+            find="colour color dark light system scheme"
+            changed={t.mode !== "system"}
+            onReset={() => void themes.selectColorMode("system")}
+          >
+            <Segmented
+              label="Colour mode"
+              value={t.mode}
+              options={MODES}
+              onChange={(m: ColorMode) => void themes.selectColorMode(m)}
+            />
+          </Row>
+          <ThemeRow scheme="light" />
+          <ThemeRow scheme="dark" />
+          <Setting def={SETTINGS.fontSize} />
+          <Example>
+            <CodeSample />
+          </Example>
+        </Card>
+      </Section>
+      <Section title="Easier on you" about="How nit shows things, in any theme">
+        <Card>
+          <Setting def={SETTINGS.colorVision} />
+          <Setting def={SETTINGS.reduceMotion} />
+        </Card>
+      </Section>
+      <Section title="In a review" about="What is there when one opens">
+        <Card>
+          <Setting def={SETTINGS.leftPane} />
+          <Setting def={SETTINGS.rightPane} />
+          <Setting def={SETTINGS.focus} />
+        </Card>
+      </Section>
+    </Page>
+  );
+}

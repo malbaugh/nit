@@ -1,4 +1,4 @@
-import { expect, newLine, test } from "../test.ts";
+import { expect, fileRow, newLine, test } from "../test.ts";
 
 // cart.ts changes the line that calls total; price.ts, where total is defined, is not in the review.
 const base = {
@@ -13,7 +13,7 @@ test("right-clicking a name offers its lookups first, and Go to definition opens
   browser,
 }) => {
   await shop.open(base, feat);
-  await screen.getByRole("treeitem", { name: "cart.ts" }).click();
+  await fileRow(screen, "cart.ts").click();
   await newLine(browser, 3).getByText("total", { exact: true }).secondaryTap();
 
   const menu = screen.getByRole("menu");
@@ -31,7 +31,7 @@ test("a file outside the review has the menu too, without what writes to the rev
   browser,
 }) => {
   await shop.open(base, feat);
-  await screen.getByRole("treeitem", { name: "cart.ts" }).click();
+  await fileRow(screen, "cart.ts").click();
   await newLine(browser, 3).getByText("total", { exact: true }).secondaryTap();
   await screen.getByRole("menuitem", { name: /^Go to definition of total/ }).click();
   await expect(screen.getByText("Not in this review")).toBeVisible();
@@ -52,7 +52,7 @@ test("Shift+F10 opens the cursor line's menu on screen, and a click outside clos
   browser,
 }) => {
   await shop.open(base, feat);
-  await screen.getByRole("treeitem", { name: "cart.ts" }).click();
+  await fileRow(screen, "cart.ts").click();
   await newLine(browser, 3).click();
   await browser.keyboard.press("Shift+F10");
 
@@ -73,7 +73,7 @@ test("Shift+F10 opens the cursor line's menu on screen, and a click outside clos
 
 test("Shift-right-click leaves the browser's own menu", async ({ shop, screen, browser }) => {
   await shop.open(base, feat);
-  await screen.getByRole("treeitem", { name: "cart.ts" }).click();
+  await fileRow(screen, "cart.ts").click();
   await newLine(browser, 3).secondaryTap({ modifiers: ["Shift"] });
   await expect(screen.getByRole("menu")).toHaveCount(0);
   await newLine(browser, 3).secondaryTap();

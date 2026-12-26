@@ -1,36 +1,52 @@
-import { actions } from "../commands/actions";
-import { ActionRegistry, IActionRegistry } from "../platform/actionRegistry";
-import { AgentService, IAgentService } from "../platform/agentService";
-import { api, base } from "../platform/api";
-import { BaseService, IBaseService } from "../platform/baseService";
-import { browserClipboardEnvironment, ClipboardService, IClipboardService } from "../platform/clipboardService";
-import { browserConnectionEnvironment, ConnectionService, IConnectionService } from "../platform/connectionService";
-import { browserDraftBackups } from "../platform/draftSaver";
-import { DraftsService, IDraftsService } from "../platform/draftsService";
-import { GitHubService, IGitHubService } from "../platform/gitHubService";
-import { HoverService, IHoverService } from "../platform/hoverService";
-import { ServiceCollection } from "../platform/instantiation";
-import { IJobService, JobService } from "../platform/jobService";
-import { browserOldBindingStorage, IKeybindingService, KeybindingService } from "../platform/keybindingService";
-import { browserLayoutEnvironment, ILayoutService, LayoutService } from "../platform/layoutService";
-import { ILicenseService, LicenseService } from "../platform/licenseService";
-import { browserLiveEnvironment, ILiveService, LiveService } from "../platform/liveService";
-import { ILoginOfferService, LoginOfferService } from "../platform/loginOfferService";
-import { ILookupService, LookupService } from "../platform/lookupService";
-import { browserNavigationEnvironment, INavigationService, NavigationService } from "../platform/navigationService";
-import { INotificationService, NotificationService } from "../platform/notificationService";
-import { IPreferencesService, PreferencesService } from "../platform/preferencesService";
-import { hoverQuery, identifiersQuery, queryClient } from "../platform/query";
-import { questions } from "../platform/questions";
-import { browserSummaryStore, IReviewPostService, ReviewPostService } from "../platform/reviewPostService";
-import { IReviewService, ReviewService } from "../platform/reviewService";
-import { getState, setState, store } from "../platform/state";
-import { ISuggestionService, SuggestionService } from "../platform/suggestionService";
-import { browserThemeEnvironment, IThemeService, type SavedTheme, ThemeService } from "../platform/themeService";
-import { ITokenLinkService, TokenLinkService } from "../platform/tokenLinkService";
-import { IUpdateService, UpdateService } from "../platform/updateService";
-import { IViewedService, ViewedService } from "../platform/viewedService";
-import { packageOf } from "../review/PackageCard";
+import { AgentService, IAgentService } from "~/modules/ai/agent-service";
+import { IJobService, JobService } from "~/modules/ai/job-service";
+import { ILicenseService, LicenseService } from "~/modules/ai/license-service";
+import { actions } from "~/modules/commands/actions";
+import { browserDraftBackups } from "~/modules/comments/draft-saver";
+import { DraftsService, IDraftsService } from "~/modules/comments/drafts-service";
+import { ISuggestionService, SuggestionService } from "~/modules/comments/suggestion-service";
+import { GitHubService, IGitHubService } from "~/modules/pull-request/github-service";
+import { browserSummaryStore, IReviewPostService, ReviewPostService } from "~/modules/pull-request/review-post-service";
+import { BaseService, IBaseService } from "~/modules/review/base-service";
+import { browserLiveEnvironment, ILiveService, LiveService } from "~/modules/review/live-service";
+import {
+  browserNavigationEnvironment,
+  INavigationService,
+  NavigationService,
+} from "~/modules/review/navigation-service";
+import { IReviewService, ReviewService } from "~/modules/review/review-service";
+import { IViewedService, ViewedService } from "~/modules/review/viewed-service";
+import { HoverService, IHoverService } from "~/modules/symbols/hover-service";
+import { ILookupService, LookupService } from "~/modules/symbols/lookup-service";
+import { packageOf } from "~/modules/symbols/packages";
+import { ITokenLinkService, TokenLinkService } from "~/modules/symbols/token-link-service";
+import { IUpdateService, UpdateService } from "~/modules/updates/update-service";
+import { onceShown } from "~/shared/lib/event";
+import { noop } from "~/shared/lib/lifecycle";
+import { api, base } from "~/shared/server/api";
+import { configQuery, hoverQuery, identifiersQuery, queryClient } from "~/shared/server/query";
+import { questions } from "~/shared/server/questions";
+import { ActionRegistry, IActionRegistry } from "~/shared/services/action-registry";
+import {
+  browserConnectionEnvironment,
+  ConnectionService,
+  IConnectionService,
+} from "~/shared/services/connection-service";
+import { editorTheme } from "~/shared/services/editor-themes";
+import { browserOldBindingStorage, IKeybindingService, KeybindingService } from "~/shared/services/keybinding-service";
+import { browserLayoutEnvironment, ILayoutService, LayoutService } from "~/shared/services/layout-service";
+import { ILoginOfferService, LoginOfferService } from "~/shared/services/login-offer-service";
+import {
+  browserClipboardEnvironment,
+  ClipboardService,
+  IClipboardService,
+  INotificationService,
+  NotificationService,
+} from "~/shared/services/notification-service";
+import { IPreferencesService, PreferencesService } from "~/shared/services/preferences-service";
+import { browserThemeEnvironment, IThemeService, type SavedTheme, ThemeService } from "~/shared/services/theme-service";
+import { ServiceCollection } from "~/shared/state/service";
+import { getState, setState, store } from "~/shared/state/state";
 
 /**
  * Makes the page's services in the order they depend on each other, by hand: each is given the
@@ -43,12 +59,15 @@ export function createServices(): ServiceCollection {
   services.set(IClipboardService, new ClipboardService(notifications, browserClipboardEnvironment()));
   const connection = services.set(IConnectionService, new ConnectionService(store, browserConnectionEnvironment()));
   const loginOffer = services.set(ILoginOfferService, new LoginOfferService(notifications, api));
-  const updates = services.set(IUpdateService, new UpdateService(notifications, { get: getState, set: setState }));
+  const updates = services.set(
+    IUpdateService,
+    new UpdateService(notifications, { get: getState, set: setState }, queryClient),
+  );
   // The saved choice comes with the page (the server writes it into the boot script).
   const savedTheme = (window as { nitTheme?: SavedTheme | null }).nitTheme ?? null;
   const themes = services.set(
     IThemeService,
-    new ThemeService(notifications, api.saveTheme, savedTheme, browserThemeEnvironment()),
+    new ThemeService(notifications, api.saveTheme, savedTheme, browserThemeEnvironment(editorTheme)),
   );
   const preferences = services.set(
     IPreferencesService,
@@ -92,7 +111,10 @@ export function createServices(): ServiceCollection {
     IBaseService,
     new BaseService(store, api, drafts, reviewPost, notifications, (id) => location.assign(`/r/${id}/`)),
   );
-  const license = services.set(ILicenseService, new LicenseService(store, api.license, (m) => notifications.notify(m)));
+  const license = services.set(
+    ILicenseService,
+    new LicenseService(store, queryClient, (m) => void onceShown(() => notifications.notify(m))),
+  );
   const agent = services.set(IAgentService, new AgentService(store, api, notifications, review, license, drafts));
   const jobs = services.set(
     IJobService,
@@ -125,13 +147,13 @@ export function createServices(): ServiceCollection {
 
   const hover = services.set(
     IHoverService,
-    new HoverService((at, col) => queryClient.fetchQuery(hoverQuery(getState().rev, at, col)).catch(() => null)),
+    new HoverService((at, col) => queryClient.query(hoverQuery(getState().rev, at, col)).catch(() => null)),
   );
   services.set(
     ITokenLinkService,
     new TokenLinkService(
       hover,
-      (at) => queryClient.ensureQueryData(identifiersQuery(getState().rev, at)),
+      (at) => queryClient.query({ ...identifiersQuery(getState().rev, at), staleTime: "static" }).catch(() => []),
       (element, path, col) => !!packageOf(element, path, col),
     ),
   );
@@ -139,9 +161,14 @@ export function createServices(): ServiceCollection {
   actionRegistry.registerActions(actions);
   const keybindings = services.set(
     IKeybindingService,
-    new KeybindingService(api, actionRegistry, browserOldBindingStorage()),
+    new KeybindingService(
+      // The settings file as Settings shows it, asked once for both.
+      { configListing: () => queryClient.query(configQuery), setConfig: api.setConfig },
+      actionRegistry,
+      browserOldBindingStorage(),
+    ),
   );
   // Your keys are read through a review's server; the Launchpad keeps the defaults.
-  if (base) keybindings.loadBindings().catch(() => {});
+  if (base) keybindings.loadBindings().catch(noop);
   return services;
 }

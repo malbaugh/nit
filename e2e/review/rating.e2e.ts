@@ -1,4 +1,4 @@
-import { expect, lines, test } from "../test.ts";
+import { expect, fileRow, lines, test } from "../test.ts";
 
 // A two-line change to a function another file calls, beside a lock file made again: little to
 // read, one place it can break.
@@ -27,7 +27,7 @@ test("the file list marks the file whose change reaches other places", async ({ 
   await shop.open(base, feat);
   await expect(screen.getByRole("button", { name: "Quick review, 2 risks" })).toBeVisible();
 
-  await expect(screen.getByRole("treeitem", { name: "pay.ts" })).toContainText("↗2");
+  await expect(fileRow(screen, "pay.ts")).toContainText("↗2");
 });
 
 test("the pull request panel shows what there is to read, and what was set aside", async ({ shop, screen }) => {

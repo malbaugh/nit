@@ -1,0 +1,32 @@
+diff --git a/dist/rows/lineDiffRanges.js b/dist/rows/lineDiffRanges.js
+index 4952e527db52aa9c7ca25855768ddbacc203371c..53ed595dbf5391289483442c82535f2e1fe4abe0 100644
+--- a/dist/rows/lineDiffRanges.js
++++ b/dist/rows/lineDiffRanges.js
+@@ -42,6 +42,11 @@ var LineDiffRangeCache = class {
+ * nothing while its texts stand. `markRow` turns the ranges into spans.
+ */
+ function lineDiffRangesFor(model, side, lineIndex, ranges) {
++	// nit patch: highlight ranges the host computed (diff.spanDecorations, keyed by index into
++	// additionLines / deletionLines, each [start, length]) replace Pierre's own word diff.
++	// Upstream request: pierrecomputer/pierre#884.
++	const own = model.diff.spanDecorations;
++	if (own != null) return own[side]?.[lineIndex]?.map(([start, length]) => [start, start + length]) ?? NO_SIDE_RANGES;
+ 	const partner = model.pairFor(side, lineIndex);
+ 	if (partner == null) return NO_SIDE_RANGES;
+ 	const { deletionLines, additionLines } = model.diff;
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 4113d221f0995872986c140decb363748e4d340b..67a6fc031cab90859a95a67d63c601680005496b 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -247,6 +247,11 @@ interface Hunk {
+  * callers want that hydrated state to persist across later renders.
+  */
+ interface FileDiffMetadata {
++  /**
++   * nit patch: highlight ranges computed by the host, replacing the built-in word diff. Keyed by
++   * zero-based index into `additionLines` / `deletionLines`; each range is [start, length].
++   */
++  spanDecorations?: { additions?: Record<number, [number, number][]>; deletions?: Record<number, [number, number][]> };
+   /** The file's name and path. */
+   name: string;
+   /** Previous file path, present only if file was renamed or moved. */

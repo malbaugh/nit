@@ -46,7 +46,7 @@ test("Refresh reads a review's change again without opening it", async ({ shop, 
   await shop.review(repo);
   const review = new URL(await browser.url()).pathname;
   await app.open(nit.url);
-  const row = browser.locator(`a[href$="${review}"]`);
+  const row = browser.locator(`[data-row]:has(a[href$="${review}"])`);
   const refresh = screen.getByRole("button", { name: /^Refresh/ });
   await expect(row).toContainText("1 file");
 

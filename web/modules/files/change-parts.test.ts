@@ -1,0 +1,77 @@
+import { expect, test } from "bun:test";
+import { areaOf, type ChangedFile, type FillOf, inOrder, partsOf, stretchesOf } from "./change-parts";
+
+const file = (path: string, add = 5, more: Partial<ChangedFile> = {}): ChangedFile => ({
+  path,
+  add,
+  del: 0,
+  kind: "read",
+  viewed: false,
+  uses: 0,
+  untested: 0,
+  isBackdated: false,
+  isAtRisk: false,
+  flagged: 0,
+  comments: 0,
+  ...more,
+});
+const many = (folder: string, n: number, add = 5) =>
+  Array.from({ length: n }, (_, i) => file(`${folder}/${i}.ts`, add));
+const fill: FillOf = (f) => (f.viewed ? "viewed" : f.isAtRisk ? "risk" : f.kind === "read" ? "read" : "aside");
+
+test("a file's part of the codebase is its package where there are several, else its first folder", () => {
+  expect(areaOf("crates/nit-app/src/store.rs")).toBe("nit-app");
+  expect(areaOf("packages/ui/index.ts")).toBe("ui");
+  expect(areaOf("web/ai/Ask.tsx")).toBe("web");
+  expect(areaOf("README.md")).toBe("Top folder");
+});
+
+test("the part with the most lines is first", () => {
+  const parts = partsOf([...many("web", 8), ...many("crates/nit/src", 4, 100)], fill);
+  expect(parts.map((p) => [p.name, p.files.length, p.lines])).toEqual([
+    ["nit", 4, 400],
+    ["web", 8, 40],
+  ]);
+});
+
+test("a part with over half of the lines is told apart by its folders, and says whose they are", () => {
+  const web = [...many("web/ai", 4, 100), ...many("web/ui", 4, 80), file("web/main.ts", 20)];
+  const parts = partsOf([...web, ...many("crates/nit/src", 4, 30)], fill);
+  expect(parts.map((p) => [p.name, p.lines])).toEqual([
+    ["web/ai", 400],
+    ["web/ui", 320],
+    ["nit", 120],
+    ["web", 20],
+  ]);
+});
+
+test("a change in one part is told apart by the folders in it", () => {
+  const parts = partsOf([...many("src/pay", 6), ...many("src/cart", 5), file("src/main.ts")], fill);
+  expect(parts.map((p) => p.name)).toEqual(["pay", "cart", "src"]);
+});
+
+test("a few files, or files no folder tells apart, are in no part", () => {
+  expect(partsOf([file("web/a.ts"), file("crates/nit/b.rs")], fill)).toEqual([]);
+  expect(partsOf(many("src/pay", 30), fill)).toEqual([]);
+});
+
+test("what to look closely at is read first, then the largest, and what you viewed is last", () => {
+  const files = [
+    file("done.ts", 900, { viewed: true }),
+    file("spec.ts", 500, { kind: "tests" }),
+    file("small.ts", 5),
+    file("large.ts", 50),
+    file("risky.ts", 1, { isAtRisk: true }),
+  ];
+  expect(inOrder(files, fill).map((f) => f.path)).toEqual(["risky.ts", "large.ts", "small.ts", "spec.ts", "done.ts"]);
+});
+
+test("small files drawn alike share a stretch of the bar, and none of its lines are lost", () => {
+  const files = [file("large.ts", 600), ...many("small", 20, 5), file("done.ts", 5, { viewed: true })];
+  const stretches = stretchesOf(files, 1000, fill);
+  expect(stretches.map((s) => [s.fill, s.files.length, s.lines])).toEqual([
+    ["read", 1, 600],
+    ["read", 20, 100],
+    ["viewed", 1, 5],
+  ]);
+});

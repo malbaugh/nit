@@ -1,11 +1,11 @@
-import { expect, test } from "../test.ts";
+import { expect, fileRow, test } from "../test.ts";
 
 test("a folder you closed stays closed when a commit adds a file to it", async ({ shop, screen }) => {
   const repo = await shop.open(
     { "src/money/total.ts": "a\n", "README.md": "hi\n" },
     { "src/money/total.ts": "a\nb\n", "src/money/tax.ts": "c\n", "README.md": "hi there\n" },
   );
-  const folder = screen.getByRole("treeitem", { name: "src / money" });
+  const folder = fileRow(screen, "src/money");
   await folder.click();
   await expect(folder).toHaveAttribute("aria-expanded", "false");
 
@@ -14,7 +14,7 @@ test("a folder you closed stays closed when a commit adds a file to it", async (
 
   await expect(screen.getByText("0 of 4 viewed")).toBeVisible();
   await expect(folder).toHaveAttribute("aria-expanded", "false");
-  await expect(screen.getByRole("treeitem", { name: "fees.ts" })).toBeHidden();
+  await expect(fileRow(screen, "fees.ts")).toBeHidden();
 });
 
 test("a file clicked while the list is still scrolling opens", async ({ shop, browser, screen }) => {
@@ -22,7 +22,7 @@ test("a file clicked while the list is still scrolling opens", async ({ shop, br
     Array.from({ length: 80 }, (_, i) => [`file-${String(i).padStart(2, "0")}.ts`, "a\n"]),
   );
   await shop.open({ "read.me": "a\n" }, many);
-  const list = (await screen.getByRole("treeitem", { name: "file-05.ts" }).boundingBox())!;
+  const list = (await fileRow(screen, "file-05.ts").boundingBox())!;
 
   await browser.mouse.move(list.x + 40, list.y + list.height / 2);
   // The list has moved and come to rest, and still counts as scrolling for a moment.
@@ -64,7 +64,7 @@ test("folding a folder leaves the open file marked, and turns no arrow but its o
     { "a/one.ts": "a\n", "b/two.ts": "a\n", "c/three.ts": "a\n", "c/four.ts": "a\n" },
     { "a/one.ts": "b\n", "b/two.ts": "b\n", "c/three.ts": "b\n", "c/four.ts": "b\n" },
   );
-  const open = screen.getByRole("treeitem", { name: "three.ts" });
+  const open = fileRow(screen, "three.ts");
   await open.click();
   await expect(open).toHaveAttribute("aria-selected", "true");
   await browser.evaluate(() => {
@@ -83,7 +83,7 @@ test("folding a folder leaves the open file marked, and turns no arrow but its o
     return true;
   });
 
-  const folder = screen.getByRole("treeitem", { name: "a", exact: true });
+  const folder = fileRow(screen, "a");
   await folder.click();
 
   await expect(folder).toHaveAttribute("aria-expanded", "false");

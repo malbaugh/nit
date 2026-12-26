@@ -40,6 +40,16 @@ export interface FakeGitHub {
   down: boolean;
   /** When set, a review is refused with these words, as GitHub refuses one it won't take. */
   refuseReview: string | null;
+  /** When set, the comments are taken and the verdict is refused with these words. */
+  refuseVerdict: string | null;
+  /** When set, a review waits here before it is published. */
+  holdReview: Promise<void> | null;
+  /** Every question about the pull request waits for this. */
+  holdRead: Promise<void> | null;
+  /** The reviews published. */
+  reviews: { event: string; body: string | null }[];
+  /** The names of its checks that failed. */
+  failedChecks: string[];
   /** The pull request's description, as its author wrote it. */
   description: string;
   reset(head: string, main: string): void;
@@ -47,6 +57,16 @@ export interface FakeGitHub {
 }
 
 const page = { hasNextPage: false, endCursor: null };
+
+const failedCheck = (name: string) => ({
+  __typename: "CheckRun",
+  name,
+  status: "COMPLETED",
+  conclusion: "FAILURE",
+  detailsUrl: "https://github.com/acme/shop/actions",
+  title: null,
+  annotations: { nodes: [] },
+});
 
 function threadNode(t: Thread) {
   return {
@@ -83,8 +103,15 @@ export async function startGitHub(): Promise<FakeGitHub> {
     waiting: [] as Waiting[],
     down: false,
     refuseReview: null as string | null,
+    refuseVerdict: null as string | null,
+    holdReview: null as Promise<void> | null,
+    holdRead: null as Promise<void> | null,
+    reviews: [] as { event: string; body: string | null }[],
+    failedChecks: [] as string[],
     description: "",
   };
+
+  const reviewUrl = () => `https://github.com/acme/shop/pull/7#review-${state.reviews.length}`;
 
   const graphql = (query: string, variables: Record<string, unknown>) => {
     const pr = (fields: object) => ({ data: { repository: { pullRequest: fields } } });
@@ -115,10 +142,13 @@ export async function startGitHub(): Promise<FakeGitHub> {
         return { data: { addPullRequestReview: null }, errors: [{ message: state.refuseReview }] };
       if (name === "addPullRequestReview")
         return { data: { addPullRequestReview: { pullRequestReview: { id: "review-1" } } } };
-      if (name === "submitPullRequestReview")
-        return {
-          data: { submitPullRequestReview: { pullRequestReview: { url: "https://github.com/acme/shop/pull/7" } } },
-        };
+      if (name === "submitPullRequestReview" && state.refuseVerdict)
+        return { data: { submitPullRequestReview: null }, errors: [{ message: state.refuseVerdict }] };
+      if (name === "submitPullRequestReview") {
+        const { event, body } = variables as { event: string; body?: string | null };
+        state.reviews.push({ event, body: body ?? null });
+        return { data: { submitPullRequestReview: { pullRequestReview: { url: reviewUrl() } } } };
+      }
       return { data: { [name]: { thread: { id: variables.id }, comment: { id: "c" } } } };
     }
     if (query.includes("states: PENDING")) return pr({ reviews: { nodes: [] } });
@@ -137,8 +167,14 @@ export async function startGitHub(): Promise<FakeGitHub> {
         createdAt: "2026-11-01T00:00:00Z",
         author: { login: "ann", avatarUrl: "" },
         reviewDecision: "REVIEW_REQUIRED",
-        mine: { nodes: [] },
-        commits: { nodes: [] },
+        mine: {
+          nodes: state.reviews.length
+            ? [{ state: "COMMENTED", submittedAt: "2026-11-30T00:00:00Z", url: reviewUrl() }]
+            : [],
+        },
+        commits: {
+          nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: state.failedChecks.map(failedCheck) } } } }],
+        },
       });
     if (query.includes("search(")) return { data: { search: { nodes: [] } } };
     if (query.includes("viewer"))
@@ -177,7 +213,15 @@ export async function startGitHub(): Promise<FakeGitHub> {
           state: "open",
           html_url: `https://github.com/${pull[1]}/pull/7`,
           merged_at: null,
-          head: { ref: "feat", sha: state.head, repo: { full_name: pull[1] } },
+          head: {
+            ref: "feat",
+            sha: state.head,
+            repo: {
+              full_name: pull[1],
+              clone_url: `https://github.com/${pull[1]}.git`,
+              ssh_url: `git@github.com:${pull[1]}.git`,
+            },
+          },
           base: { ref: "main" },
         },
       ];
@@ -213,6 +257,8 @@ export async function startGitHub(): Promise<FakeGitHub> {
     if (state.down) return answer(res, 503, { message: "Service unavailable" });
     if (req.method === "POST") {
       const { query, variables } = JSON.parse(text);
+      if (!query.includes("mutation")) await state.holdRead;
+      if (query.includes("submitPullRequestReview")) await state.holdReview;
       return answer(res, 200, graphql(query, variables ?? {}));
     }
     const [status, body] = rest(req.url ?? "/");
@@ -233,6 +279,11 @@ export async function startGitHub(): Promise<FakeGitHub> {
         waiting: [],
         down: false,
         refuseReview: null,
+        refuseVerdict: null,
+        holdReview: null,
+        holdRead: null,
+        reviews: [],
+        failedChecks: [],
         description: "",
       });
     },

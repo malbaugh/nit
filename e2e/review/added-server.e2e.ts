@@ -1,6 +1,6 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, newLine, test } from "../test.ts";
+import { expect, fileRow, newLine, test } from "../test.ts";
 
 // A stand-in server for .nix files, which nit has no grammar for: it knows `greet`, and nothing else.
 const SERVER = `
@@ -74,7 +74,7 @@ test("a server added in config.toml answers for a language nit doesn't read, and
     await expect(on).toBeChecked();
 
     await shop.review(repo);
-    await screen.getByRole("treeitem", { name: "main.nix" }).click();
+    await fileRow(screen, "main.nix").click();
     const ask = async (line: number, name: string, what: RegExp) => {
       await newLine(browser, line).getByText(name).secondaryTap();
       await screen.getByRole("menuitem", { name: what }).click();

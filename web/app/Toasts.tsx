@@ -1,8 +1,8 @@
 import { Toast } from "@base-ui/react/toast";
 import type { ReactNode } from "react";
-import type { ToastLook } from "../platform/notificationService";
-import { ArrowUpCircle, Check, WarningCircle, Xmark } from "../ui/icons";
-import { Kbd } from "../ui/Kbd";
+import type { ToastLook } from "~/shared/services/notification-service";
+import { ArrowUpCircle, Check, WarningCircle, Xmark } from "~/ui/icons";
+import { Kbd } from "~/ui/Tooltip";
 
 /** The mark at a toast's start: its kind, at a glance. */
 function mark({ kind }: ToastLook): ReactNode {
@@ -28,7 +28,7 @@ function buttons(look: ToastLook, action: unknown): ReactNode {
         <Toast.Action
           className={`${ACTION} ${
             look.kind === "question"
-              ? "bg-accent-solid text-on-accent hover:bg-accent-solid-hover"
+              ? "bg-go text-on-go hover:bg-go-hover"
               : look.kind === "undo"
                 ? "text-ink-2 hover:bg-hover hover:text-ink"
                 : "bg-field text-ink inset-ring inset-ring-line hover:bg-hover"

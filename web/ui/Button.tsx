@@ -1,20 +1,13 @@
-import {
-  type ButtonHTMLAttributes,
-  Children,
-  isValidElement,
-  type MouseEvent,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-import { disposableTimeout } from "../base/async";
-import { Spinner } from "./Spinner";
+import { type ButtonHTMLAttributes, Children, isValidElement, type MouseEvent, type ReactNode } from "react";
+import { IconContext } from "./icons";
+import { Spinner } from "./marks";
+import { Tooltip } from "./Tooltip";
+import { usePending } from "./use-work";
 
-/** Each tone at rest, and what it does under the pointer. */
+/** Each tone at rest, and what it does under the pointer. `primary` is the thing to do here: one at a time, green in every theme. */
 const TONES = {
   secondary: ["bg-surface text-ink shadow-raised", "hover:wash-hover active:wash-pressed"],
-  primary: ["bg-accent-solid text-on-accent focus-visible:outline-offset-1", "hover:bg-accent-solid-hover"],
+  primary: ["bg-go text-on-go focus-visible:outline-offset-1", "hover:bg-go-hover"],
   ghost: ["text-ink-2", "hover:bg-hover hover:text-ink active:bg-pressed"],
 };
 /** Off, yet still found by the pointer and the Tab key: the look every disabled button has (base.css). */
@@ -23,44 +16,13 @@ const SIZES = { md: "h-7 px-2.5 text-body", sm: "h-6 px-2 text-caption" };
 /** The spinner on each tone: its track and its moving part read against the button's own colour. */
 const SPIN = {
   secondary: "",
-  primary: "border-on-accent/30 border-t-on-accent",
+  primary: "border-on-go/30 border-t-on-go",
   ghost: "",
 };
 
-/** Work quicker than this shows no spinner: one that flashes for a frame reads as a glitch. */
-const SPINNER_AFTER_MS = 150;
-
-/**
- * A click whose handler returns a promise is work under way until that promise settles, either
- * way: no second click is taken meanwhile, and `pending` turns true once it has run long enough
- * to be worth saying.
- */
-export function usePending<E>(onClick: ((event: E) => unknown) | undefined) {
-  const [pending, setPending] = useState(false);
-  const working = useRef(false);
-  const mounted = useRef(true);
-  useEffect(
-    () => () => {
-      mounted.current = false;
-    },
-    [],
-  );
-  const click = (event: E) => {
-    if (working.current) return;
-    const result = onClick?.(event);
-    if (!(result instanceof Promise)) return;
-    working.current = true;
-    const show = disposableTimeout(() => mounted.current && setPending(true), SPINNER_AFTER_MS);
-    void result
-      .catch(() => {})
-      .finally(() => {
-        show.dispose();
-        working.current = false;
-        if (mounted.current) setPending(false);
-      });
-  };
-  return [pending, click] as const;
-}
+/** A button's look on something else: a link that is the thing to do. */
+export const buttonLook = (tone: keyof typeof TONES, size: keyof typeof SIZES = "md") =>
+  `relative inline-flex shrink-0 items-center gap-1.5 rounded-control font-medium whitespace-nowrap active:scale-97 ${SIZES[size]} ${TONES[tone].join(" ")}`;
 
 /**
  * A text button. `sm` is for bars and cards, where the row is 36px or the button sits in text.
@@ -96,9 +58,6 @@ export function Button({
   const busy = loading || pending;
   const off = !!disabled && explained;
   const [rest, live] = TONES[tone];
-  const parts = Children.toArray(children);
-  // An icon leads the label: the spinner takes its place. Else it sits over the label.
-  const icon = isValidElement(parts[0]) && parts.length > 1;
   return (
     <button
       type="button"
@@ -111,18 +70,105 @@ export function Button({
       aria-busy={busy || undefined}
       onClick={off || busy ? undefined : click}
     >
-      {busy && icon ? <Spinner className={SPIN[tone]} /> : null}
-      {busy && icon ? parts.slice(1) : busy ? <span className="opacity-0">{children}</span> : children}
-      {busy && !icon ? (
-        <span className="absolute inset-0 flex items-center justify-center">
-          <Spinner className={SPIN[tone]} />
-        </span>
-      ) : null}
+      {busy ? <BusyLabel spin={SPIN[tone]}>{children}</BusyLabel> : children}
     </button>
   );
 }
 
+/** An icon leads the label: the spinner takes its place. Else it sits over the label. */
+function BusyLabel({ spin, children }: { spin: string; children: ReactNode }) {
+  const parts = Children.toArray(children);
+  if (isValidElement(parts[0]) && parts.length > 1)
+    return (
+      <>
+        <Spinner className={spin} />
+        {parts.slice(1)}
+      </>
+    );
+  return (
+    <>
+      <span className="opacity-0">{children}</span>
+      <span className="absolute inset-0 flex items-center justify-center">
+        <Spinner className={spin} />
+      </span>
+    </>
+  );
+}
+
 /** A key beside a button's label: quieter than the label, in the button's own colour. */
-export const ButtonKey = ({ tone = "ghost", children }: { tone?: "primary" | "ghost"; children: ReactNode }) => (
-  <span className={`font-normal ${tone === "primary" ? "text-on-accent-2" : "text-ink-3"}`}>{children}</span>
+export const ButtonKey = ({ tone = "ghost", children }: { tone?: keyof typeof KEY_TONES; children: ReactNode }) => (
+  <span className={`font-normal ${KEY_TONES[tone]}`}>{children}</span>
 );
+const KEY_TONES = {
+  primary: "text-on-go/80",
+  ghost: "text-ink-3",
+};
+
+type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> & {
+  label: string;
+  /** Returning a promise shows a spinner in the icon's place until it settles (see `Button`). */
+  onClick?: (event: MouseEvent<HTMLButtonElement>) => unknown;
+  /** Work the button didn't start is under way. */
+  loading?: boolean;
+  keys?: string;
+  /** `danger` turns red under the pointer; `good` and `bad` are green and red at rest, for a yes and a no. */
+  tone?: "default" | "danger" | "good" | "bad";
+  size?: "md" | "sm";
+  side?: "top" | "bottom";
+  /** Its label says why it is disabled: it stays in reach of the pointer and Tab (see `Button`). */
+  explained?: boolean;
+  children: ReactNode;
+};
+
+/** What each tone does under the pointer: the yes and the no take a wash of their own colour. */
+const HOVER = {
+  default: "hover:bg-hover hover:text-ink active:bg-pressed",
+  danger: "hover:bg-hover hover:text-red active:bg-pressed",
+  good: "hover:bg-green-tint",
+  bad: "hover:bg-red-tint",
+};
+
+/** An icon alone in a button is 16px (14 in the small button); beside text it is the page's 14. */
+const ICON = {
+  md: { size: 16 },
+  sm: { size: 14 },
+};
+
+export function IconButton({
+  label,
+  keys,
+  tone = "default",
+  size = "md",
+  side,
+  className = "",
+  children,
+  disabled,
+  explained = false,
+  loading = false,
+  onClick,
+  ...props
+}: IconButtonProps) {
+  const [pending, click] = usePending(onClick);
+  const busy = loading || pending;
+  const off = !!disabled && explained;
+  return (
+    <Tooltip label={label} keys={keys} side={side}>
+      <button
+        type="button"
+        aria-label={label}
+        className={`flex shrink-0 items-center justify-center rounded-control ${
+          tone === "good" ? "text-green" : tone === "bad" ? "text-red" : "text-ink-2"
+        } ${size === "sm" ? "size-6" : "size-7"} ${
+          off ? EXPLAINED_OFF : busy ? "cursor-default" : `active:scale-97 ${HOVER[tone]}`
+        } ${className}`}
+        {...props}
+        disabled={disabled && !explained}
+        aria-disabled={off || undefined}
+        aria-busy={busy || undefined}
+        onClick={off || busy ? undefined : click}
+      >
+        {busy ? <Spinner /> : <IconContext.Provider value={ICON[size]}>{children}</IconContext.Provider>}
+      </button>
+    </Tooltip>
+  );
+}

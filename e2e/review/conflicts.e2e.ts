@@ -30,7 +30,7 @@ test("Abort the merge in the palette asks on its row, and only the second Enter 
   const repo = await shop.open({ "total.ts": "total\n" }, { "total.ts": "feat's total\n" });
   conflict(repo);
   await screen.getByRole("button", { name: "1 file in conflict. Resolve" }).click();
-  await expect(screen.getByRole("complementary", { name: "Files in conflict" })).toBeVisible();
+  await expect(screen.getByText("Merging main into feat")).toBeVisible();
 
   await browser.keyboard.press("ControlOrMeta+k");
   await browser.keyboard.type("Abort the merge");
@@ -39,7 +39,7 @@ test("Abort the merge in the palette asks on its row, and only the second Enter 
   expect(merging(repo)).toBe(true);
 
   await browser.keyboard.press("Enter");
-  await expect(screen.getByRole("complementary", { name: "Files in conflict" })).toBeHidden();
+  await expect(screen.getByText("Merging main into feat")).toBeHidden();
   expect(merging(repo)).toBe(false);
 });
 
@@ -162,4 +162,41 @@ test("a resolved file shows the result against each side, and the last one how t
 
   await screen.getByRole("button", { name: "Put back in conflict", exact: true }).click();
   await expect(screen.getByRole("region", { name: "Conflict 1", exact: true })).toBeVisible();
+});
+
+test("a file alone has the whole width, and among several its conflicts are listed under it", async ({
+  shop,
+  screen,
+}) => {
+  const ends = (first: string, last: string) => `${first}\n${lines(20)}${last}\n`;
+  const merge = (repo: { git(...args: string[]): string }) => {
+    try {
+      repo.git("merge", "-q", "main");
+    } catch {
+      // The merge stops on the conflicts.
+    }
+  };
+  const one = await shop.open({ "a.ts": "a\n" }, { "a.ts": "feat a\n" });
+  one.git("checkout", "-q", "main");
+  one.commit({ "a.ts": "main a\n" });
+  one.git("checkout", "-q", "feat");
+  merge(one);
+  await screen.getByRole("button", { name: "1 file in conflict. Resolve" }).click();
+  await expect(screen.getByRole("region", { name: "Conflict 1", exact: true })).toBeVisible();
+  await expect(screen.getByRole("complementary")).toBeHidden();
+  await expect(screen.getByRole("button", { name: "Abort", exact: true })).toBeVisible();
+
+  const several = await shop.open(
+    { "a.ts": ends("one", "two"), "b.ts": "b\n" },
+    { "a.ts": ends("feat one", "feat two"), "b.ts": "feat b\n" },
+  );
+  several.git("checkout", "-q", "main");
+  several.commit({ "a.ts": ends("main one", "main two"), "b.ts": "main b\n" });
+  several.git("checkout", "-q", "feat");
+  merge(several);
+  await screen.getByRole("button", { name: "2 files in conflict. Resolve" }).click();
+  const list = screen.getByRole("complementary", { name: "Files in conflict" });
+  await expect(screen.getByText("Conflict 1 of 2")).toBeVisible();
+  await list.getByRole("button", { name: "Conflict 2 in a.ts" }).click();
+  await expect(screen.getByText("Conflict 2 of 2")).toBeVisible();
 });

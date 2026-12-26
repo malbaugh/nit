@@ -34,6 +34,22 @@ test("a review with no changes lists what else to review, and fills in by itself
   await expect(screen.getByRole("treeitem", { name: /a\.ts/ })).toBeVisible();
 });
 
+test("a page whose code doesn't arrive says so, and a reload brings it", async ({ shop, screen, browser }) => {
+  await shop.open({ "a.ts": "one\n" }, { "a.ts": "two\n" });
+  await expect(screen.getByText("two")).toBeVisible();
+  let isGone = true;
+  await browser.route(/\/assets\/index-[^/]*\.js$/, async (route) => {
+    if (isGone) await route.abort();
+    else await route.continue();
+  });
+  await browser.reload();
+  await expect(screen.getByRole("heading", { name: "nit didn't load" })).toBeVisible();
+  await expect(screen.getByText("Loading nit")).toBeHidden();
+  isGone = false;
+  await screen.getByRole("button", { name: "Reload" }).click();
+  await expect(screen.getByText("two")).toBeVisible();
+});
+
 test("a link to a file that isn't there offers the ones with its name", async ({ shop, screen, browser }) => {
   await shop.open({ "ui/Tabs.ts": "tabs\n" }, { "a.ts": "a\n" });
   const url = new URL(await browser.url());

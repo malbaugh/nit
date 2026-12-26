@@ -1,21 +1,30 @@
-import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Outlet } from "@tanstack/react-router";
-import { Stopped } from "./app/Stopped";
-import { settledWithin } from "./base/async";
-import { loadWords } from "./conversation/words";
-import { isQueue, type Place } from "./launchpad/entries";
-import { isUnreachable, reasonOf } from "./platform/errors";
-import { askForSettings, launchpadQuery, queryClient, waitingQuery } from "./platform/query";
-import { picked, repositories } from "./settings/repositories";
-import { loadSettings } from "./settings/SettingsEntry";
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  lazyRouteComponent,
+  Outlet,
+} from "@tanstack/react-router";
+import { isQueue, type Place } from "./modules/launchpad/entries";
+import { loadWords } from "./modules/markdown/safe-html";
+import { ErrorScreen } from "./modules/report/ui/ErrorScreen";
+import { loadSettings, picked, repositories } from "./modules/settings/ui/SettingsEntry";
+import { settledWithin } from "./shared/lib/async";
+import { Refused } from "./shared/server/answers";
+import { askForSettings, launchpadQuery, waitingQuery } from "./shared/server/query";
 import { AllReviews, EmptyState, Reload } from "./ui/EmptyState";
-import { Search, WarningCircle } from "./ui/icons";
+import { Search } from "./ui/icons";
+
+/** What the pages' loaders ask with. */
+type RouteContext = { queryClient: QueryClient };
 
 /**
  * nit's pages, each loaded when it's opened. Moving between the Launchpad and Settings stays in
  * the page; a review is a page of its own (`/r/<id>/`): its address sets where its API is and its
- * navigation keeps its own history (`navigationService.ts`), so a link to it loads the document.
+ * navigation keeps its own history (`navigation-service.ts`), so a link to it loads the document.
  */
-const root = createRootRoute({ component: Outlet, loader: loadWords });
+const root = createRootRouteWithContext<RouteContext>()({ component: Outlet, loader: loadWords });
 
 /** How long the Launchpad's first draw waits for GitHub. */
 const WAITING_MS = 500;
@@ -26,19 +35,19 @@ const launchpad = createRoute({
   // What the list is narrowed to, so Back, Forward and a reload keep it.
   validateSearch: (search: Record<string, unknown>): Place =>
     isQueue(search.show) ? { show: search.show } : typeof search.repo === "string" ? { repo: search.repo } : {},
-  loader: async () => {
+  loader: async ({ context: { queryClient } }) => {
     // Over your reviews in the list, so the page is drawn with them: the last answer at once, a
     // first one if GitHub gives it soon enough. After that they come in on their own.
-    const waiting = settledWithin([queryClient.prefetchQuery(waitingQuery)], WAITING_MS);
-    await queryClient.ensureQueryData(launchpadQuery);
+    const waiting = settledWithin([queryClient.query(waitingQuery)], WAITING_MS);
+    await queryClient.query({ ...launchpadQuery, staleTime: "static" });
     await waiting;
   },
-  component: lazyRouteComponent(() => import("./launchpad/Launchpad"), "Launchpad"),
+  component: lazyRouteComponent(() => import("./modules/launchpad/ui/Launchpad"), "Launchpad"),
 });
 
 /**
  * Settings: nit's own, so it opens with no review. What one repository decides is shown for the
- * one in `?repo=` (a review's id), else the latest reviewed (`settings/repositories.ts`). Its
+ * one in `?repo=` (a review's id), else the latest reviewed (`modules/settings/ui/SettingsEntry.tsx`). Its
  * page is `?page=`, so each one is an entry in history.
  */
 export const settings = createRoute({
@@ -49,22 +58,22 @@ export const settings = createRoute({
     ...(typeof search.page === "string" ? { page: search.page } : {}),
   }),
   loaderDeps: ({ search }) => ({ repo: search.repo }),
-  loader: async ({ deps }) => {
-    const { reviews } = await queryClient.ensureQueryData(launchpadQuery);
+  loader: async ({ deps, context: { queryClient } }) => {
+    const { reviews } = await queryClient.query({ ...launchpadQuery, staleTime: "static" });
     const repos = repositories(reviews);
     const repo = picked(reviews, repos, deps.repo);
     // Every page's answers before Settings shows, so none arrives late.
     await askForSettings(repo);
     return { repos, repo };
   },
-  component: lazyRouteComponent(() => import("./settings/SettingsPage"), "SettingsPage"),
+  component: lazyRouteComponent(() => import("./modules/settings/ui/SettingsPage"), "SettingsPage"),
 });
 
 /** A link to a pull request (`nit://github.com/acme/shop/pull/7`): opens its review. */
 const pull = createRoute({
   getParentRoute: () => root,
   path: "/$host/$owner/$repo/pull/$number",
-  component: lazyRouteComponent(() => import("./launchpad/OpenPull"), "OpenPull"),
+  component: lazyRouteComponent(() => import("./modules/launchpad/ui/open-review"), "OpenPull"),
 });
 
 /**
@@ -84,38 +93,40 @@ const review = createRoute({
   component: lazyRouteComponent(() => import("./app/App"), "App"),
 });
 
-export const router = createRouter({
-  routeTree: root.addChildren([launchpad, settings, pull, review]),
-  trailingSlash: "preserve",
-  defaultNotFoundComponent: () => (
-    <EmptyState
-      icon={<Search />}
-      title="Nothing here"
-      body="nit has no page at this address."
-      actions={<AllReviews tone="primary" />}
-    />
-  ),
-  // A page whose code didn't load (nit stopped, or restarting), or one that broke: two things to do about.
-  defaultErrorComponent: ({ error }) =>
-    isUnreachable(error) ? (
-      <Stopped />
-    ) : (
+export const createPages = (context: RouteContext) =>
+  createRouter({
+    context,
+    routeTree: root.addChildren([launchpad, settings, pull, review]),
+    // A link's page is loaded as you point at it. How long that is fresh is the queries' to say.
+    defaultPreload: "intent",
+    defaultPreloadStaleTime: 0,
+    trailingSlash: "preserve",
+    defaultNotFoundComponent: () => (
       <EmptyState
-        icon={<WarningCircle />}
-        title="Something broke on this page"
-        body={`Your comments are saved. (${reasonOf(error)})`}
+        icon={<Search />}
+        title="Nothing here"
+        body="nit has no page at this address."
+        actions={<AllReviews tone="primary" />}
+      />
+    ),
+    // A page whose code didn't load (nit stopped, or restarting), or one that broke: two things to do about.
+    defaultErrorComponent: ({ error }) => (
+      <ErrorScreen
+        error={error}
+        title={error instanceof Refused ? "nit couldn't open this page" : "Something broke on this page"}
+        body="Your comments are saved."
         actions={
           <>
             <Reload />
-            <AllReviews />
+            {location.pathname === "/" ? null : <AllReviews />}
           </>
         }
       />
     ),
-});
+  });
 
 declare module "@tanstack/react-router" {
   interface Register {
-    router: typeof router;
+    router: ReturnType<typeof createPages>;
   }
 }

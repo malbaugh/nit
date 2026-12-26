@@ -24,4 +24,6 @@ test("a change with no lines says what it did: a rename, a permission, a binary,
   await expect(screen.getByRole("main")).toContainText("4 B");
   await open("empty.ts");
   await expect(screen.getByRole("heading", { name: "Added, with nothing in it" })).toBeVisible();
+  await screen.getByRole("button", { name: /^Mark as viewed/ }).click();
+  await expect(screen.getByRole("heading", { name: "Added, with nothing in it" })).toBeHidden();
 });

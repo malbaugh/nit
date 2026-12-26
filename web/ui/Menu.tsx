@@ -1,7 +1,7 @@
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { type ReactNode, useState } from "react";
 import { NavArrowRight } from "./icons";
-import { Kbd } from "./Kbd";
+import { Kbd } from "./Tooltip";
 
 /** What every floating list is drawn on: a context menu, a dropdown, a select's options. */
 export const POPUP = "pop rounded-card bg-overlay shadow-pop outline-none";

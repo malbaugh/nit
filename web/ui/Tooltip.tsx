@@ -1,7 +1,6 @@
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
-import type { ReactElement, ReactNode } from "react";
+import { createContext, type ReactElement, type ReactNode, use } from "react";
 import { keyLabel } from "./keys";
-import { useBinding } from "./useBinding";
 
 /**
  * Base UI tooltip with nit's look. The app-wide <Tooltip.Provider> sets the delay; once one
@@ -46,3 +45,66 @@ export const TooltipProvider = ({ children }: { children: ReactNode }) => (
     {children}
   </BaseTooltip.Provider>
 );
+
+/**
+ * A key, with an edge round it: a sequence ("g d") is a key for each step, with "then" between. `quiet` draws the
+ * label alone, for a hint in a row. With `bound`, `k` is an action's default key and the key you
+ * bound to it shows instead.
+ */
+export function Kbd({ k, quiet = false, bound = false }: { k: string; quiet?: boolean; bound?: boolean }) {
+  const yours = useBinding(bound ? k : undefined);
+  const shown = bound ? yours : k;
+  if (!shown) return null;
+  const label = keyLabel(shown);
+  const cap = `inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-chip px-1 font-sans text-micro font-medium ${
+    quiet ? "text-ink-3" : "text-ink-2 shadow-key"
+  }`;
+  const steps = label.split(" ");
+  if (quiet || steps.length === 1)
+    return (
+      <kbd data-key="" className={cap}>
+        {label}
+      </kbd>
+    );
+  // A sequence reads "g then d", so it never looks like two keys pressed together.
+  return (
+    <kbd data-key="" className="inline-flex items-center gap-1">
+      {steps.map((step, i) => (
+        <span key={`${i}:${step}`} className="contents">
+          {i ? <span className="text-micro text-ink-3"> then </span> : null}
+          <kbd data-key="" className={cap}>
+            {step}
+          </kbd>
+        </span>
+      ))}
+    </kbd>
+  );
+}
+
+/**
+ * Which key a hint shows for an action's default key: yours if you bound another, none if you
+ * unbound it. The keybinding service answers (shared/services/keybinding-service.tsx); a page without it,
+ * or a test, shows keys as written.
+ */
+type BindingResolver = (k: string) => string | undefined;
+
+/** The resolver, and the keys it answers for: new keys are a new value, so every hint draws again. */
+const BindingContext = createContext<{ resolve: BindingResolver; keys: unknown }>({ resolve: (k) => k, keys: null });
+
+export function BindingProvider({
+  resolve,
+  keys,
+  children,
+}: {
+  resolve: BindingResolver;
+  keys: unknown;
+  children: ReactNode;
+}) {
+  return <BindingContext value={{ resolve, keys }}>{children}</BindingContext>;
+}
+
+/** The key a hint shows when it is written with an action's default key ("f", "Mod+\\"). */
+export function useBinding(k: string | undefined): string | undefined {
+  const { resolve } = use(BindingContext);
+  return k ? resolve(k) : k;
+}

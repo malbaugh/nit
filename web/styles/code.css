@@ -15,16 +15,17 @@ diffs-container {
   --diffs-bg-context-gutter-override: var(--page);
   --diffs-bg-separator-override: var(--canvas);
   --diffs-fg-number-override: var(--ink-3);
-  --diffs-bg-selection-override: var(--accent-tint);
-  --diffs-bg-selection-number-override: var(--accent-tint);
+  --diffs-bg-selection-override: var(--blue-tint);
+  --diffs-bg-selection-number-override: var(--blue-tint);
   --diffs-addition-color-override: var(--green);
   --diffs-deletion-color-override: var(--red);
   /* A changed line's wash steps back and its changed words stand clear of it, so what changed
      in the line reads at a glance and the wash doesn't fight green or red syntax colours. The
      line overrides are the colour the library mixes into the page (20% in dark, 12% in light),
-     so three quarters of the colour makes the wash three quarters as strong. */
-  --diffs-bg-addition-override: color-mix(in oklch, var(--green) 75%, var(--page));
-  --diffs-bg-deletion-override: color-mix(in oklch, var(--red) 75%, var(--page));
+     so three quarters of the colour makes the wash three quarters as strong. Mixed in oklab: by
+     hue, red came out purple and green teal on a navy page. */
+  --diffs-bg-addition-override: color-mix(in oklab, var(--green) 75%, var(--page));
+  --diffs-bg-deletion-override: color-mix(in oklab, var(--red) 75%, var(--page));
   --diffs-bg-addition-emphasis-override: color-mix(in oklch, var(--green) 26%, transparent);
   --diffs-bg-deletion-emphasis-override: color-mix(in oklch, var(--red) 26%, transparent);
 }
@@ -72,7 +73,7 @@ pre[style*="--hls-dark"] span {
   user-select: none;
 }
 
-/* The code around a place (review/Places.tsx): edge to edge, the place's line lit across it. */
+/* The code around a place (modules/symbols/ui/Places.tsx): edge to edge, the place's line lit across it. */
 .place-code {
   font-family: var(--font-mono);
   font-size: var(--text-caption);
@@ -88,10 +89,10 @@ pre[style*="--hls-dark"] span {
   padding-right: 14px;
 }
 
-/* A file in conflict (review/conflicts/MergedFile.tsx): numbered as the diff is, so its lines and a
+/* A file in conflict (modules/conflicts/ui/MergedFile.tsx): numbered as the diff is, so its lines and a
    side's sit on one grid. Each side runs in a lane with its colour down the left. */
 .merged {
-  --gutter: max(23px, var(--digits));
+  --gutter: calc(var(--digits) + 8px);
 }
 .merged .line::before {
   width: var(--gutter);
@@ -126,8 +127,8 @@ pre[style*="--hls-dark"] span {
 .merged [data-lane="ours"],
 .merged [data-settled="ours"],
 .merged [data-result="ours"] {
-  --of: var(--accent);
-  --tint: var(--accent-tint);
+  --of: var(--blue);
+  --tint: var(--blue-tint);
 }
 .merged [data-lane="theirs"],
 .merged [data-settled="theirs"],
@@ -144,13 +145,13 @@ pre[style*="--hls-dark"] span {
 .merged [data-result="theirs-ours"] {
   --tint: var(--field);
   box-shadow: none;
-  background-image: linear-gradient(var(--accent) 50%, var(--orange) 50%);
+  background-image: linear-gradient(var(--blue) 50%, var(--orange) 50%);
   background-repeat: no-repeat;
   background-size: 2px 100%;
 }
 .merged [data-settled="theirs-ours"],
 .merged [data-result="theirs-ours"] {
-  background-image: linear-gradient(var(--orange) 50%, var(--accent) 50%);
+  background-image: linear-gradient(var(--orange) 50%, var(--blue) 50%);
 }
 .merged [data-passed] {
   opacity: 0.45;

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
+import { redact } from "@tanstack/redact/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
@@ -53,9 +54,17 @@ const bootScript: Plugin = {
 
 export default defineConfig({
   root: join(import.meta.dirname, "web"),
-  plugins: [react({ compiler: true }), tailwindcss(), bootScript],
-  // Shiki's grammars are a fallback nit never loads (web/review/no-shiki-langs.ts).
-  resolve: { alias: { "shiki/langs": join(import.meta.dirname, "web/review/no-shiki-langs.ts") } },
+  // `react` and `react-dom` are Redact in the page: the same code, smaller. Its patch in patches/ is
+  // TanStack/redact#221 (a lazy component missed store updates), to drop with the release after 0.5.1.
+  plugins: [react({ compiler: true }), redact(), tailwindcss(), bootScript],
+  resolve: {
+    alias: {
+      // As tsconfig.json's paths say it.
+      "~": join(import.meta.dirname, "web"),
+      // Shiki's grammars are a fallback nit never loads.
+      "shiki/langs": join(import.meta.dirname, "web/modules/diff/no-shiki-langs.ts"),
+    },
+  },
   // The Rust binary embeds the page from here (crates/nit/src/server.rs).
   build: {
     outDir: join(import.meta.dirname, "dist/ui"),

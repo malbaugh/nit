@@ -196,3 +196,68 @@ test("a click on code is where c comments, and a line you picked by its number c
   await expect(screen.getByText("Line 8", { exact: true })).toBeVisible();
   expect(await composerInView(browser, screen)).toBe(true);
 });
+
+test("a file opened outside the review stays open when the file list comes back beside it", async ({
+  shop,
+  screen,
+  browser,
+}) => {
+  await shop.open({ "long.ts": lines(40), "a.ts": "x\n" }, { "long.ts": lines(40), "a.ts": "y\n" });
+  const url = new URL(await browser.url());
+  url.search = "?open=long.ts";
+  await browser.goto(url.toString());
+  const path = screen.getByRole("navigation", { name: "File path" });
+  await expect(path).toContainText("long.ts");
+  await expect(browser.locator('[data-line="1"]')).toBeVisible();
+
+  await screen.getByRole("button", { name: /^Hide the left pane/ }).click();
+  await screen.getByRole("button", { name: /^Show the left pane/ }).click();
+  const row = screen.getByRole("treeitem", { name: /a\.ts/ });
+  await expect(row).toBeVisible();
+  await expect(path).toContainText("long.ts");
+  // Pressed, the same row does open its file.
+  await row.click();
+  await expect(path).toContainText("a.ts");
+});
+
+test("Settings puts the minimap and sticky scroll away, and the diff gets its scrollbar back", async ({
+  shop,
+  nit,
+  app,
+  screen,
+  browser,
+}) => {
+  const pay = (last: string) => `export function pay() {\n${lines(400)}  return ${last};\n}\n`;
+  await shop.review(shop.repo({ "pay.ts": pay("1") }, { "pay.ts": `${pay("2")}${lines(400)}` }));
+  const review = await browser.evaluate(() => location.origin + location.pathname);
+  const minimap = browser.locator("[data-minimap]");
+  const pinned = browser.locator(".sticky-scope");
+  const scrollbar = () =>
+    browser.evaluate(() => getComputedStyle(document.querySelector("[data-diff-scroll]")!).scrollbarWidth);
+  const openInsidePay = async () => {
+    await app.open(`${review}?file=pay.ts`);
+    await screen.getByRole("button", { name: "More for this file" }).click();
+    await screen.getByRole("menuitem", { name: /Show the whole file/ }).click();
+    await expect(newLine(browser, 1)).toBeVisible();
+    await browser.evaluate(() => {
+      document.querySelector("[data-diff-scroll]")!.scrollTop = 2_000;
+      return null;
+    });
+  };
+
+  await openInsidePay();
+  await expect(pinned).toContainText("export function pay()");
+  await expect(minimap).toBeVisible();
+  expect(await scrollbar()).toBe("none");
+
+  await app.open(`${nit.url}/settings?page=diff`);
+  for (const name of ["Minimap", "Sticky scroll"]) {
+    await screen.getByRole("switch", { name }).click();
+    await expect(screen.getByRole("switch", { name })).toHaveAttribute("aria-checked", "false");
+  }
+  await openInsidePay();
+  await expect.poll(async () => (await scroller(browser)).top).toBeGreaterThan(1_000);
+  await expect(minimap).toHaveCount(0);
+  await expect(pinned).toHaveCount(0);
+  expect(await scrollbar()).not.toBe("none");
+});

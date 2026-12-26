@@ -38,7 +38,7 @@
     pointer-events: none;
   }
   /* The focus: a line inside the control's own edge, so it fits a tab or a row that touches the
-     next one. Only for what the keyboard brought it to (ui/focusRing.ts). */
+     next one. Only for what the keyboard brought it to (ui/focus.ts). */
   :focus-visible {
     outline: none;
   }

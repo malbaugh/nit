@@ -1,7 +1,7 @@
 name: Deploy the site
 
 # nit.sidwebworks.com (docs/site/): nit's page and its docs. The docs pages are written from
-# web/docs/pages at build time, and the keys they show come from web/commands/actions.tsx.
+# web/modules/docs/pages at build time, and the keys they show come from web/modules/commands/actions.tsx.
 
 permissions:
   contents: read
@@ -11,8 +11,8 @@ on:
     branches: [main]
     paths:
       - docs/site/**
-      - web/docs/**
-      - web/commands/actions.tsx
+      - web/modules/docs/**
+      - web/modules/commands/actions.tsx
       - web/ui/keys.ts
       - scripts/docs.ts
       - .github/workflows/deploy-site.yml
