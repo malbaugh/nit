@@ -68,6 +68,7 @@ function fakeScanner(
 
 const palette = async (page: import("@playwright/test").Page, command: string) => {
   await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByPlaceholder("Search files and commands…")).toBeFocused();
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
 };

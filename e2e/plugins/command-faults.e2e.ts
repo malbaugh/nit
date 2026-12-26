@@ -66,6 +66,7 @@ test("a command that crashes offers its log, and three crashes turn its plugin o
   );
   const runFromPalette = async () => {
     await page.keyboard.press("ControlOrMeta+k");
+    await expect(page.getByPlaceholder("Search files and commands…")).toBeFocused();
     await page.keyboard.type("Crashy: Go");
     await page.keyboard.press("Enter");
   };
@@ -113,6 +114,7 @@ test("nit --debug prints a run's lines, its effects and the page's span for it u
   try {
     await shop.open({ "a.ts": "one\n" }, { "a.ts": "two\n" });
     await page.keyboard.press("ControlOrMeta+k");
+    await expect(page.getByPlaceholder("Search files and commands…")).toBeFocused();
     await page.keyboard.type("Traced: Open the issue");
     await page.keyboard.press("Enter");
 

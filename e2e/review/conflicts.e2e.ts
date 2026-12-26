@@ -29,6 +29,7 @@ test("Abort the merge in the palette asks on its row, and only the second Enter 
   await expect(page.getByText("Merging main into feat")).toBeVisible();
 
   await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByPlaceholder("Search files and commands…")).toBeFocused();
   await page.keyboard.type("Abort the merge");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("option", { name: "Abort the merge? Your picks are dropped." })).toBeVisible();
@@ -45,6 +46,7 @@ test("Esc takes the palette's question back without aborting", async ({ shop, pa
   await page.getByRole("button", { name: "1 file in conflict. Resolve" }).click();
 
   await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByPlaceholder("Search files and commands…")).toBeFocused();
   await page.keyboard.type("Abort the merge");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Escape");
