@@ -270,7 +270,7 @@ mod tests {
         assert!(why(declared("nix", &["./bin/nixd"], &nix)).contains("relative path"));
         assert!(why(declared(" ", &["nixd"], &nix)).contains("needs a name"));
         // nit's own keep their guards: yours goes beside them, not over them.
-        for taken in ["rust", "tree-sitter", "vtsls", "gopls"] {
+        for taken in ["rust", "tree-sitter", "tsrs", "gopls"] {
             assert!(why(declared(taken, &["nixd"], &nix)).contains("another name"));
         }
     }

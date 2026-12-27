@@ -622,7 +622,7 @@ pub struct Repo {
 #[serde(rename_all = "kebab-case", default)]
 pub struct Language {
     /// The server that answers definitions, references, hover and callers: one nit knows for
-    /// the language (`vtsls`) or one of your `[language-servers]`. Empty is nit's choice.
+    /// the language (`tsrs`) or one of your `[language-servers]`. Empty is nit's choice.
     pub server: String,
     /// Your `[language-servers]` that check its files beside the server: their problems show
     /// with the server's. They answer nothing else.

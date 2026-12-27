@@ -652,14 +652,14 @@ fn clangd(_: &Path) -> Option<Command> {
 }
 
 /// TypeScript and JavaScript: the project's own TypeScript 7 (`tsc --lsp`), else
-/// `typescript-language-server` or `vtsls` on `PATH` (which need TypeScript 5 or 6 in the
-/// project). Nothing is downloaded.
+/// `typescript-language-server` on `PATH` (which needs TypeScript 5 or 6 in the project), else
+/// tsrs, TypeScript 7's compiler in Rust, the project's or on `PATH`. Nothing is downloaded.
 #[must_use]
 pub fn typescript() -> Adapter {
     Adapter {
         id: "typescript",
         name: "TypeScript",
-        install: "Add TypeScript 7 to the project (its tsc runs as the server), or install typescript-language-server or vtsls.",
+        install: "Add TypeScript 7 to the project (its tsc runs as the server), or install typescript-language-server or tsrs.",
         install_command: "npm i -g typescript-language-server typescript",
         languages: &[
             ("ts", "typescript"),
@@ -688,7 +688,7 @@ pub fn typescript() -> Adapter {
         find: |root| {
             tsc_lsp(root)
                 .or_else(|| typescript_language_server(root))
-                .or_else(|| vtsls(root))
+                .or_else(|| tsrs(root))
         },
         candidates: &[
             Candidate {
@@ -706,14 +706,14 @@ pub fn typescript() -> Adapter {
                 install_command: "npm i -g typescript-language-server typescript",
             },
             Candidate {
-                id: "vtsls",
-                name: "vtsls",
-                find: vtsls,
-                install: "Install vtsls: npm i -g @vtsls/language-server",
-                install_command: "npm i -g @vtsls/language-server",
+                id: "tsrs",
+                name: "tsrs",
+                find: tsrs,
+                install: "Install tsrs: npm i -g tsrs",
+                install_command: "npm i -g tsrs",
             },
         ],
-        choice: "The project's TypeScript 7 tsc, else typescript-language-server, else vtsls.",
+        choice: "The project's TypeScript 7 tsc, else typescript-language-server, else tsrs.",
         chosen: None,
     }
 }
@@ -749,8 +749,21 @@ fn typescript_language_server(root: &Path) -> Option<Command> {
     stdio("typescript-language-server")
 }
 
-fn vtsls(_: &Path) -> Option<Command> {
-    stdio("vtsls")
+/// tsrs as a server (`tsrs --lsp --stdio`): the project's when it was installed there, as with
+/// its `tsc`, else the one on `PATH`. It brings its own TypeScript, so it reads no project code.
+fn tsrs(root: &Path) -> Option<Command> {
+    let package = root.join("node_modules/tsrs");
+    let own = root
+        .join("node_modules/.bin/tsrs")
+        .is_file()
+        .then(|| root.join("node_modules/.bin/tsrs"))
+        .filter(|_| package.is_dir() && !committed(root, &package));
+    own.or_else(|| on_path("tsrs")).map(|program| Command {
+        program,
+        args: vec!["--lsp".into(), "--stdio".into()],
+        version_arg: "--version",
+        env: Vec::new(),
+    })
 }
 
 /// `name` on `PATH`, started with `--stdio`.
@@ -1006,10 +1019,10 @@ mod tests {
             assert!(a.chosen.is_none());
         }
         let ts = typescript();
-        let vtsls = ts.pinned("vtsls").unwrap();
-        assert_eq!(vtsls.chosen, Some("vtsls"));
-        assert_eq!(vtsls.install_command, "npm i -g @vtsls/language-server");
-        assert_eq!(vtsls.id, "typescript", "still the language's server");
+        let tsrs = ts.pinned("tsrs").unwrap();
+        assert_eq!(tsrs.chosen, Some("tsrs"));
+        assert_eq!(tsrs.install_command, "npm i -g tsrs");
+        assert_eq!(tsrs.id, "typescript", "still the language's server");
         assert!(ts.pinned("gopls").is_none(), "only this language's");
         assert_eq!(ts.pinned("tsc").unwrap().install_command, "");
     }

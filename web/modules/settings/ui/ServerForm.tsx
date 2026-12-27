@@ -71,7 +71,7 @@ export function ServerForm({
     purpose === "linter"
       ? { name: "oxc", command: "oxc_language_server", ext: "ts", id: "typescript" }
       : language || was
-        ? { name: "tsrs", command: "tsrs --lsp", ext: "ts", id: "typescript" }
+        ? { name: "tsgo", command: "tsgo --lsp", ext: "ts", id: "typescript" }
         : { name: "nil", command: "nil", ext: "nix", id: "nix" };
 
   return (

@@ -21,35 +21,35 @@ test("a language's drawer adds a server of yours, chooses it, goes back to nit's
     await page.getByRole("button", { name: "Add your own…" }).click();
     const form = page.getByRole("form", { name: "Add your own server" });
     // A name nit has for its own: said before it is saved, and Save waits.
-    await form.getByLabel("Name").fill("vtsls");
-    await form.getByLabel("Command").fill("tsrs --lsp");
-    await expect(form.getByRole("alert")).toContainText('nit has its own "vtsls"');
-    await expect(form.getByLabel("Language id for .tsx")).toHaveValue("typescriptreact");
     await form.getByLabel("Name").fill("tsrs");
+    await form.getByLabel("Command").fill("tsgo --lsp");
+    await expect(form.getByRole("alert")).toContainText('nit has its own "tsrs"');
+    await expect(form.getByLabel("Language id for .tsx")).toHaveValue("typescriptreact");
+    await form.getByLabel("Name").fill("tsgo");
     await expect(form.getByRole("alert")).toBeEmpty();
     await form.getByRole("button", { name: "Save" }).click();
 
     // Saved and chosen: it answers for TypeScript from now on, once it is on here.
-    const tsrs = page.getByRole("radio", { name: "tsrs" });
-    await expect(tsrs).toBeChecked();
-    await expect.poll(written).toContain('[language-servers.tsrs]\ncommand = ["tsrs", "--lsp"]');
-    await expect.poll(written).toContain('[languages.typescript]\nserver = "tsrs"');
+    const tsgo = page.getByRole("radio", { name: "tsgo" });
+    await expect(tsgo).toBeChecked();
+    await expect.poll(written).toContain('[language-servers.tsgo]\ncommand = ["tsgo", "--lsp"]');
+    await expect.poll(written).toContain('[languages.typescript]\nserver = "tsgo"');
 
     await page.getByRole("button", { name: "Back to nit's choice" }).click();
     await expect(page.getByRole("radio", { name: "nit's choice" })).toBeChecked();
     await expect.poll(written).not.toContain("[languages.typescript]");
     // The radio is drawn by its label: a click there chooses it.
-    await page.locator("label").filter({ has: tsrs }).click();
-    await expect(tsrs).toBeChecked();
-    await expect.poll(written).toContain('server = "tsrs"');
+    await page.locator("label").filter({ has: tsgo }).click();
+    await expect(tsgo).toBeChecked();
+    await expect.poll(written).toContain('server = "tsgo"');
 
     // Removed, it goes from every place that named it: nit's choice answers again.
     const remove = page.getByRole("button", { name: "Remove", exact: true });
     await remove.click();
-    await page.getByRole("button", { name: "Remove tsrs?" }).click();
-    await expect(tsrs).toBeHidden();
+    await page.getByRole("button", { name: "Remove tsgo?" }).click();
+    await expect(tsgo).toBeHidden();
     await expect(page.getByRole("radio", { name: "nit's choice" })).toBeChecked();
-    await expect.poll(written).not.toContain("tsrs");
+    await expect.poll(written).not.toContain("tsgo");
 
     // Closed, the list is where it was beneath it.
     await drawer.getByRole("button", { name: "Close" }).click();

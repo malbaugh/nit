@@ -20,7 +20,7 @@ For types on hover, implementations and callers, turn on a language server: clic
 
 ### Choosing a language's server
 
-In Settings → Language servers, each language is a tile showing how its server is doing; a click opens it in a drawer, with its **Server**. nit's choice is the default: for TypeScript, the project's TypeScript 7 `tsc`, else `typescript-language-server`, else `vtsls`. You can choose another server nit knows for the language, or one of your own (**Add your own…**). The one you choose answers instead of nit's, once it's on for the repository. **Back to nit's choice** puts it back. If the server you chose isn't installed or can't start, the drawer says why, and nit's own reading answers meanwhile.
+In Settings → Language servers, each language is a tile showing how its server is doing; a click opens it in a drawer, with its **Server**. nit's choice is the default: for TypeScript, the project's TypeScript 7 `tsc`, else `typescript-language-server`, else `tsrs`. You can choose another server nit knows for the language, or one of your own (**Add your own…**). The one you choose answers instead of nit's, once it's on for the repository. **Back to nit's choice** puts it back. If the server you chose isn't installed or can't start, the drawer says why, and nit's own reading answers meanwhile.
 
 The choice is yours, for every repository, in `~/.config/nit/config.toml`. The page writes the same lines you can write yourself:
 

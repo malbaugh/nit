@@ -19,11 +19,11 @@ const typescript = (over: Partial<Language> = {}): Language => ({
   name: "TypeScript, JavaScript",
   files: { ts: "typescript", tsx: "typescriptreact", js: "javascript" },
   inUse: true,
-  nitsChoice: "The project's TypeScript 7 tsc, else typescript-language-server, else vtsls.",
+  nitsChoice: "The project's TypeScript 7 tsc, else typescript-language-server, else tsrs.",
   chosen: null,
   servers: [
     { id: "tsc", name: "TypeScript 7", found: false, install: "Add @typescript/native-preview." },
-    { id: "vtsls", name: "vtsls", found: true, install: "npm i -g @vtsls/language-server" },
+    { id: "tsrs", name: "tsrs", found: true, install: "npm i -g tsgo" },
   ],
   answering: null,
   problem: null,
@@ -42,17 +42,17 @@ const yours = (id: string, extensions: Record<string, string>, over: Partial<You
 });
 
 test("a language can have nit's choice, a server nit knows, or one of yours that reads its files", () => {
-  const mine = [yours("tsrs", { ts: "typescript" }), yours("nixd", { nix: "nix" }), yours("oxc", { js: "javascript" })];
+  const mine = [yours("tsgo", { ts: "typescript" }), yours("nixd", { nix: "nix" }), yours("oxc", { js: "javascript" })];
   const choices = choicesOf(typescript({ linters: [{ id: "oxc", server: null, problem: null }] }), mine);
-  expect(choices.map((c) => c.id)).toEqual([null, "tsc", "vtsls", "tsrs"]);
+  expect(choices.map((c) => c.id)).toEqual([null, "tsc", "tsrs", "tsgo"]);
   expect(choices[0].about).toContain("tsc");
   expect(choices[1].about).toBe("Not installed. Add @typescript/native-preview.");
-  expect(choices[3]).toMatchObject({ about: "tsrs --stdio", yours: { id: "tsrs" } });
+  expect(choices[3]).toMatchObject({ about: "tsgo --stdio", yours: { id: "tsgo" } });
 });
 
 test("a linter is one of yours that reads its files and isn't its server or a linter already", () => {
-  const mine = [yours("tsrs", { ts: "typescript" }), yours("oxc", { js: "javascript" }), yours("biome", { tsx: "x" })];
-  const language = typescript({ chosen: "tsrs", linters: [{ id: "biome", server: null, problem: null }] });
+  const mine = [yours("tsgo", { ts: "typescript" }), yours("oxc", { js: "javascript" }), yours("biome", { tsx: "x" })];
+  const language = typescript({ chosen: "tsgo", linters: [{ id: "biome", server: null, problem: null }] });
   expect(linterChoicesOf(language, mine).map((s) => s.id)).toEqual(["oxc"]);
 });
 
@@ -66,8 +66,8 @@ test("the form starts with the language's file types and sends what nit reads", 
   const form = newForm(typescript());
   expect(form.files).toContainEqual({ ext: "tsx", languageId: "typescriptreact" });
   const entry = entryOf({
-    name: " tsrs ",
-    command: "tsrs --lsp",
+    name: " tsgo ",
+    command: "tsgo --lsp",
     files: [
       { ext: ".ts", languageId: "typescript" },
       { ext: " ", languageId: "" },
@@ -75,8 +75,8 @@ test("the form starts with the language's file types and sends what nit reads", 
     options: ' {"a": 1} ',
   });
   expect(entry).toEqual({
-    id: "tsrs",
-    command: ["tsrs", "--lsp"],
+    id: "tsgo",
+    command: ["tsgo", "--lsp"],
     extensions: { ts: "typescript" },
     initializationOptions: '{"a": 1}',
   });
@@ -105,13 +105,13 @@ test("a change asks the page again, and a refusal says nit's reason", async () =
     lintWith: () => saved,
   };
   const service = new LanguageServersService(server, async () => refreshed++);
-  await service.choose("typescript", "vtsls", null);
+  await service.choose("typescript", "tsrs", null);
   expect(refreshed).toBe(1);
   await expect(service.choose("typescript", "gone", "r1")).rejects.toThrow('There\'s no server "gone"');
   expect(refreshed).toBe(2);
-  await expect(service.remove("tsrs", null)).rejects.toThrow(NO_ANSWER);
+  await expect(service.remove("tsgo", null)).rejects.toThrow(NO_ANSWER);
   expect(asked).toEqual([
-    ["typescript", "vtsls"],
+    ["typescript", "tsrs"],
     ["typescript", "gone"],
   ]);
 });

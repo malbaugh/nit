@@ -495,10 +495,10 @@ mod tests {
 
     #[test]
     fn a_language_takes_its_own_servers_or_yours_that_serve_its_files() {
-        let text = "[language-servers.tsrs]\ncommand = [\"tsrs\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.nix]\ncommand = [\"nixd\"]\nextensions = { nix = \"nix\" }\n\n[language-servers.half]\ncommand = [\"half\"]\n";
+        let text = "[language-servers.tsgo]\ncommand = [\"tsgo\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.nix]\ncommand = [\"nixd\"]\nextensions = { nix = \"nix\" }\n\n[language-servers.half]\ncommand = [\"half\"]\n";
         let config = config(text);
-        assert!(can_answer(&config, "typescript", "vtsls").is_ok());
         assert!(can_answer(&config, "typescript", "tsrs").is_ok());
+        assert!(can_answer(&config, "typescript", "tsgo").is_ok());
         assert!(can_answer(&config, "typescript", "gopls").is_err());
         assert!(can_answer(&config, "typescript", "nix")
             .unwrap_err()
@@ -506,24 +506,24 @@ mod tests {
         assert!(can_answer(&config, "typescript", "half")
             .unwrap_err()
             .contains("needs the extensions"));
-        assert!(can_answer(&config, "cobol", "tsrs").is_err());
+        assert!(can_answer(&config, "cobol", "tsgo").is_err());
         assert!(missing(&config, "half").contains("Fix it in config.toml"));
         assert!(missing(&config, "gone").contains("no server \"gone\""));
     }
 
     #[tokio::test]
     async fn with_no_repository_each_language_lists_what_you_chose_and_who_could_answer() {
-        let text = "[language-servers.tsrs]\ncommand = [\"tsrs\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.oxc]\ncommand = [\"oxc_language_server\"]\nextensions = { ts = \"typescript\", js = \"javascript\" }\n\n[language-servers.nix]\ncommand = [\"nixd\"]\nextensions = { nix = \"nix\" }\n\n[languages.typescript]\nserver = \"tsrs\"\nlinters = [\"oxc\"]\n";
+        let text = "[language-servers.tsgo]\ncommand = [\"tsgo\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.oxc]\ncommand = [\"oxc_language_server\"]\nextensions = { ts = \"typescript\", js = \"javascript\" }\n\n[language-servers.nix]\ncommand = [\"nixd\"]\nextensions = { nix = \"nix\" }\n\n[languages.typescript]\nserver = \"tsgo\"\nlinters = [\"oxc\"]\n";
         let listed = listing(&config(text), None).await;
         let ts = listed
             .languages
             .iter()
             .find(|l| l.id == "typescript")
             .unwrap();
-        assert_eq!(ts.chosen.as_deref(), Some("tsrs"));
+        assert_eq!(ts.chosen.as_deref(), Some("tsgo"));
         assert!(ts.nits_choice.as_deref().unwrap().contains("tsc"));
         let known: Vec<_> = ts.servers.iter().map(|k| k.id.as_str()).collect();
-        assert_eq!(known, ["tsc", "typescript-language-server", "vtsls"]);
+        assert_eq!(known, ["tsc", "typescript-language-server", "tsrs"]);
         assert_eq!(
             ts.linters.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
             ["oxc"]
@@ -534,7 +534,7 @@ mod tests {
         );
         // A language nit has no server for is one of its own; a linter isn't one.
         let ids: Vec<_> = listed.languages.iter().map(|l| l.id.as_str()).collect();
-        assert!(ids.contains(&"nix") && !ids.contains(&"oxc") && !ids.contains(&"tsrs"));
+        assert!(ids.contains(&"nix") && !ids.contains(&"oxc") && !ids.contains(&"tsgo"));
         assert_eq!(listed.yours.len(), 3);
     }
 }

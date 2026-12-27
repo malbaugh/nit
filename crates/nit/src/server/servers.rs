@@ -264,38 +264,38 @@ mod tests {
         assert!(find(&one.with(config("")), "nix").is_none());
     }
 
-    const TSRS: &str = "[language-servers.tsrs]\ncommand = [\"tsrs\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.oxc]\ncommand = [\"oxc_language_server\"]\nextensions = { ts = \"typescript\", js = \"javascript\" }\n";
+    const TSGO: &str = "[language-servers.tsgo]\ncommand = [\"tsgo\"]\nextensions = { ts = \"typescript\" }\n\n[language-servers.oxc]\ncommand = [\"oxc_language_server\"]\nextensions = { ts = \"typescript\", js = \"javascript\" }\n";
 
     #[test]
     fn the_choice_decides_which_server_answers_not_the_order_they_are_listed_in() {
         let lineup = |text: &str| Lineup::of(&config(text).config);
-        let none = lineup(TSRS);
+        let none = lineup(TSGO);
         assert_eq!(none.answers("a.ts").as_deref(), Some("typescript"));
         assert_eq!(none.answers("a.nix"), None, "no language of nit's");
         assert_eq!(none.linters("a.ts"), Vec::<String>::new());
 
         let chosen = lineup(&format!(
-            "{TSRS}\n[languages.typescript]\nserver = \"tsrs\"\nlinters = [\"oxc\"]\n"
+            "{TSGO}\n[languages.typescript]\nserver = \"tsgo\"\nlinters = [\"oxc\"]\n"
         ));
-        assert_eq!(chosen.answers("a.ts").as_deref(), Some("tsrs"));
-        // tsrs serves no .js: the language's own answers for it.
+        assert_eq!(chosen.answers("a.ts").as_deref(), Some("tsgo"));
+        // tsgo serves no .js: the language's own answers for it.
         assert_eq!(chosen.answers("a.js").as_deref(), Some("typescript"));
         assert_eq!(chosen.linters("a.js"), ["oxc"]);
-        assert!(chosen.is_linter("oxc") && !chosen.is_linter("tsrs"));
+        assert!(chosen.is_linter("oxc") && !chosen.is_linter("tsgo"));
         assert!(chosen.pins().is_empty());
 
-        let nits = lineup("[languages.typescript]\nserver = \"vtsls\"\n");
+        let nits = lineup("[languages.typescript]\nserver = \"tsrs\"\n");
         assert_eq!(nits.answers("a.ts").as_deref(), Some("typescript"));
-        assert_eq!(nits.pins()["typescript"], "vtsls");
+        assert_eq!(nits.pins()["typescript"], "tsrs");
 
         // Gone from config.toml: the file says so, nothing answers, so nit's own reading does.
         let read = nit_app::conf::file::read(
-            "[languages.typescript]\nserver = \"tsrs\"\n",
+            "[languages.typescript]\nserver = \"tsgo\"\n",
             &Loaded::default(),
         );
         assert_eq!(read.problems[0].key, "languages.typescript.server");
         let gone = Lineup::of(&read.config);
-        assert_eq!(gone.answers("a.ts").as_deref(), Some("tsrs"));
+        assert_eq!(gone.answers("a.ts").as_deref(), Some("tsgo"));
     }
 
     #[test]
@@ -321,9 +321,9 @@ mod tests {
             Lineup::of(&config("").config).answers("a.ts").as_deref(),
             Some("typescript")
         );
-        let vtsls = servers.with(config("[languages.typescript]\nserver = \"vtsls\"\n"));
-        assert!(!Arc::ptr_eq(&ts(&nits), &ts(&vtsls)), "started the new way");
+        let tsrs = servers.with(config("[languages.typescript]\nserver = \"tsrs\"\n"));
+        assert!(!Arc::ptr_eq(&ts(&nits), &ts(&tsrs)), "started the new way");
         let back = servers.with(config(""));
-        assert!(!Arc::ptr_eq(&ts(&vtsls), &ts(&back)));
+        assert!(!Arc::ptr_eq(&ts(&tsrs), &ts(&back)));
     }
 }

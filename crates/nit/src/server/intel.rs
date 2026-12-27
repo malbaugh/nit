@@ -1207,19 +1207,19 @@ mod answering_tests {
     async fn the_server_chosen_for_a_language_answers_instead_of_nits_own_while_both_are_on() {
         let _one = CONFIG.lock().await;
         let dir = tempfile::tempdir().unwrap();
-        let yours = "[language-servers.tsrs]\ncommand = [\"/bin/cat\"]\nextensions = { ts = \"typescript\" }\n\n[repo.{repo}]\nlanguage-servers = [\"typescript\", \"tsrs\"]\n";
+        let yours = "[language-servers.tsgo]\ncommand = [\"/bin/cat\"]\nextensions = { ts = \"typescript\" }\n\n[repo.{repo}]\nlanguage-servers = [\"typescript\", \"tsgo\"]\n";
         let (s, _back) = review(dir.path(), yours).await;
         let answering = async || s.server_for("a.ts").await.map(|l| l.id().to_owned());
-        assert_ne!(answering().await.as_deref(), Some("tsrs"), "nit's choice");
+        assert_ne!(answering().await.as_deref(), Some("tsgo"), "nit's choice");
         let file = ConfigFile::shared();
         let text = std::fs::read_to_string(file.path()).unwrap();
         std::fs::write(
             file.path(),
-            format!("{text}\n[languages.typescript]\nserver = \"tsrs\"\n"),
+            format!("{text}\n[languages.typescript]\nserver = \"tsgo\"\n"),
         )
         .unwrap();
         file.refresh();
-        assert_eq!(answering().await.as_deref(), Some("tsrs"));
+        assert_eq!(answering().await.as_deref(), Some("tsgo"));
         assert!(s.linters_for("a.ts").await.is_empty());
     }
 }

@@ -213,14 +213,14 @@ mod tests {
     fn a_choice_is_saved_read_and_put_back_with_your_comments_kept() {
         let mine = "# my settings\n[diff]\nlayout = \"unified\" # always\n";
         let (_dir, st, f) = setup(mine);
-        write(&f, &st, &choose("typescript", Some("vtsls")));
+        write(&f, &st, &choose("typescript", Some("tsrs")));
         let text = std::fs::read_to_string(f.path()).unwrap();
         assert!(text.starts_with(mine), "{text}");
         assert!(
-            text.contains("[languages.typescript]\nserver = \"vtsls\""),
+            text.contains("[languages.typescript]\nserver = \"tsrs\""),
             "{text}"
         );
-        assert_eq!(f.get().config.languages["typescript"].server, "vtsls");
+        assert_eq!(f.get().config.languages["typescript"].server, "tsrs");
         assert!(f.get().problems.is_empty(), "{:?}", f.get().problems);
 
         write(&f, &st, &choose("typescript", None));
@@ -230,9 +230,9 @@ mod tests {
 
     #[test]
     fn a_choice_you_wrote_by_hand_is_the_one_settings_shows_and_changes() {
-        let hand = "[languages.typescript] # mine\nserver = \"vtsls\" # fast\n";
+        let hand = "[languages.typescript] # mine\nserver = \"tsrs\" # fast\n";
         let (_dir, st, f) = setup(hand);
-        assert_eq!(f.get().config.languages["typescript"].server, "vtsls");
+        assert_eq!(f.get().config.languages["typescript"].server, "tsrs");
         write(
             &f,
             &st,
@@ -304,22 +304,22 @@ mod tests {
         let why = |e: Entry| e.check(&config, None).unwrap_err();
         let ts = [("ts", "typescript")];
         assert_eq!(
-            why(entry("tsrs", &[], &ts)),
+            why(entry("tsgo", &[], &ts)),
             "It needs a command, like [\"nixd\"]"
         );
-        assert!(why(entry("tsrs", &["./tsrs"], &ts)).contains("relative path"));
+        assert!(why(entry("tsgo", &["./tsgo"], &ts)).contains("relative path"));
         assert!(
-            why(entry("tsrs", &["tsrs"], &[(".ts", "typescript")])).contains("isn't an extension")
+            why(entry("tsgo", &["tsgo"], &[(".ts", "typescript")])).contains("isn't an extension")
         );
-        assert!(why(entry("vtsls", &["tsrs"], &ts)).contains("nit has its own"));
-        assert!(why(entry("nix", &["tsrs"], &ts)).contains("You have a server called"));
-        let mut bad = entry("tsrs", &["tsrs"], &ts);
+        assert!(why(entry("tsrs", &["tsgo"], &ts)).contains("nit has its own"));
+        assert!(why(entry("nix", &["tsgo"], &ts)).contains("You have a server called"));
+        let mut bad = entry("tsgo", &["tsgo"], &ts);
         bad.initialization_options = "{".into();
         assert!(why(bad).contains("aren't JSON"));
         assert!(entry("nix", &["nil"], &ts)
             .check(&config, Some("nix"))
             .is_ok());
-        assert!(entry("tsrs", &["/opt/tsrs"], &ts)
+        assert!(entry("tsgo", &["/opt/tsgo"], &ts)
             .check(&config, None)
             .is_ok());
     }

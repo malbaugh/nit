@@ -28,6 +28,7 @@ If you run nit on Linux, update to this one.
 - Add a server for a language nit has none for, like Nix, from the **Add a server** tile in Settings → Language servers. Once saved, the language has a tile of its own.
 - Settings → Language servers shows each language as a tile: its server, a dot for how it is doing, its switch, and its install in a popover from its tile. A language's drawer picks its server from cards.
 - Settings → Plugins shows each plugin as a card with how it is doing and the keys it adds; its drawer lists the commands as the palette does, and its log colours each level.
+- TypeScript's servers: tsrs takes vtsls's place. It is found in the project, as its tsc is, or on your PATH; install it with `npm i -g tsrs`.
 - Refresh, on the Out of date strip, is amber: the code changed and waits on you.
 - A drawer over Settings closes when you click beside it, like every other drawer.
 - The foot of Settings' sidebar is one quiet row: About, Keyboard shortcuts, Docs and config.toml as icons, and your plan at its end.
