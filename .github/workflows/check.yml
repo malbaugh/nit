@@ -49,3 +49,10 @@ jobs:
         with:
           workspaces: crates
       - run: mise run e2e -- --shard ${{ matrix.shard }}/2
+      # A failed test's trace: the page, its requests and nit's answers, step by step.
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-traces-${{ matrix.shard }}
+          path: e2e/test-results/
+          retention-days: 7
