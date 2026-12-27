@@ -19,6 +19,8 @@ test("a setting nit can't save goes back and says why, and Try again saves it on
   } finally {
     chmodSync(nit.configDir, 0o755);
   }
+  // Settled first: it slides up into view, and on a slow machine a click as it moves misses Try again.
+  await said.evaluate((toast) => Promise.all(toast.getAnimations({ subtree: true }).map((a) => a.finished)));
   await said.getByText("Try again").click();
   await expect(said).toBeHidden();
   await expect(wrap).toHaveAttribute("aria-checked", String(before !== "true"));
