@@ -192,7 +192,7 @@ test("Settings opens over a review drawn, with nothing coming in after", async (
     page,
     `document.querySelector('[role="dialog"][aria-label="Settings"], [role="dialog"]')?.textContent.slice(0, 400) ?? ""`,
   );
-  await page.keyboard.press("Meta+,");
+  await page.keyboard.press("ControlOrMeta+,");
   await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
   await new Promise((resolve) => setTimeout(resolve, 500));
   expect((await noted(page)).filter(Boolean)).toHaveLength(1);
@@ -201,7 +201,7 @@ test("Settings opens over a review drawn, with nothing coming in after", async (
 test("the go-to box doesn't shrink and grow again while its first search is on the way", async ({ shop, page }) => {
   await shop.open(base, feat);
   await slowly(page, /files|search|definition/);
-  await page.keyboard.press("Meta+K");
+  await page.keyboard.press("ControlOrMeta+k");
   const list = page.locator("#palette-list");
   await expect(list).toBeVisible();
   // Each height it is painted at, once until it changes.
