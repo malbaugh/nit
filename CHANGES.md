@@ -30,6 +30,7 @@ If you run nit on Linux, update to this one.
 - Settings → Plugins shows each plugin as a card with how it is doing and the keys it adds; its drawer lists the commands as the palette does, and its log colours each level.
 - TypeScript's servers: tsrs takes vtsls's place. It is found in the project, as its tsc is, or on your PATH; install it with `npm i -g tsrs`.
 - Refresh, on the Out of date strip, is amber: the code changed and waits on you.
+- A review whose folder is gone opens in nit's window, with its name in the title bar, why it can't be read, and All reviews. It was a bare page of its own.
 - A drawer over Settings closes when you click beside it, like every other drawer.
 - The foot of Settings' sidebar is one quiet row: About, Keyboard shortcuts, Docs and config.toml as icons, and your plan at its end.
 - "Out of date" is a strip across the window under the title bar, what changed on the left and Refresh at its right end. Your agent's notices show there too.

@@ -70,6 +70,8 @@ export interface Nit {
   debug(on: boolean): Promise<void>;
   /** What its server has logged so far, colours taken out. */
   log(): string;
+  /** Stops its server and keeps its home: the next review starts it again, remembering what it had. */
+  restart(): void;
   stop(): void;
 }
 
@@ -147,6 +149,9 @@ export async function startNit(github: string, { binary = NIT }: { binary?: stri
       }),
     // biome-ignore lint/suspicious/noControlCharactersInRegex: the escape that starts a colour
     log: () => readFileSync(join(home, "data", "nit.log"), "utf8").replace(/\x1b\[[0-9;]*m/g, ""),
+    restart() {
+      nit(home, ["stop"]);
+    },
     stop() {
       try {
         nit(home, ["stop"]);

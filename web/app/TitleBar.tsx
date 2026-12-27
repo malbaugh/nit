@@ -38,8 +38,10 @@ import { Kbd, Tooltip } from "~/ui/Tooltip";
  */
 export function TitleBar() {
   const lastSeen = useLastSeen();
-  const isUnknown = useStore((s) => s.data === null) && !lastSeen;
-  const unknown = isUnknown ? "invisible" : "";
+  const hasNoData = useStore((s) => s.data === null);
+  // One that didn't open has its name here and nothing to go to: its pages, search and Submit wait.
+  const didntOpen = useStore((s) => s.data === null && s.error !== null);
+  const unknown = hasNoData && (!lastSeen || didntOpen) ? "invisible" : "";
   const beside = useStore((s) => (isFilesPanelShown(s) && !s.narrow ? s.widths.files : null));
   return (
     <header className="@container/title relative z-20 flex h-9 shrink-0 items-center gap-2 bg-canvas pr-2 shadow-hairline-b">
@@ -69,7 +71,7 @@ export function TitleBar() {
         <PaneButtons />
         <SettingsButton />
       </span>
-      <SubmitReview />
+      {didntOpen ? null : <SubmitReview />}
     </header>
   );
 }

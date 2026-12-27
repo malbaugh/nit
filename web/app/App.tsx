@@ -171,18 +171,24 @@ function Review() {
   useTabTitle();
   useUpToDate();
   useWithinReach();
+  // In the window as it is drawn, under its title bar: what went wrong, and the way back.
   if (error && !hasData)
     return (
-      <ErrorScreen
-        error={error.cause}
-        title="This review didn't open"
-        actions={
-          <>
-            <AllReviews tone="primary" />
-            <Reload tone="secondary" />
-          </>
-        }
-      />
+      <div className="flex h-full flex-col">
+        <TitleBar />
+        <div className="flex min-h-0 flex-1 bg-page">
+          <ErrorScreen
+            error={error.cause}
+            title="This review didn't open"
+            actions={
+              <>
+                <AllReviews tone="primary" />
+                <Reload tone="secondary" />
+              </>
+            }
+          />
+        </div>
+      </div>
     );
   if (!hasData) return lastSeen ? <LoadingFrame /> : null;
   // A merge stopped on conflicts takes the whole page: its own file list, no outline.

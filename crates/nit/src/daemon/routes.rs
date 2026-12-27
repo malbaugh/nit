@@ -193,7 +193,29 @@ fn signed_out(api: bool, title: &str) -> Response {
     message_page(StatusCode::UNAUTHORIZED, title, &[sign_in])
 }
 
-/// A page with one message for a browser: its title, then paragraphs already escaped.
+/// Phosphor's sign-in icon, regular weight, for the page drawn before nit's own can load.
+const SIGN_IN_ICON: &str = "M141.66,133.66l-40,40a8,8,0,0,1-11.32-11.32L116.69,136H24a8,8,0,0,1,0-16h92.69L90.34,93.66a8,8,0,0,1,11.32-11.32l40,40A8,8,0,0,1,141.66,133.66ZM200,32H136a8,8,0,0,0,0,16h56V208H136a8,8,0,0,0,0,16h64a8,8,0,0,0,8-8V40A8,8,0,0,0,200,32Z";
+
+/// nit's own colours and type (web/styles/tokens.css), dark and light, for a page drawn without them.
+const MESSAGE_STYLE: &str = "\
+:root{color-scheme:dark;--page:oklch(.209 .004 264.5);--surface:oklch(.26 .006 271.2);--ink:oklch(.964 .002 247.8);\
+--ink-2:oklch(.77 .008 260.7);--ink-3:oklch(.63 .01 264.5);--line:oklch(1 0 0/.09);--inset:oklch(1 0 0/.06)}\
+@media (prefers-color-scheme:light){:root{color-scheme:light;--page:oklch(.985 .001 286.4);--surface:oklch(1 0 0);\
+--ink:oklch(.247 .006 258.4);--ink-2:oklch(.45 .01 264.5);--ink-3:oklch(.55 .009 264.5);--line:oklch(0 0 0/.09);\
+--inset:oklch(0 0 0/.045)}}\
+*{box-sizing:border-box}\
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--page);color:var(--ink);\
+font:13px/1.5 \"Inter Variable\",ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased}\
+main{width:min(400px,100%);padding:28px 28px 24px;border-radius:8px;background:var(--surface);box-shadow:0 0 0 1px var(--line),0 8px 24px oklch(0 0 0/.12);\
+display:flex;flex-direction:column;align-items:center;text-align:center}\
+.icon{display:grid;place-items:center;width:44px;height:44px;margin-bottom:14px;border-radius:8px;background:var(--inset);color:var(--ink-2)}\
+h1{margin:0 0 6px;font-size:15px;font-weight:600;letter-spacing:-.005em}\
+p{margin:0;color:var(--ink-2);text-wrap:pretty}p+p{margin-top:4px;color:var(--ink-3)}\
+code{font:12px ui-monospace,\"SF Mono\",Menlo,monospace;padding:1px 5px;border-radius:4px;background:var(--inset);color:var(--ink)}\
+";
+
+/// A page with one message for a browser that can't have nit's own page: its title, then
+/// paragraphs already escaped.
 fn message_page(status: StatusCode, title: &str, paragraphs: &[String]) -> Response {
     let body = paragraphs.iter().fold(String::new(), |mut body, p| {
         let _ = write!(body, "<p>{p}</p>");
@@ -201,9 +223,8 @@ fn message_page(status: StatusCode, title: &str, paragraphs: &[String]) -> Respo
     });
     let page = format!(
         "<!doctype html><meta charset=utf-8><title>nit</title><meta name=viewport content='width=device-width'>\
-<style>:root{{color-scheme:light dark;font:14px/1.5 ui-sans-serif,system-ui,sans-serif}}body{{display:grid;place-items:center;min-height:90vh;margin:0 16px}}\
-main{{max-width:420px}}h1{{font-size:15px;font-weight:600;margin:0 0 6px}}p{{margin:0 0 6px;opacity:.7}}a{{color:inherit}}code{{font:13px ui-monospace,monospace}}</style>\
-<main><h1>{}</h1>{body}</main>",
+<style>{MESSAGE_STYLE}</style><main><span class=icon><svg aria-hidden=true width=22 height=22 viewBox='0 0 256 256' fill=currentColor><path d='{SIGN_IN_ICON}'/></svg></span>\
+<h1>{}</h1>{body}</main>",
         escape_markup(title)
     );
     (status, Html(page)).into_response()
@@ -278,20 +299,27 @@ async fn dispatch(State(d): State<Arc<Daemon>>, mut req: Request) -> Response {
     let open = match found {
         None => return not_found(tail.starts_with("api/") || tail.starts_with("mcp/")),
         Some(Err(e)) => {
-            let title = super::cannot_open(&e);
-            if tail.starts_with("api/") {
-                return fail(410, title).into_response();
+            // A tab opened on it gets nit's own page, which asks for the review and says why it
+            // can't be read in its window, with the way back to all reviews.
+            if !tail.starts_with("api/") {
+                return if tail.is_empty() {
+                    server::index(&d.settings).into_response()
+                } else {
+                    server::asset(&format!("/{tail}")).into_response()
+                };
             }
-            // A tab opened on it: say why on a page, not in the API's JSON.
-            let mut lines: Vec<String> = e
-                .downcast_ref::<NitError>()
-                .into_iter()
-                .flat_map(|n| [n.detail.as_deref(), n.hint.as_deref()])
-                .flatten()
-                .map(escape_markup)
-                .collect();
-            lines.push("<a href=\"/\">All reviews</a>".to_owned());
-            return message_page(StatusCode::GONE, &title, &lines);
+            let title = super::cannot_open(&e);
+            let said = e.downcast_ref::<NitError>().map_or_else(
+                || title.clone(),
+                |n| {
+                    [Some(format!("{title}.")), n.detail.clone(), n.hint.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                },
+            );
+            return fail(410, said).into_response();
         }
         Some(Ok(open)) => open,
     };
