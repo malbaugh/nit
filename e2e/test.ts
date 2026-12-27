@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { test as base, expect, type Page, type Route } from "@playwright/test";
 import { type FakeGitHub, startGitHub } from "./github.ts";
 import { makeRepo, type Nit, type Repo, startNit } from "./nit.ts";
@@ -57,7 +58,7 @@ export const test = base.extend<{ shop: Shop }, { github: FakeGitHub; nit: Nit }
     },
     { scope: "worker" },
   ],
-  shop: async ({ nit, github, page }, use) => {
+  shop: async ({ nit, github, page }, use, testInfo) => {
     nit.reset();
     const made: Repo[] = [];
     const shop: Shop = {
@@ -83,6 +84,8 @@ export const test = base.extend<{ shop: Shop }, { github: FakeGitHub; nit: Nit }
       },
     };
     await use(shop);
+    // A failed test keeps what nit logged beside its trace: CI's runner is gone once it ends.
+    if (testInfo.status !== testInfo.expectedStatus) writeFileSync(testInfo.outputPath("nit.log"), nit.log());
     for (const repo of made) repo.remove();
   },
 });
