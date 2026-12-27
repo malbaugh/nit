@@ -1,12 +1,12 @@
 import { useActor } from "@xstate/react";
 import { type ReactNode, useState } from "react";
 import { createAsyncLogic } from "xstate";
+import { stateOf } from "~/modules/symbols/ui/IntelStatus";
 import type { ReadProviders } from "~/modules/symbols/ui/server-controls";
 import { reasonOf } from "~/shared/server/answers";
-import type { Language, Linter, YourServer } from "~/shared/server/nit";
+import type { IntelProvider, Language, Linter, YourServer } from "~/shared/server/nit";
 import { useService } from "~/shared/state/service";
 import { Button, IconButton } from "~/ui/Button";
-import { EmptyLine } from "~/ui/EmptyState";
 import { EditPencil, Plus, Trash, Undo, Xmark } from "~/ui/icons";
 import { SidePanel, SidePanelBody } from "~/ui/SidePanel";
 import { useConfirm, useWork } from "~/ui/use-work";
@@ -22,14 +22,18 @@ import {
 } from "../language-servers-service";
 import { Unread } from "./controls/CheckAgain";
 import { Pending, Section, useSettingsRepo } from "./controls/layout";
+import { AddTile } from "./controls/tiles";
 import {
   chosenName,
-  LanguageIcon,
-  Lines,
+  healthOf,
+  LanguageMark,
   nameOf,
   openLanguage,
-  ServerLine,
+  ServerControls,
+  ServerTile,
+  ServerUnder,
   useLanguageServers,
+  useServer,
 } from "./LanguageServers";
 import { ServerForm } from "./ServerForm";
 
@@ -162,7 +166,6 @@ function ServerSection({
 }) {
   const service = useService(ILanguageServersService);
   const choosing = useWork();
-  const [isInstallOpen, setInstallOpen] = useState(false);
   const choose = (server: string | null) =>
     choosing.start(() => service.choose(language.id, server, review), server ?? "");
   const shown = choosing.isWorking ? choosing.of || null : language.chosen;
@@ -177,45 +180,23 @@ function ServerSection({
   return (
     <Section title="Server" about="Answers definitions, hover and callers" action={reset}>
       {server ? (
-        <Lines>
-          <ServerLine
-            server={server}
-            icon={<LanguageIcon id={language.id} size={18} />}
-            title={
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate text-body font-medium text-ink">
-                  {chosenName(language, yours) ?? server.name}
-                </span>
-                {server.program ? (
-                  <span className="truncate font-mono text-caption text-ink-3">
-                    {[server.program, server.version].filter(Boolean).join(" ")}
-                  </span>
-                ) : (
-                  <span className="truncate text-caption text-ink-3">Answers for these files now</span>
-                )}
-              </span>
-            }
-            isHere
-            isOpen={isInstallOpen}
-            onOpen={setInstallOpen}
-            read={read}
-            review={review}
-          />
-        </Lines>
+        <AnsweringTile language={language} yours={yours} server={server} read={read} review={review} />
       ) : language.problem ? (
-        <div data-row role="alert" className="flex items-center gap-3 rounded-card bg-surface px-3 py-2.5">
-          <p className="flex-1 text-caption text-pretty text-red-ink">
-            {language.problem} Until it runs, nit's own reading answers.
-          </p>
+        <div
+          data-row
+          role="alert"
+          className="flex items-center gap-3 rounded-card bg-red-tint px-3 py-2.5 text-caption text-pretty text-red-ink"
+        >
+          <p className="flex-1">{language.problem} Until it runs, nit's own reading answers.</p>
           {reset}
         </div>
       ) : null}
       {language.nitsChoice === null ? null : (
-        <fieldset className="mt-3 min-w-0">
-          <legend className="sr-only">Server for {nameOf(language)}</legend>
-          <div className="divide-y divide-line-soft rounded-card bg-surface px-1 inset-ring inset-ring-line-soft">
+        <fieldset className="mt-4 min-w-0">
+          <legend className="mb-2 text-caption font-medium text-ink-2">Answers with</legend>
+          <div className="flex flex-col gap-1.5">
             {choicesOf(language, yours).map((c) => (
-              <ChoiceRow
+              <ChoiceCard
                 key={c.id ?? ""}
                 choice={c}
                 language={language.id}
@@ -226,12 +207,7 @@ function ServerSection({
                 onEdit={() => c.yours && onEdit(c.yours.id, "server")}
               />
             ))}
-            <div data-row className="px-2 py-1.5">
-              <Button size="sm" tone="ghost" onClick={() => onAdd("server")}>
-                <Plus width={14} height={14} />
-                Add your own…
-              </Button>
-            </div>
+            <AddTile label="Add your own…" hint="A server you run, from its command" onClick={() => onAdd("server")} />
           </div>
           {choosing.error ? (
             <p role="alert" className="mt-1.5 text-caption text-pretty text-red-ink">
@@ -244,8 +220,42 @@ function ServerSection({
   );
 }
 
-/** One server the language can have: a round mark on the one chosen, and Edit and Remove for yours. */
-function ChoiceRow({
+/** The server answering for the language now: how it is doing, and its switch or its install. */
+function AnsweringTile({
+  language,
+  yours,
+  server,
+  read,
+  review,
+}: {
+  language: Language;
+  yours: YourServer[];
+  server: IntelProvider;
+  read: ReadProviders;
+  review: string | null;
+}) {
+  const s = useServer(server, read, review);
+  return (
+    <ServerTile
+      mark={<LanguageMark id={language.id} size="lg" />}
+      title={
+        <span className="truncate text-body font-medium text-ink">{chosenName(language, yours) ?? server.name}</span>
+      }
+      {...healthOf(server)}
+      state={stateOf(server)}
+      detail={server.program ? [server.program, server.version].filter(Boolean).join(" ") : null}
+      controls={<ServerControls s={s} />}
+    >
+      <ServerUnder s={s} />
+    </ServerTile>
+  );
+}
+
+/**
+ * One server the language can have, as a card you pick: its name and what it is, a ring that fills
+ * on the one chosen, and Edit and Remove for yours. The whole card is its label.
+ */
+function ChoiceCard({
   choice: c,
   language,
   isChosen,
@@ -264,8 +274,11 @@ function ChoiceRow({
 }) {
   const about = `${language}-${c.id ?? "nit"}-about`;
   return (
-    <div data-row className="flex min-h-11 items-center gap-2 px-2 py-1.5">
-      <label className="group flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 has-disabled:cursor-default">
+    <div
+      data-row
+      className="flex min-h-14 items-center gap-2 rounded-card bg-surface pr-2 inset-ring inset-ring-line-soft transition duration-150 ease-out hover:inset-ring-line has-checked:bg-accent-tint has-checked:inset-ring-accent-solid has-focus-visible:shadow-focus-field"
+    >
+      <label className="group flex min-w-0 flex-1 cursor-pointer items-center gap-3 self-stretch py-2.5 pl-3 has-disabled:cursor-default">
         <input
           type="radio"
           name={`${language}-server`}
@@ -276,11 +289,16 @@ function ChoiceRow({
           onChange={onChoose}
           className="peer sr-only"
         />
-        <span className="flex size-3.5 shrink-0 items-center justify-center rounded-full ring ring-line-strong group-has-checked:bg-accent-solid group-has-checked:ring-accent-solid peer-focus-visible:shadow-focus-field">
-          <span className="size-1.5 rounded-full bg-on-accent opacity-0 group-has-checked:opacity-100" />
+        <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-surface ring ring-line-strong transition-colors duration-150 group-has-checked:bg-accent-solid group-has-checked:ring-accent-solid">
+          <span className="size-1.5 scale-50 rounded-full bg-on-accent opacity-0 transition duration-150 ease-out group-has-checked:scale-100 group-has-checked:opacity-100" />
         </span>
         <span className="flex min-w-0 flex-col">
-          <span className="truncate text-body text-ink">{c.name}</span>
+          <span className="flex items-center gap-2">
+            <span className="truncate text-body font-medium text-ink">{c.name}</span>
+            {c.yours ? (
+              <span className="shrink-0 rounded-chip bg-inset px-1.5 text-micro leading-5 text-ink-2">Yours</span>
+            ) : null}
+          </span>
           <span id={about} className={`text-caption text-pretty ${c.problem ? "text-red-ink" : "text-ink-3"}`}>
             {c.problem ?? c.about}
           </span>
@@ -343,15 +361,9 @@ function LintersSection({
   onAdd: (purpose: Purpose) => void;
   onEdit: (id: string, purpose: Purpose) => void;
 }) {
-  const action = isPicking ? null : (
-    <Button size="sm" tone="ghost" onClick={onPick}>
-      <Plus width={14} height={14} />
-      Add a linter
-    </Button>
-  );
   return (
-    <Section title="Linters" about="Their problems show beside the server's" action={action}>
-      <Lines>
+    <Section title="Linters" about="Their problems show beside the server's">
+      <div className="flex flex-col gap-1.5">
         {language.linters.map((l) => (
           <LinterLine
             key={l.id}
@@ -363,12 +375,12 @@ function LintersSection({
             onEdit={() => onEdit(l.id, "linter")}
           />
         ))}
-        {!language.linters.length && !isPicking ? (
-          <div data-row>
-            <EmptyLine>No linters. Add one of yours, like oxc.</EmptyLine>
-          </div>
-        ) : null}
-      </Lines>
+        {isPicking ? null : (
+          <span data-row className="contents">
+            <AddTile label="Add a linter" hint="One of your servers, like oxc" onClick={onPick} />
+          </span>
+        )}
+      </div>
       {isPicking ? (
         <LinterPicker language={language} yours={yours} review={review} onCancel={onCancel} onAdd={onAdd} />
       ) : null}
@@ -394,7 +406,6 @@ function LinterLine({
 }) {
   const service = useService(ILanguageServersService);
   const removing = useWork();
-  const [isInstallOpen, setInstallOpen] = useState(false);
   const name = server?.name ?? linter.id;
   const actions = (
     <>
@@ -411,48 +422,58 @@ function LinterLine({
       </IconButton>
     </>
   );
-  const title = (
-    <span className="flex min-w-0 flex-col">
-      <span className="truncate text-body font-medium text-ink">{name}</span>
-      <span className="truncate font-mono text-caption text-ink-3">{server ? commandLine(server.command) : ""}</span>
-    </span>
-  );
-  const failed = removing.error ? (
-    <p role="alert" className="-mt-1 pb-2 pl-8 text-caption text-red-ink">
-      {reasonOf(removing.error)}
-    </p>
-  ) : null;
-  if (linter.server)
-    return (
-      <div>
-        <ServerLine
-          server={linter.server}
-          icon={<LanguageIcon id="" size={16} />}
-          title={title}
-          after={actions}
-          isHere={false}
-          isOpen={isInstallOpen}
-          onOpen={setInstallOpen}
-          read={read}
-          review={review}
-        />
-        {failed}
-      </div>
-    );
+  const title = <span className="truncate text-body font-medium text-ink">{name}</span>;
+  const detail = server ? commandLine(server.command) : null;
+  const failed = removing.error ? <span className="text-red-ink">{reasonOf(removing.error)}</span> : null;
+  if (linter.server) return <LinterTile {...{ server: linter.server, title, detail, actions, failed, read, review }} />;
   return (
-    <div data-row className="px-2">
-      <div className="flex min-h-11 items-center gap-3 py-1">
-        <span className="flex w-5 shrink-0 justify-center">
-          <LanguageIcon id="" size={16} />
-        </span>
-        {title}
-        <span className="ml-auto flex shrink-0 items-center gap-1">{actions}</span>
-      </div>
-      {linter.problem ? (
-        <p className="-mt-1 pb-2 pl-8 text-caption text-pretty text-red-ink">{linter.problem}</p>
-      ) : null}
-      {failed}
-    </div>
+    <ServerTile
+      mark={<LanguageMark id="" size="sm" />}
+      title={title}
+      health={linter.problem ? "bad" : "idle"}
+      says={linter.problem ? "Can't start" : "Not running"}
+      detail={detail}
+      controls={actions}
+      note={failed ?? (linter.problem ? <span className="text-red-ink">{linter.problem}</span> : null)}
+    />
+  );
+}
+
+function LinterTile({
+  server,
+  title,
+  detail,
+  actions,
+  failed,
+  read,
+  review,
+}: {
+  server: IntelProvider;
+  title: ReactNode;
+  detail: string | null;
+  actions: ReactNode;
+  failed: ReactNode;
+  read: ReadProviders;
+  review: string | null;
+}) {
+  const s = useServer(server, read, review);
+  return (
+    <ServerTile
+      mark={<LanguageMark id="" size="sm" />}
+      title={title}
+      {...healthOf(server)}
+      state={stateOf(server)}
+      detail={detail}
+      controls={
+        <>
+          <ServerControls s={s} />
+          {actions}
+        </>
+      }
+      note={failed}
+    >
+      <ServerUnder s={s} />
+    </ServerTile>
   );
 }
 

@@ -12,7 +12,7 @@ const NOTES = `return nit.plugin({
 })
 `;
 
-test("Plugins lists yours with a switch each, a row opens its drawer, and one that can't be read is read again once fixed", async ({
+test("Plugins lists yours with a switch each, a card opens its drawer that a click beside closes, and one that can't be read is read again once fixed", async ({
   nit,
   shop,
   page,
@@ -29,24 +29,25 @@ test("Plugins lists yours with a switch each, a row opens its drawer, and one th
     await page.goto(`${nit.url}/settings?page=plugins`);
     const main = page.getByRole("main").last();
     await expect(main.getByText("Notes beside the code")).toBeVisible();
-    await expect(main.getByText("Its plugin.lua can't be read.")).toBeVisible();
+    await expect(main.getByText("Can't be read, line 2")).toBeVisible();
 
     // Off with its switch: config.toml says so, and the row does.
     await main.getByRole("switch", { name: "Notes plugin" }).click();
-    await expect(main.getByText("Off. Its commands aren't offered.")).toBeVisible();
+    await expect(main.getByText("Off", { exact: true })).toBeVisible();
     expect(readFileSync(join(nit.configDir, "config.toml"), "utf8")).toMatch(/\[plugins\.notes\]\s+on = false/);
 
     await main.getByRole("button", { name: "Notes details" }).click();
     const notes = page.getByRole("dialog", { name: "Notes" });
     await expect(notes.getByRole("note")).toHaveText(/You turned it off/);
     await expect(notes.getByText("Add a note")).toBeVisible();
-    await expect(notes.getByText("Anywhere")).toBeVisible();
+    await expect(notes.getByRole("img", { name: "Anywhere" })).toBeVisible();
     await expect(notes.locator("kbd")).not.toHaveCount(0);
     await expect(page).toHaveURL(/page=plugins%2Fnotes|page=plugins\/notes/);
     await notes.getByRole("button", { name: "Turn on" }).click();
     await expect(notes.getByRole("note")).toHaveCount(0);
     expect(readFileSync(join(nit.configDir, "config.toml"), "utf8")).toMatch(/\[plugins\.notes\]\s+on = true/);
-    await notes.getByRole("button", { name: "Close" }).click();
+    // A click beside it closes it, though it is over Settings.
+    await page.mouse.click(40, 400);
     await expect(notes).toBeHidden();
 
     await main.getByRole("button", { name: "Ledger details" }).click();

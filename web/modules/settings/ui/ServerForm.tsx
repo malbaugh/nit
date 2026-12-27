@@ -66,6 +66,13 @@ export function ServerForm({
     });
   };
   const heading = was ? `Edit ${was}` : purpose === "linter" ? "Add a linter" : "Add your own server";
+  // What each field takes, by example: a language nit has none for gets one of those.
+  const example =
+    purpose === "linter"
+      ? { name: "oxc", command: "oxc_language_server", ext: "ts", id: "typescript" }
+      : language || was
+        ? { name: "tsrs", command: "tsrs --lsp", ext: "ts", id: "typescript" }
+        : { name: "nil", command: "nil", ext: "nix", id: "nix" };
 
   return (
     <form
@@ -89,7 +96,7 @@ export function ServerForm({
             id={`${ids}-name`}
             value={form.name}
             onChange={(e) => edit({ name: e.target.value })}
-            placeholder={purpose === "linter" ? "oxc" : "tsrs"}
+            placeholder={example.name}
             spellCheck={false}
             autoComplete="off"
             className={`${FIELD} w-64`}
@@ -104,7 +111,7 @@ export function ServerForm({
             id={`${ids}-command`}
             value={form.command}
             onChange={(e) => edit({ command: e.target.value })}
-            placeholder={purpose === "linter" ? "oxc_language_server" : "tsrs --lsp"}
+            placeholder={example.command}
             spellCheck={false}
             autoComplete="off"
             className={`${FIELD} w-full font-mono text-caption`}
@@ -120,7 +127,7 @@ export function ServerForm({
                 aria-label={`Extension ${i + 1}`}
                 value={f.ext}
                 onChange={(e) => setFile(i, { ext: e.target.value })}
-                placeholder="ts"
+                placeholder={example.ext}
                 spellCheck={false}
                 className={`${FIELD} w-24 font-mono text-caption`}
               />
@@ -129,7 +136,7 @@ export function ServerForm({
                 aria-label={`Language id for ${f.ext ? `.${f.ext.replace(/^\./, "")}` : `extension ${i + 1}`}`}
                 value={f.languageId}
                 onChange={(e) => setFile(i, { languageId: e.target.value })}
-                placeholder="typescript"
+                placeholder={example.id}
                 spellCheck={false}
                 className={`${FIELD} w-48 font-mono text-caption`}
               />

@@ -25,6 +25,9 @@ If you run nit on Linux, update to this one.
 - Settings shows one page at a time, each from its top; a search still looks through every page.
 - Toasts are wider, say a second fact on a line of its own under the first, and keep their × inside, at the end of the row.
 - Settings has a Plugins page: each of your plugins with what it's for and a switch, and a drawer with its commands, where they're offered and their keys, its log, and its folder and plugin.lua a click away. One nit turned off for failing too often is turned back on there; one that can't be read shows why and opens at that line.
+- Add a server for a language nit has none for, like Nix, from the **Add a server** tile in Settings → Language servers. Once saved, the language has a tile of its own.
+- Settings → Language servers shows each language as a tile: its server, a dot for how it is doing, its switch, and its install in a popover from its tile. A language's drawer picks its server from cards.
+- Settings → Plugins shows each plugin as a card with how it is doing and the keys it adds; its drawer lists the commands as the palette does, and its log colours each level.
 - Refresh, on the Out of date strip, is amber: the code changed and waits on you.
 - A drawer over Settings closes when you click beside it, like every other drawer.
 - The foot of Settings' sidebar is one quiet row: About, Keyboard shortcuts, Docs and config.toml as icons, and your plan at its end.

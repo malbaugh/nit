@@ -23,7 +23,7 @@ test("a language server that isn't installed shows its command, installs and is 
 
     await install.click();
     await page.getByRole("button", { name: "Run it" }).click();
-    // Under its row, where it stays: no toast says it again.
+    // In its popover, which stays open: no toast says it again.
     await expect(page.getByRole("alert").filter({ hasText: "No internet" })).toBeVisible();
     await expect(page.locator(".toast")).toHaveCount(0);
 

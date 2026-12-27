@@ -1,8 +1,10 @@
+import { Popover } from "@base-ui/react/popover";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, type ReactNode, use, useId, useRef, useState } from "react";
+import { type ReactNode, use, useRef, useState } from "react";
 import { siCplusplus, siGo, siOpenjdk, siPhp, siPython, siRuby, siRust, siTypescript, siZig } from "simple-icons";
 import { MOVING, stateOf, whyNot } from "~/modules/symbols/ui/IntelStatus";
 import { type ReadProviders, useServerSwitch } from "~/modules/symbols/ui/server-controls";
+import { reasonOf } from "~/shared/server/answers";
 import type { IntelProvider, Language, LanguageServers as Listed } from "~/shared/server/nit";
 import { languageServersQuery } from "~/shared/server/query";
 import { IClipboardService } from "~/shared/services/notification-service";
@@ -10,11 +12,16 @@ import { useService } from "~/shared/state/service";
 import { setState } from "~/shared/state/state";
 import { Button, IconButton } from "~/ui/Button";
 import { Switch } from "~/ui/Field";
-import { Check, CheckCircle, Code, Copy, Download, Sparks, WarningCircle, WarningTriangle, Xmark } from "~/ui/icons";
-import { Spinner } from "~/ui/marks";
+import { Check, Code, Copy, Download, Sparks, WarningTriangle } from "~/ui/icons";
+import { POPUP } from "~/ui/Menu";
+import { SidePanel, SidePanelBody } from "~/ui/SidePanel";
 import { Tooltip } from "~/ui/Tooltip";
+import { useWork } from "~/ui/use-work";
+import { ILanguageServersService, newForm } from "../language-servers-service";
 import { Unread } from "./controls/CheckAgain";
 import { About, Find, Page, Pending, RepoPicker, Section, useSettingsRepo } from "./controls/layout";
+import { ABOVE, AddTile, type Health, HealthLine, TILE, TILE_OPEN, TileGrid } from "./controls/tiles";
+import { ServerForm } from "./ServerForm";
 
 /** Simple Icons' own C# logo, from 12.4.0: later releases leave it out. */
 const C_SHARP = {
@@ -84,26 +91,18 @@ function useIsFound() {
 
 /**
  * Every language and the server that answers for it: this repository's first, then the others.
- * A row's Settings opens the language in a drawer, where its server is chosen and its linters are added. A
- * server that isn't there is installed under its own row, which shows the command before it runs.
+ * A tile opens the language in a drawer, where its server is chosen and its linters are added. A
+ * server that isn't there is installed from a popover on its tile, which shows the command before it runs.
  */
 export function LanguageServers() {
   const { review } = useSettingsRepo();
-  const [open, setOpen] = useState<string | null>(null);
+  const [isAdding, setAdding] = useState(false);
   const { q, read } = useLanguageServers(review);
   const languages = [...(q.data?.languages ?? [])].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
   const here = languages.filter((l) => l.inUse);
   const others = languages.filter((l) => !l.inUse);
-  const line = (language: Language, isHere: boolean) => (
-    <LanguageLine
-      key={language.id}
-      language={language}
-      isHere={isHere}
-      isOpen={open === language.id}
-      onOpen={(on) => setOpen(on ? language.id : null)}
-      read={read}
-      review={review}
-    />
+  const tile = (language: Language, isHere: boolean) => (
+    <LanguageTile key={language.id} language={language} isHere={isHere} read={read} review={review} />
   );
   return (
     <Page
@@ -123,24 +122,64 @@ export function LanguageServers() {
         <>
           {here.length ? (
             <Section title="In this repository">
-              <Lines>{here.map((l) => line(l, true))}</Lines>
+              <TileGrid most={2}>{here.map((l) => tile(l, true))}</TileGrid>
             </Section>
           ) : null}
           <Section
             title={here.length ? "Other languages" : "All languages"}
             about={review ? undefined : "Run nit in a repository to turn its language servers on"}
           >
-            <Lines>{others.map((l) => line(l, false))}</Lines>
+            <TileGrid most={3}>
+              {others.map((l) => tile(l, false))}
+              <AddTile
+                label="Add a server"
+                name="Add a server for another language"
+                hint="For another language, like Nix"
+                onClick={() => setAdding(true)}
+              />
+            </TileGrid>
           </Section>
         </>
       )}
+      <NewServerDrawer open={isAdding} onClose={() => setAdding(false)} />
     </Page>
   );
 }
 
-export const Lines = ({ children }: { children: ReactNode }) => (
-  <div className="divide-y divide-line-soft border-y border-line-soft [&:not(:has([data-row]))]:hidden">{children}</div>
-);
+/**
+ * A server of yours for a language nit has none for (Nix, Elixir): its command and the files it
+ * reads. Saved, it is a language of its own on this page, turned on per repository like the rest.
+ */
+function NewServerDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { review } = useSettingsRepo();
+  const service = useService(ILanguageServersService);
+  const saving = useWork();
+  return (
+    <SidePanel
+      open={open}
+      onOpenChange={(isOpen) => !isOpen && onClose()}
+      title="Add a server"
+      about="For a language nit has none for"
+      width="w-[560px]"
+    >
+      <SidePanelBody className="px-5 pt-1 pb-6">
+        {open ? (
+          <ServerForm
+            language={null}
+            initial={{ ...newForm(null), files: [{ ext: "", languageId: "" }] }}
+            was={null}
+            purpose="server"
+            error={saving.error ? reasonOf(saving.error) : null}
+            isSaving={saving.isWorking}
+            review={review}
+            onSave={(s) => saving.start(() => service.save(s, review).then(onClose))}
+            onCancel={onClose}
+          />
+        ) : null}
+      </SidePanelBody>
+    </SidePanel>
+  );
+}
 
 /** A language's logo; one you added in config.toml has nit's icon for code. */
 export function LanguageIcon({ id, size }: { id: string; size: number }) {
@@ -170,19 +209,245 @@ export function chosenName(language: Language, yours: Listed["yours"]) {
   );
 }
 
-/** One language: the server that answers for it, its state, and its switch or its install. */
-function LanguageLine({
+/** A state in a word or two, for a tile; its tooltip says it in full. */
+const SHORT: Record<IntelProvider["state"], string> = {
+  "not-installed": "Not installed",
+  installing: "Installing",
+  disabled: "Off",
+  idle: "On",
+  starting: "Starting",
+  loading: "Loading",
+  ready: "Ready",
+  restarting: "Restarting",
+  off: "Stopped",
+};
+
+const HEALTH: Record<IntelProvider["state"], Health> = {
+  "not-installed": "warn",
+  installing: "busy",
+  disabled: "idle",
+  idle: "ok",
+  starting: "busy",
+  loading: "busy",
+  ready: "ok",
+  restarting: "busy",
+  off: "bad",
+};
+
+/** How a server is doing: a dot's colour and a word or two. */
+export const healthOf = (p: IntelProvider): { health: Health; says: string } =>
+  p.installFailed ? { health: "bad", says: "Install failed" } : { health: HEALTH[p.state], says: SHORT[p.state] };
+
+/** A language's logo on a tile of its own. */
+export const LanguageMark = ({ id, size }: { id: string; size: "lg" | "sm" }) => (
+  <span
+    className={`flex shrink-0 items-center justify-center rounded-control bg-inset ${size === "lg" ? "size-10" : "size-8"}`}
+  >
+    <LanguageIcon id={id} size={size === "lg" ? 20 : 16} />
+  </span>
+);
+
+/**
+ * A server's tile: its mark, its name, how it is doing and what runs, its controls at the right;
+ * under them why it isn't running, or its install. On the page for each language, and in a
+ * language's drawer for its server and its linters.
+ */
+export function ServerTile({
+  mark,
+  title,
+  health,
+  says,
+  state,
+  detail,
+  controls,
+  note,
+  children,
+}: {
+  mark: ReactNode;
+  title: ReactNode;
+  health: Health;
+  says: string;
+  /** The state in full, said on hover over the dot. */
+  state?: string;
+  /** What runs: the program and its version. */
+  detail?: string | null;
+  controls?: ReactNode;
+  /** Why it isn't running, or what is wrong with it. */
+  note?: ReactNode;
+  children?: ReactNode;
+}) {
+  // The state keeps its words; what runs is cut first.
+  const line = (
+    <span className="flex shrink-0">
+      <HealthLine health={health}>{says}</HealthLine>
+    </span>
+  );
+  return (
+    <div data-row className={`${TILE} px-3 py-2.5`}>
+      <div className="flex min-h-10 items-center gap-3">
+        {mark}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {title}
+          <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+            {state ? (
+              <Tooltip side="top" label={state}>
+                <span className={`${ABOVE} flex shrink-0`}>{line}</span>
+              </Tooltip>
+            ) : (
+              line
+            )}
+            {detail ? (
+              <>
+                <span aria-hidden className="text-caption text-ink-3">
+                  ·
+                </span>
+                <span className="min-w-0 truncate font-mono text-micro text-ink-3">{detail}</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        {controls ? <span className={`${ABOVE} flex shrink-0 items-center gap-1`}>{controls}</span> : null}
+      </div>
+      {note ? <div className="mt-2 pl-11 text-caption text-pretty">{note}</div> : null}
+      {children}
+    </div>
+  );
+}
+
+/** A server's switch and its install, shared by its tile's controls and the line under them. */
+export function useServer(server: IntelProvider, read: ReadProviders, review: string | null) {
+  const at = useRef<HTMLDivElement>(null);
+  const [isOpen, setOpen] = useState(false);
+  const { isOn, flip, install } = useServerSwitch(server, read, review);
+  const isMissing = server.state === "not-installed";
+  const failed = isMissing ? server.installFailed : null;
+  // Said until it is on: what turning it on lets run. What makes its answers poor is said always.
+  const risk = server.enabled ? null : server.caution;
+  return {
+    server,
+    review,
+    at,
+    isOpen,
+    setOpen,
+    isOn,
+    flip,
+    isMissing,
+    failed,
+    risk,
+    // Its install says these in full, beside the button that runs it.
+    caution: isMissing ? "" : [risk, server.warning].filter(Boolean).join(" "),
+    // Why it stopped, or why one of yours isn't there. A failed install says it beside its command.
+    why: failed ? null : whyNot(server),
+    start: () => install({ turnOn: review !== null, saysWhy: () => at.current?.isConnected ?? false }),
+  };
+}
+
+type Served = ReturnType<typeof useServer>;
+
+/**
+ * A server's controls: what to know before turning it on, that it runs for the agent, and its
+ * switch; while it isn't there, the button that shows its install.
+ */
+export function ServerControls({ s }: { s: Served }) {
+  const { server } = s;
+  return (
+    <>
+      {s.caution ? <About label={`the ${server.name} server`} doc={s.caution} mark="caution" /> : null}
+      {server.forAgent ? (
+        <Tooltip side="top" label="Started for the agent's tools in this review. It stays off for the repository.">
+          <span role="img" aria-label="Started for the agent" className="flex w-7 justify-center text-ink-3">
+            <Sparks width={14} height={14} />
+          </span>
+        </Tooltip>
+      ) : null}
+      {s.isMissing || server.state === "installing" ? (
+        server.install ? (
+          <InstallPopover s={s} install={server.install} />
+        ) : null
+      ) : (
+        <Switch
+          on={s.isOn}
+          disabled={s.review === null}
+          onChange={s.flip}
+          label={`${server.name} server for this repository, ${stateOf(server)}${server.caution ? `. ${server.caution}` : ""}`}
+        />
+      )}
+    </>
+  );
+}
+
+/**
+ * A server's install, in a popover from its button: the command to read before it runs, what to know
+ * first, and Run it. It stays open while the install runs, and says why one failed beside Try again.
+ */
+function InstallPopover({ s, install }: { s: Served; install: string }) {
+  const { server } = s;
+  const isInstalling = server.state === "installing";
+  return (
+    <Popover.Root open={s.isOpen} onOpenChange={s.setOpen}>
+      <Popover.Trigger
+        render={
+          <IconButton
+            label={`Install the ${server.name} server`}
+            side="top"
+            tone={s.failed ? "bad" : "default"}
+            loading={isInstalling}
+          >
+            <Download width={16} height={16} />
+          </IconButton>
+        }
+      />
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={12} className="z-[60]">
+          <Popover.Popup className={`${POPUP} flex w-[min(380px,calc(100vw-24px))] flex-col gap-2.5 p-3`}>
+            <Popover.Title className="text-body font-medium text-ink">Install the {server.name} server</Popover.Title>
+            <InstallCommand command={install} />
+            {s.failed ? (
+              <p role="alert" className="text-caption text-pretty text-red-ink">
+                {s.failed}
+              </p>
+            ) : null}
+            <Note text={server.warning} />
+            <Note text={s.risk} />
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              <Popover.Close
+                render={
+                  <Button size="sm" tone="ghost">
+                    Cancel
+                  </Button>
+                }
+              />
+              <Button size="sm" tone="primary" loading={isInstalling} onClick={s.start}>
+                {s.failed ? "Try again" : "Run it"}
+              </Button>
+            </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/** Under a tile: why its server stopped, or why one of yours isn't there. */
+export function ServerUnder({ s }: { s: Served }) {
+  return s.why ? (
+    <p ref={s.at} className="mt-2 pl-11 text-caption text-pretty text-ink-2">
+      {s.why}
+    </p>
+  ) : (
+    <span ref={s.at} hidden />
+  );
+}
+
+/** One language as a tile: the server that answers for it, how it is doing, and its switch or install. */
+function LanguageTile({
   language,
   isHere,
-  isOpen,
-  onOpen,
   read,
   review,
 }: {
   language: Language;
   isHere: boolean;
-  isOpen: boolean;
-  onOpen: (on: boolean) => void;
   read: ReadProviders;
   review: string | null;
 }) {
@@ -192,189 +457,102 @@ function LanguageLine({
   const program = server?.program ?? PROGRAMS[language.id] ?? null;
   if (!isFound(name, Object.keys(language.files), `${program ?? ""} ${language.chosen ?? ""}`)) return null;
   const linters = language.linters.length;
-  const open = (
-    <Button size="sm" tone="ghost" aria-label={`${name} settings`} onClick={() => openLanguage(language.id)}>
-      Settings
-    </Button>
-  );
+  const detail = [
+    program ?? language.chosen,
+    server?.version,
+    linters ? `+ ${linters} linter${linters > 1 ? "s" : ""}` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const title = (
     <button
       type="button"
+      data-tile-open
+      aria-label={`${name} settings`}
       onClick={() => openLanguage(language.id)}
-      className={`flex min-w-0 rounded-chip text-left outline-none focus-visible:shadow-focus-field ${isHere ? "flex-col" : "items-baseline gap-2"}`}
+      className={`${TILE_OPEN} truncate text-body font-medium text-ink`}
     >
-      <span className="truncate text-body font-medium text-ink">{name}</span>
-      <span className="truncate font-mono text-caption text-ink-3">
-        {[program ?? language.chosen, server?.version, linters ? `+ ${linters} linter${linters > 1 ? "s" : ""}` : null]
-          .filter(Boolean)
-          .join(" ")}
-      </span>
+      {name}
     </button>
   );
-  return server ? (
-    <ServerLine
-      server={server}
-      icon={<LanguageIcon id={language.id} size={isHere ? 18 : 16} />}
+  const mark = <LanguageMark id={language.id} size={isHere ? "lg" : "sm"} />;
+  const files = isHere ? <Files exts={Object.keys(language.files)} /> : null;
+  if (!server)
+    return (
+      <ServerTile
+        mark={mark}
+        title={title}
+        health={language.problem ? "bad" : "idle"}
+        says={language.problem ? "Can't start" : "No server"}
+        detail={detail}
+        note={language.problem ? <span className="text-red-ink">{language.problem}</span> : null}
+      >
+        {files}
+      </ServerTile>
+    );
+  return <LanguageServerTile {...{ server, mark, title, detail, files, read, review }} />;
+}
+
+function LanguageServerTile({
+  server,
+  mark,
+  title,
+  detail,
+  files,
+  read,
+  review,
+}: {
+  server: IntelProvider;
+  mark: ReactNode;
+  title: ReactNode;
+  detail: string;
+  files: ReactNode;
+  read: ReadProviders;
+  review: string | null;
+}) {
+  const s = useServer(server, read, review);
+  return (
+    <ServerTile
+      mark={mark}
       title={title}
-      after={open}
-      isHere={isHere}
-      isOpen={isOpen}
-      onOpen={onOpen}
-      read={read}
-      review={review}
-    />
-  ) : (
-    <div data-row className="px-2 hover:bg-hover">
-      <div className={`flex items-center gap-3 ${isHere ? "min-h-14 py-2" : "min-h-9 py-1"}`}>
-        <span className="flex w-5 shrink-0 justify-center">
-          <LanguageIcon id={language.id} size={isHere ? 18 : 16} />
+      {...healthOf(server)}
+      state={stateOf(server)}
+      detail={detail}
+      controls={<ServerControls s={s} />}
+    >
+      <ServerUnder s={s} />
+      {files}
+    </ServerTile>
+  );
+}
+
+/** The files a language's server reads, as chips at the foot of its tile. */
+function Files({ exts }: { exts: string[] }) {
+  const shown = exts.slice(0, 6);
+  return (
+    <div className="mt-2.5 flex min-w-0 items-center gap-1 border-t border-line-soft pt-2">
+      {shown.map((e) => (
+        <span key={e} className="rounded-chip bg-inset px-1.5 font-mono text-micro leading-5 text-ink-2">
+          .{e}
         </span>
-        {title}
-        <span className="ml-auto flex shrink-0 items-center gap-1">{open}</span>
-      </div>
-      {language.problem ? (
-        <p className="-mt-1 pb-2.5 pl-8 text-caption text-pretty text-red-ink">{language.problem}</p>
+      ))}
+      {exts.length > shown.length ? (
+        <span className="px-1 text-caption text-ink-3">+{exts.length - shown.length}</span>
       ) : null}
     </div>
   );
 }
 
-/**
- * One server: its icon and title, its state, and its switch or its install, which opens under it.
- * `after` goes at the row's end, after the icons' slots.
- */
-export function ServerLine({
-  server,
-  icon,
-  title,
-  after,
-  isHere,
-  isOpen,
-  onOpen,
-  read,
-  review,
-}: {
-  server: IntelProvider;
-  icon: ReactNode;
-  title: ReactElement<Record<string, unknown>>;
-  after?: ReactNode;
-  isHere: boolean;
-  isOpen: boolean;
-  onOpen: (on: boolean) => void;
-  read: ReadProviders;
-  review: string | null;
-}) {
-  const row = useRef<HTMLDivElement>(null);
-  const panel = useId();
-  const { isOn, flip, install } = useServerSwitch(server, read, review);
-
-  const state = stateOf(server);
-  const isMissing = server.state === "not-installed";
-  const failed = isMissing ? server.installFailed : null;
-  const isAsking = isMissing && server.install !== null && (isOpen || !!failed);
-  // Said until it is on: what turning it on lets run. What makes its answers poor is said always.
-  const risk = server.enabled ? null : server.caution;
-  // The open install says these in full, beside the button that runs it.
-  const caution = isAsking ? "" : [risk, server.warning].filter(Boolean).join(" ");
-  // Why it stopped, or why one of yours isn't there. A failed install says it beside its command.
-  const why = failed ? null : whyNot(server);
-  const start = () => {
-    onOpen(false);
-    install({ turnOn: review !== null, saysWhy: () => row.current?.isConnected ?? false });
-  };
-
-  return (
-    <div ref={row} data-row className="group/line px-2 hover:bg-hover">
-      <div className={`flex items-center gap-3 ${isHere ? "min-h-14 py-2" : "min-h-9 py-1"}`}>
-        <span className="flex w-5 shrink-0 justify-center">{icon}</span>
-        <Tooltip side="top" label={server.languages.map((f) => `.${f}`).join(" ")}>
-          {title}
-        </Tooltip>
-        {/* Each icon has a slot as wide as the switch, so they line up from row to row. */}
-        <span className="ml-auto flex shrink-0 items-center gap-1 *:flex *:w-7.5 *:shrink-0 *:justify-center">
-          {caution ? (
-            <span>
-              <About label={`the ${server.name} server`} doc={caution} mark="caution" />
-            </span>
-          ) : null}
-          {server.forAgent ? (
-            <Tooltip side="top" label="Started for the agent's tools in this review. It stays off for the repository.">
-              <span role="img" aria-label="Started for the agent" className="text-ink-3">
-                <Sparks width={14} height={14} />
-              </span>
-            </Tooltip>
-          ) : null}
-          {isMissing && server.install && !failed ? (
-            <IconButton
-              label={isOpen ? "Cancel" : `Install the ${server.name} server`}
-              side="top"
-              aria-expanded={isOpen}
-              aria-controls={isOpen ? panel : undefined}
-              onClick={() => onOpen(!isOpen)}
-            >
-              {isOpen ? <Xmark width={16} height={16} /> : <Download width={16} height={16} />}
-            </IconButton>
-          ) : (
-            <ServerState server={server} />
-          )}
-          {isMissing || server.state === "installing" ? null : (
-            <Switch
-              on={isOn}
-              disabled={review === null}
-              onChange={flip}
-              label={`${server.name} server for this repository, ${state}${server.caution ? `. ${server.caution}` : ""}`}
-            />
-          )}
-        </span>
-        {after}
-      </div>
-      {isAsking && server.install ? (
-        <div id={panel} className="pb-3 pl-8">
-          {failed ? (
-            <p role="alert" className="pb-1.5 text-caption text-pretty text-red-ink">
-              {failed}
-            </p>
-          ) : null}
-          <InstallCommand command={server.install} onRun={start} isAgain={!!failed} />
-          <Note text={server.warning} />
-          <Note text={risk} />
-        </div>
-      ) : (
-        <div className="-mt-1 pb-2.5 pl-8 empty:hidden">
-          {why ? <p className="text-caption text-pretty text-ink-2">{why}</p> : null}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** A server's state as an icon, its words in the tooltip. Off, and on but idle, are said by the switch. */
-function ServerState({ server }: { server: IntelProvider }) {
-  const state = stateOf(server);
-  const icon = MOVING.has(server.state) ? (
-    <Spinner />
-  ) : server.state === "ready" ? (
-    <CheckCircle width={16} height={16} className="text-green" />
-  ) : server.state === "off" || server.state === "not-installed" ? (
-    <WarningCircle width={16} height={16} className="text-red" />
-  ) : null;
-  if (!icon) return null;
-  return (
-    <Tooltip side="top" label={state}>
-      <span role="img" aria-label={state} className="h-7 items-center">
-        {icon}
-      </span>
-    </Tooltip>
-  );
-}
-
-/** What installs a server, to read before it runs: run it here, or copy it. */
-function InstallCommand({ command, onRun, isAgain }: { command: string; onRun: () => void; isAgain: boolean }) {
+/** What installs a server, to read before it runs, with Copy. */
+function InstallCommand({ command }: { command: string }) {
   const clipboard = useService(IClipboardService);
   const [copied, setCopied] = useState(false);
   return (
-    <div className="flex items-center gap-1.5 rounded-control bg-canvas py-1 pr-1 pl-2.5">
-      <code className="min-w-0 flex-1 font-mono text-caption text-ink-2 wrap-anywhere">{command}</code>
+    <div className="flex items-start gap-2 rounded-control bg-inset py-1 pr-1 pl-3 inset-ring inset-ring-line-soft">
+      <span aria-hidden className="pt-1 font-mono text-caption text-ink-3 select-none">
+        $
+      </span>
+      <code className="min-w-0 flex-1 pt-1 font-mono text-caption text-ink wrap-anywhere">{command}</code>
       <IconButton
         label={copied ? "Copied" : "Copy the command"}
         size="sm"
@@ -383,9 +561,6 @@ function InstallCommand({ command, onRun, isAgain }: { command: string; onRun: (
       >
         {copied ? <Check width={14} height={14} /> : <Copy width={14} height={14} />}
       </IconButton>
-      <Button size="sm" tone="primary" onClick={onRun}>
-        {isAgain ? "Try again" : "Run it"}
-      </Button>
     </div>
   );
 }
@@ -393,7 +568,7 @@ function InstallCommand({ command, onRun, isAgain }: { command: string; onRun: (
 /** What to know before turning a server on. */
 const Note = ({ text }: { text: string | null | undefined }) =>
   text ? (
-    <p className="mt-1.5 flex gap-1.5 text-caption text-pretty text-ink-3">
+    <p className="flex gap-1.5 text-caption text-pretty text-ink-3">
       <WarningTriangle aria-hidden width={14} height={14} className="mt-px shrink-0 text-orange" />
       {text}
     </p>

@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, use, useState } from "react";
+import { CodeBlock } from "~/modules/highlight/ui/CodeBlock";
+import { CodeFrame } from "~/modules/markdown/ui/CodeFrame";
 import { IPluginsService } from "~/modules/plugins/plugins-service";
 import { PluginLog } from "~/modules/plugins/ui/PluginStatus";
 import { timeOfDay } from "~/shared/lib/date";
@@ -11,14 +13,14 @@ import { useService } from "~/shared/state/service";
 import { setState } from "~/shared/state/state";
 import { Button } from "~/ui/Button";
 import { EmptyLine } from "~/ui/EmptyState";
-import { Page as FileIcon, FolderOpen, NavArrowRight, PuzzlePiece, WarningCircle } from "~/ui/icons";
+import { AppWindow, Page as FileIcon, FolderOpen, GitPullRequest, PuzzlePiece, WarningCircle } from "~/ui/icons";
 import { SidePanel, SidePanelActions, SidePanelBody } from "~/ui/SidePanel";
-import { Kbd } from "~/ui/Tooltip";
+import { Kbd, Tooltip } from "~/ui/Tooltip";
 import { useWork } from "~/ui/use-work";
 import { Unread } from "./controls/CheckAgain";
 import { Find, Page, Pending, Section, useSettingsRepo } from "./controls/layout";
 import { SavedSwitch } from "./controls/Setting";
-import { Lines } from "./LanguageServers";
+import { ABOVE, AddTile, type Health, HealthLine, TILE, TILE_OPEN, TileGrid } from "./controls/tiles";
 
 /** Opens a plugin in its drawer over Plugins; null closes it. */
 export const openPlugin = (name: string | null) => setState({ settingsPage: "plugins", settingsDrawer: name });
@@ -27,9 +29,6 @@ export const openPlugin = (name: string | null) => setState({ settingsPage: "plu
 const NO_REVIEW = "Run nit in a repository to see your plugins.";
 
 const commandsOf = (n: number) => `${n} command${n === 1 ? "" : "s"}`;
-
-/** Where a command is offered, as its plugin.lua says. */
-const WHERE: Record<PluginCommand["when"], string> = { review: "In a review", global: "Anywhere" };
 
 /** The smallest plugin.lua there is, for the empty page. */
 const EXAMPLE = `return nit.plugin({
@@ -77,8 +76,9 @@ function OpenFolder({ tone = "secondary" }: { tone?: "primary" | "secondary" }) 
 }
 
 /**
- * Your plugins: each with what it's for, its switch, and the way into its drawer, where its
- * commands, its log and its files are. One that is off or broken says why on its row.
+ * Your plugins, a card each: what it's for, how it is doing, the keys it adds, and its switch. A
+ * card opens its drawer, where its commands, its log and its files are. The last tile opens the
+ * plugins folder, where a new one goes.
  */
 export function Plugins() {
   const { review } = useSettingsRepo();
@@ -86,11 +86,7 @@ export function Plugins() {
   const query = use(Find);
   const plugins = [...(q.data?.plugins ?? [])].sort((a, b) => a.label.localeCompare(b.label));
   return (
-    <Page
-      title="Plugins"
-      about="Commands of your own, in the palette and on your keys."
-      action={review && plugins.length ? <OpenFolder /> : null}
-    >
+    <Page title="Plugins" about="Commands of your own, in the palette and on your keys.">
       {review === null ? (
         <Section>
           <div data-row={query ? undefined : ""}>
@@ -107,11 +103,16 @@ export function Plugins() {
         </Section>
       ) : plugins.length ? (
         <Section>
-          <Lines>
+          <TileGrid most={2}>
             {plugins.map((p) => (
-              <PluginLine key={p.name} plugin={p} />
+              <PluginCard key={p.name} plugin={p} />
             ))}
-          </Lines>
+            <AddTile
+              label="Add a plugin"
+              hint="A folder with a plugin.lua, in the plugins folder"
+              onClick={() => void api.openPluginsFolder(review)}
+            />
+          </TileGrid>
         </Section>
       ) : (
         <Section>
@@ -140,9 +141,12 @@ function NoPlugins() {
           </p>
         </div>
       </div>
-      <pre className="w-full overflow-x-auto overscroll-x-none rounded-control bg-field p-3 font-mono text-caption leading-5 text-ink-2">
-        {EXAMPLE}
-      </pre>
+      {/* Drawn like code in a comment: coloured, with its language and Copy. */}
+      <div className="md w-full">
+        <CodeFrame lang="lua" source={EXAMPLE}>
+          <CodeBlock source={EXAMPLE} lang="lua" />
+        </CodeFrame>
+      </div>
       <OpenFolder tone="primary" />
     </div>
   );
@@ -172,41 +176,79 @@ function PluginMark({ plugin, size }: { plugin: PluginInfo; size: "row" | "drawe
   );
 }
 
-/** What a row says under its name: why it is off or broken, else what it's for. */
-function rowLine(plugin: PluginInfo): { text: string; tone: string } {
-  if (plugin.state === "broken") return { text: "Its plugin.lua can't be read.", tone: "text-red-ink" };
-  if (plugin.state === "off") return { text: "nit turned it off: it failed too often.", tone: "text-orange-ink" };
-  if (plugin.state === "disabled") return { text: "Off. Its commands aren't offered.", tone: "text-ink-3" };
-  return { text: plugin.description || commandsOf(plugin.commands.length), tone: "text-ink-3" };
+/** The line plugin.lua's error is on: `notes/plugin.lua:2: …` is on 2. */
+const errorLine = (error: string | null) => error?.match(/plugin\.lua:(\d+):/)?.[1] ?? null;
+
+/** How a plugin is doing, in a dot and a few words. */
+function healthOf(plugin: PluginInfo): { health: Health; says: string } {
+  if (plugin.state === "broken") {
+    const line = errorLine(plugin.error);
+    return { health: "bad", says: line ? `Can't be read, line ${line}` : "Can't be read" };
+  }
+  if (plugin.state === "off")
+    return { health: "warn", says: `Stopped by nit${plugin.offAt ? ` at ${timeOfDay(plugin.offAt)}` : ""}` };
+  if (plugin.state === "disabled") return { health: "idle", says: "Off" };
+  return { health: "ok", says: "On" };
 }
 
-/** One plugin: its mark, name and version, what it's for, its switch, and the way into its drawer. */
-function PluginLine({ plugin }: { plugin: PluginInfo }) {
+/**
+ * One plugin as a card: its mark, name and version, what it's for (or the error that stops it),
+ * then how it is doing and the keys it adds. A click anywhere on it opens its drawer; the switch
+ * takes its own.
+ */
+function PluginCard({ plugin }: { plugin: PluginInfo }) {
   const query = use(Find);
   const flip = useSwitch(plugin);
   const words = `plugins ${plugin.label} ${plugin.name} ${plugin.description} ${plugin.commands.map((c) => c.title).join(" ")}`;
   if (query && !words.toLowerCase().includes(query)) return null;
-  const said = rowLine(plugin);
+  const { health, says } = healthOf(plugin);
+  const keyed = plugin.commands.filter((c) => c.keys.length).slice(0, 2);
   return (
-    <div data-row className="group/line relative flex min-h-14 items-center gap-3 px-2 py-2 hover:bg-hover">
-      <PluginMark plugin={plugin} size="row" />
-      {/* The whole row opens the drawer; the switch sits above it. */}
-      <button
-        type="button"
-        onClick={() => openPlugin(plugin.name)}
-        aria-label={`${plugin.label} details`}
-        className="flex min-w-0 flex-1 flex-col rounded-chip text-left outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:shadow-focus-field"
-      >
-        <span className="flex items-baseline gap-2">
-          <span className="truncate text-body font-medium text-ink">{plugin.label}</span>
-          {plugin.version ? <span className="font-mono text-caption text-ink-3">{plugin.version}</span> : null}
+    <div data-row className={`${TILE} px-3.5 pt-3 pb-2.5`}>
+      <div className="flex items-start gap-3">
+        <PluginMark plugin={plugin} size="row" />
+        <div className="min-w-0 flex-1">
+          <button
+            type="button"
+            data-tile-open
+            onClick={() => openPlugin(plugin.name)}
+            aria-label={`${plugin.label} details`}
+            className={`${TILE_OPEN} flex items-baseline gap-2`}
+          >
+            <span className="truncate text-body font-medium text-ink">{plugin.label}</span>
+            {plugin.version ? <span className="shrink-0 font-mono text-micro text-ink-3">{plugin.version}</span> : null}
+          </button>
+          {plugin.state === "broken" ? (
+            <p className="mt-0.5 line-clamp-2 min-h-[2lh] font-mono text-micro leading-[18px] text-red-ink wrap-anywhere">
+              {plugin.error}
+            </p>
+          ) : (
+            <p className="mt-0.5 line-clamp-2 min-h-[2lh] text-caption text-pretty text-ink-2">
+              {plugin.description || "No description."}
+            </p>
+          )}
+        </div>
+        <span className={`${ABOVE} -mt-0.5 shrink-0`}>
+          <SavedSwitch label={`${plugin.label} plugin`} on={plugin.state !== "disabled"} save={flip} />
         </span>
-        <span className={`truncate text-caption ${said.tone}`}>{said.text}</span>
-      </button>
-      <span className="relative flex shrink-0 items-center gap-2">
-        <SavedSwitch label={`${plugin.label} plugin`} on={plugin.state !== "disabled"} save={flip} />
-        <NavArrowRight aria-hidden width={16} height={16} className="text-ink-3 group-hover/line:text-ink-2" />
-      </span>
+      </div>
+      <div className="mt-2.5 flex h-6 items-center gap-2 border-t border-line-soft pt-2.5">
+        <HealthLine health={health}>{says}</HealthLine>
+        <span className="ml-auto flex min-w-0 items-center gap-2 text-caption text-ink-3">
+          {plugin.state === "broken" ? null : (
+            <>
+              {keyed.map((c) => (
+                <Tooltip key={c.id} label={c.title} side="top">
+                  <span className={`${ABOVE} flex`}>
+                    <CommandKey id={c.id} keys={c.keys} />
+                  </span>
+                </Tooltip>
+              ))}
+              <span className="shrink-0 tabular-nums">{commandsOf(plugin.commands.length)}</span>
+            </>
+          )}
+        </span>
+      </div>
     </div>
   );
 }
@@ -251,37 +293,44 @@ export function PluginDrawer({ name }: { name: string | null }) {
 
 function PluginBody({ plugin }: { plugin: PluginInfo }) {
   const { review } = useSettingsRepo();
+  const { health, says } = healthOf(plugin);
   return (
     <>
-      <div className="flex items-start gap-3">
+      <div className="flex items-start gap-3.5">
         <PluginMark plugin={plugin} size="drawer" />
-        <div className="min-w-0 pt-0.5">
-          {plugin.state === "broken" ? (
-            <p className="text-body text-pretty text-ink-2">
-              Its commands are unknown until its plugin.lua reads cleanly.
-            </p>
-          ) : (
-            <>
-              <p className="text-body text-pretty text-ink-2">{plugin.description || "It has no description."}</p>
-              <p className="mt-0.5 text-caption text-ink-3">{commandsOf(plugin.commands.length)}</p>
-            </>
-          )}
+        <div className="min-w-0 flex-1">
+          <p className="text-body text-pretty text-ink">
+            {plugin.state === "broken"
+              ? "Its commands are unknown until its plugin.lua reads cleanly."
+              : plugin.description || "It has no description."}
+          </p>
+          <div className="mt-1.5 flex items-center gap-3">
+            <HealthLine health={health}>{says}</HealthLine>
+            {plugin.state === "broken" ? null : (
+              <span className="text-caption text-ink-3 tabular-nums">{commandsOf(plugin.commands.length)}</span>
+            )}
+          </div>
         </div>
       </div>
       <Notice plugin={plugin} />
       {plugin.state === "broken" ? null : (
-        <Section title="Commands" about="In the palette under its name. Change their keys in Keyboard shortcuts.">
-          <Lines>
-            {plugin.commands.map((c) => (
-              <CommandLine key={c.id} command={c} canRun={plugin.state === "on"} />
-            ))}
-          </Lines>
-          {plugin.commands.length ? null : <EmptyLine>It adds no commands.</EmptyLine>}
+        <Section title="Commands" about="As the palette lists them. Change their keys in Keyboard shortcuts.">
+          {plugin.commands.length ? (
+            <ul data-row className="overflow-hidden rounded-card bg-surface py-1 inset-ring inset-ring-line-soft">
+              {plugin.commands.map((c) => (
+                <CommandLine key={c.id} plugin={plugin} command={c} />
+              ))}
+            </ul>
+          ) : (
+            <div data-row>
+              <EmptyLine>It adds no commands.</EmptyLine>
+            </div>
+          )}
         </Section>
       )}
       {plugin.problems.length ? (
         <Section title="Left out" about="Commands its plugin.lua has that nit couldn't take, and why.">
-          <ul data-row className="flex flex-col gap-1.5 px-2 text-caption text-pretty text-ink-2">
+          <ul data-row className="flex flex-col gap-1.5 px-1 text-caption text-pretty text-ink-2">
             {plugin.problems.map((p) => (
               <li key={p} className="flex gap-2">
                 <WarningCircle aria-hidden width={14} height={14} className="mt-px shrink-0 text-orange" />
@@ -334,20 +383,43 @@ function Notice({ plugin }: { plugin: PluginInfo }) {
   );
 }
 
-/** A command: its title, where it's offered and its key; in a review, Run tries it. */
-function CommandLine({ command, canRun }: { command: PluginCommand; canRun: boolean }) {
+/** Where a command is offered, as an icon: the words are its name. */
+const PLACES: Record<PluginCommand["when"], { icon: ReactNode; says: string }> = {
+  review: { icon: <GitPullRequest width={14} height={14} />, says: "In a review" },
+  global: { icon: <AppWindow width={14} height={14} />, says: "Anywhere" },
+};
+
+/**
+ * A command as the palette lists it: where it is offered, the plugin's name and its title, and its
+ * key. In a review, Run tries it from here.
+ */
+function CommandLine({ plugin, command }: { plugin: PluginInfo; command: PluginCommand }) {
   const plugins = useService(IPluginsService);
+  const place = PLACES[command.when];
   return (
-    <div data-row className="flex min-h-10 items-center gap-3 px-2">
-      <span className="min-w-0 flex-1 truncate text-body text-ink">{command.title}</span>
-      <span className="shrink-0 text-caption text-ink-3">{WHERE[command.when]}</span>
-      <CommandKey id={command.id} keys={command.keys} />
-      {pageReview && canRun ? (
-        <Button size="sm" tone="ghost" aria-label={`Run ${command.title}`} onClick={() => plugins.run(command.id)}>
+    <li className="group/cmd flex h-9 items-center gap-2.5 px-3 hover:bg-hover">
+      <Tooltip label={`Offered ${place.says.toLowerCase()}`} side="top">
+        <span role="img" aria-label={place.says} className="flex shrink-0 text-ink-3">
+          {place.icon}
+        </span>
+      </Tooltip>
+      <span className="min-w-0 flex-1 truncate text-body">
+        <span className="text-ink-3">{plugin.label}: </span>
+        <span className="text-ink">{command.title}</span>
+      </span>
+      {pageReview && plugin.state === "on" ? (
+        <Button
+          size="sm"
+          tone="ghost"
+          aria-label={`Run ${command.title}`}
+          className="opacity-0 group-focus-within/cmd:opacity-100 group-hover/cmd:opacity-100"
+          onClick={() => plugins.run(command.id)}
+        >
           Run
         </Button>
       ) : null}
-    </div>
+      <CommandKey id={command.id} keys={command.keys} />
+    </li>
   );
 }
 
