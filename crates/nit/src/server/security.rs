@@ -174,6 +174,9 @@ impl Scans {
     }
 }
 
+/// How long a scanner runs before nit's log says it is still running.
+const SLOW: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// How long a co-review waits for the scanners before going on without them: a scan takes about
 /// a second, a first one that fetches a database much longer.
 const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -406,34 +409,7 @@ async fn finish(
             continue;
         }
         let (root, changed) = (root.clone(), Arc::clone(&changed));
-        set.spawn(async move {
-            let started = Instant::now();
-            let scope = sarif::Scope {
-                scanner: &p.run.id,
-                name: &p.run.name,
-                root: &root,
-                changed: &changed,
-                everything,
-                lowest,
-            };
-            let read = sarif::run(&root, &p.run.name, &p.command, p.nothing_to_scan)
-                .await
-                .and_then(|out| sarif::read(&out, &scope));
-            let mut run = p.run.clone();
-            run.took_ms = Some(took(started));
-            Outcome::Ran(vec![match read {
-                Ok((found, outside)) => {
-                    run.state = ScannerState::Done;
-                    run.found = found.len();
-                    (run, found, outside)
-                }
-                Err(e) => {
-                    run.state = ScannerState::Failed;
-                    run.error = Some(e);
-                    (run, vec![], 0)
-                }
-            }])
-        });
+        set.spawn(async move { run_scanner(&p, &root, &changed, (lowest, everything)).await });
     }
     if github {
         let (page, changed) = (page.clone(), Arc::clone(&changed));
@@ -455,7 +431,22 @@ async fn finish(
         });
     }
     let mut found: BTreeMap<String, (Vec<SecurityFinding>, usize)> = BTreeMap::new();
-    while let Some(done) = set.join_next().await {
+    // A scanner still running long after the others usually ends: said once in nit's log, by name.
+    let slow = tokio::time::sleep(SLOW);
+    tokio::pin!(slow);
+    let mut said_slow = false;
+    loop {
+        let done = tokio::select! {
+            done = set.join_next() => match done {
+                Some(done) => done,
+                None => break,
+            },
+            () = &mut slow, if !said_slow => {
+                said_slow = true;
+                say_slow(&scan);
+                continue;
+            }
+        };
         match done {
             Ok(Outcome::Ran(runs)) => {
                 for (run, findings, outside) in runs {
@@ -468,7 +459,8 @@ async fn finish(
             Ok(Outcome::NoPullRequest) => {
                 scan.scanners.retain(|r| r.source != ScannerSource::Github);
             }
-            Err(_) => {}
+            // Its run is marked as stopped without a word below; the log says how it stopped.
+            Err(e) => nit_app::term::warn(&format!("Security: a scanner's task ended: {e}")),
         }
         if !set.is_empty() {
             gather(&mut scan, &found);
@@ -489,6 +481,56 @@ async fn finish(
     let Some(s) = page.upgrade() else { return };
     s.security.lock().running = None;
     s.security.update(&s, scan);
+}
+
+/// One scanner of a scan, run in `root`: its run as it ended, with what it found.
+async fn run_scanner(
+    p: &Plan,
+    root: &Path,
+    changed: &BTreeSet<String>,
+    (lowest, everything): (SecurityLevel, bool),
+) -> Outcome {
+    let started = Instant::now();
+    let scope = sarif::Scope {
+        scanner: &p.run.id,
+        name: &p.run.name,
+        root,
+        changed,
+        everything,
+        lowest,
+    };
+    let read = sarif::run(root, &p.run.name, &p.command, p.nothing_to_scan)
+        .await
+        .and_then(|out| sarif::read(&out, &scope));
+    let mut run = p.run.clone();
+    run.took_ms = Some(took(started));
+    Outcome::Ran(vec![match read {
+        Ok((found, outside)) => {
+            run.state = ScannerState::Done;
+            run.found = found.len();
+            (run, found, outside)
+        }
+        Err(e) => {
+            run.state = ScannerState::Failed;
+            run.error = Some(e);
+            (run, vec![], 0)
+        }
+    }])
+}
+
+/// Names in nit's log the scanners of `scan` still running after [`SLOW`].
+fn say_slow(scan: &SecurityScan) {
+    let still: Vec<&str> = scan
+        .scanners
+        .iter()
+        .filter(|r| r.state == ScannerState::Running)
+        .map(|r| r.name.as_str())
+        .collect();
+    nit_app::term::warn(&format!(
+        "Security: {} still running after {} s",
+        still.join(", "),
+        SLOW.as_secs()
+    ));
 }
 
 fn took(started: Instant) -> u64 {
