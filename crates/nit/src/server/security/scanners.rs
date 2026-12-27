@@ -22,8 +22,9 @@ pub(crate) struct Known {
     pub program: &'static str,
     /// What it looks for, in a few words.
     pub about: &'static str,
-    /// The command that installs it.
-    pub install: &'static str,
+    /// The command that installs it on this system; none where it has no one command, and its
+    /// guide says how.
+    pub install: Option<&'static str>,
     /// Where its own install guide is.
     pub link: &'static str,
     /// Its arguments, for the settings and the checkout: it prints SARIF on its output.
@@ -39,8 +40,12 @@ pub(crate) const KNOWN: &[Known] = &[
         name: "Trivy",
         program: "trivy",
         about: "Vulnerable dependencies, secrets and misconfigurations. Your trivy.yaml and .trivyignore apply.",
-        install: "brew install trivy",
-        link: "https://trivy.dev/latest/getting-started/installation/",
+        install: if cfg!(target_os = "macos") {
+            Some("brew install trivy")
+        } else {
+            Some("curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin")
+        },
+        link: "https://trivy.dev/docs/latest/getting-started/installation/",
         args: trivy_args,
         nothing_to_scan: &[],
     },
@@ -49,7 +54,11 @@ pub(crate) const KNOWN: &[Known] = &[
         name: "Semgrep",
         program: "semgrep",
         about: "Insecure code, by your .semgrep.yml or Semgrep's default rules.",
-        install: "brew install semgrep",
+        install: if cfg!(target_os = "macos") {
+            Some("brew install semgrep")
+        } else {
+            Some("pipx install semgrep")
+        },
         link: "https://semgrep.dev/docs/getting-started/quickstart",
         args: semgrep_args,
         nothing_to_scan: &[],
@@ -59,7 +68,11 @@ pub(crate) const KNOWN: &[Known] = &[
         name: "OSV-Scanner",
         program: "osv-scanner",
         about: "Dependencies with known vulnerabilities, from your lockfiles.",
-        install: "brew install osv-scanner",
+        install: if cfg!(target_os = "macos") {
+            Some("brew install osv-scanner")
+        } else {
+            Some("go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest")
+        },
         link: "https://google.github.io/osv-scanner/installation/",
         args: osv_args,
         // No lockfile to read.
@@ -70,7 +83,11 @@ pub(crate) const KNOWN: &[Known] = &[
         name: "Gitleaks",
         program: "gitleaks",
         about: "Secrets in the code. Your .gitleaks.toml and .gitleaksignore apply.",
-        install: "brew install gitleaks",
+        install: if cfg!(target_os = "macos") {
+            Some("brew install gitleaks")
+        } else {
+            None
+        },
         link: "https://github.com/gitleaks/gitleaks#installing",
         args: gitleaks_args,
         nothing_to_scan: &[],
@@ -80,7 +97,11 @@ pub(crate) const KNOWN: &[Known] = &[
         name: "Grype",
         program: "grype",
         about: "Dependencies with known vulnerabilities.",
-        install: "brew install grype",
+        install: if cfg!(target_os = "macos") {
+            Some("brew install grype")
+        } else {
+            Some("curl -sSfL https://get.anchore.io/grype | sudo sh -s -- -b /usr/local/bin")
+        },
         link: "https://github.com/anchore/grype#installation",
         args: grype_args,
         nothing_to_scan: &[],
@@ -90,7 +111,7 @@ pub(crate) const KNOWN: &[Known] = &[
         name: "Snyk",
         program: "snyk",
         about: "Dependencies with known vulnerabilities, by your Snyk account.",
-        install: "npm install -g snyk",
+        install: Some("npm install -g snyk"),
         link: "https://docs.snyk.io/snyk-cli/install-or-update-the-snyk-cli",
         args: snyk_args,
         nothing_to_scan: &[],

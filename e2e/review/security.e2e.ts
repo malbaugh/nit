@@ -161,10 +161,15 @@ test("with no scanner installed nothing shows until you ask, then Settings shows
   await none.getByRole("button", { name: "Open Settings" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await expect(settings.getByRole("heading", { level: 2, name: "Security" })).toBeVisible();
-  await expect(settings.getByText("brew install trivy")).toBeVisible();
+  // Homebrew's on a Mac; Trivy's own script elsewhere, where Homebrew is rare.
+  const install =
+    process.platform === "darwin"
+      ? "brew install trivy"
+      : "curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin";
+  await expect(settings.getByText(install)).toBeVisible();
   await expect(settings.getByRole("link", { name: "Trivy's install guide" })).toHaveAttribute(
     "href",
-    "https://trivy.dev/latest/getting-started/installation/",
+    "https://trivy.dev/docs/latest/getting-started/installation/",
   );
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: /^Security/ })).toBeHidden();

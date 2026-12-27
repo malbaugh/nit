@@ -150,6 +150,16 @@ fn scratch(server: &str, root: &Path) -> PathBuf {
         .join(format!("{server}-{:016x}", h.finish()))
 }
 
+/// How to get jdtls, and the command nit runs for it: Homebrew's on a Mac, none elsewhere.
+const JDTLS_INSTALL: (&str, &str) = if cfg!(target_os = "macos") {
+    (
+        "Install jdtls: brew install jdtls (it needs Java 21 or newer).",
+        "brew install jdtls",
+    )
+} else {
+    ("Install jdtls: a release from download.eclipse.org/jdtls/milestones (it needs Java 21 or newer).", "")
+};
+
 /// Java: Eclipse JDT LS (`jdtls`), its workspace kept outside the checkout. Maven and Gradle
 /// imports are off, since importing a Gradle build runs it; sources are read as they are.
 #[must_use]
@@ -157,8 +167,8 @@ pub(crate) fn java() -> Adapter {
     Adapter {
         id: "java",
         name: "Java",
-        install: "Install jdtls: brew install jdtls (it needs Java 21 or newer).",
-        install_command: "brew install jdtls",
+        install: JDTLS_INSTALL.0,
+        install_command: JDTLS_INSTALL.1,
         languages: &[("java", "java")],
         initialization_options: |_| {
             serde_json::json!({
@@ -175,8 +185,8 @@ pub(crate) fn java() -> Adapter {
             id: "jdtls",
             name: "jdtls",
             find: jdtls,
-            install: "Install jdtls: brew install jdtls (it needs Java 21 or newer).",
-            install_command: "brew install jdtls",
+            install: JDTLS_INSTALL.0,
+            install_command: JDTLS_INSTALL.1,
         }],
         choice: "jdtls, from your PATH.",
         chosen: None,
@@ -343,6 +353,19 @@ pub(super) fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_default(PathBuf::from)
 }
 
+/// How to get zls, and the command nit runs for it: Homebrew's on a Mac, none elsewhere.
+const ZLS_INSTALL: (&str, &str) = if cfg!(target_os = "macos") {
+    (
+        "Install zls: brew install zls, or a release from github.com/zigtools/zls",
+        "brew install zls",
+    )
+} else {
+    (
+        "Install zls: a release from zigtools.org/zls/install, the one for your Zig.",
+        "",
+    )
+};
+
 /// Zig: zls, from `PATH`. It reads the project's packages by running its `build.zig`, a program
 /// the branch under review writes, so turning it on says so; building on save stays off.
 #[must_use]
@@ -350,8 +373,8 @@ pub fn zig() -> Adapter {
     Adapter {
         id: "zig",
         name: "Zig",
-        install: "Install zls: brew install zls, or a release from github.com/zigtools/zls",
-        install_command: "brew install zls",
+        install: ZLS_INSTALL.0,
+        install_command: ZLS_INSTALL.1,
         languages: &[("zig", "zig")],
         initialization_options: |_| serde_json::json!({"enable_build_on_save": false}),
         caution: Some("zls runs this repository's build.zig to find its packages."),
@@ -361,8 +384,8 @@ pub fn zig() -> Adapter {
             id: "zls",
             name: "zls",
             find: zls,
-            install: "Install zls: brew install zls, or a release from github.com/zigtools/zls",
-            install_command: "brew install zls",
+            install: ZLS_INSTALL.0,
+            install_command: ZLS_INSTALL.1,
         }],
         choice: "zls, from your PATH.",
         chosen: None,
@@ -610,14 +633,22 @@ fn pyright(root: &Path, names: &[&str]) -> Option<Command> {
         .map(|p| command(p, &["--stdio"], "--version"))
 }
 
+/// How to get clangd, and the command nit runs for it: Homebrew's on a Mac; elsewhere your
+/// system's package, which needs your password, so nit runs none.
+const CLANGD_INSTALL: (&str, &str) = if cfg!(target_os = "macos") {
+    ("Install clangd: brew install llvm, or the Xcode command line tools. It answers best with a compile_commands.json.", "brew install llvm")
+} else {
+    ("Install clangd: your system's clangd package (sudo apt install clangd), or a release from github.com/clangd/clangd. It answers best with a compile_commands.json.", "")
+};
+
 /// C and C++: clangd, without its background index (which writes into the checkout).
 #[must_use]
 pub(crate) fn cpp() -> Adapter {
     Adapter {
         id: "cpp",
         name: "C++",
-        install: "Install clangd: brew install llvm, or the Xcode command line tools on macOS. It answers best with a compile_commands.json.",
-        install_command: "brew install llvm",
+        install: CLANGD_INSTALL.0,
+        install_command: CLANGD_INSTALL.1,
         languages: &[
             ("c", "c"),
             ("h", "cpp"),
@@ -635,8 +666,8 @@ pub(crate) fn cpp() -> Adapter {
             id: "clangd",
             name: "clangd",
             find: clangd,
-            install: "Install clangd: brew install llvm, or the Xcode command line tools on macOS. It answers best with a compile_commands.json.",
-            install_command: "brew install llvm",
+            install: CLANGD_INSTALL.0,
+            install_command: CLANGD_INSTALL.1,
         }],
         choice: "clangd, from your PATH or Homebrew's llvm.",
         chosen: None,

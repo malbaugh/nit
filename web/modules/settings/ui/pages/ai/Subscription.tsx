@@ -107,7 +107,7 @@ function Codex({ auth: codex, onCheck }: { auth: Auth; onCheck: () => void }) {
         auth={codex}
         install={
           <>
-            Install it: <Cmd>brew install codex</Cmd>
+            Install it: <Cmd>npm i -g @openai/codex</Cmd>
           </>
         }
         signIn={

@@ -241,7 +241,7 @@ fn plans(
         let mut run = run_of(k.id, k.name, ScannerSource::Nit, state);
         run.link = Some(k.link.to_owned());
         if state == ScannerState::Missing {
-            run.fix = Some(k.install.to_owned());
+            run.fix = k.install.map(str::to_owned);
         }
         let command = found.map_or_else(Vec::new, |program| {
             let mut c = vec![program.to_string_lossy().into_owned()];
@@ -629,7 +629,7 @@ pub(crate) fn listing(
             key: Some(format!("security.{}.on", k.id)),
             on: security.on(k.id),
             installed: find(k.program).is_some(),
-            install: Some(k.install.to_owned()),
+            install: k.install.map(str::to_owned),
             link: Some(k.link.to_owned()),
         })
         .collect();

@@ -239,7 +239,12 @@ fn a_scanner_on_the_path_runs_one_that_isnt_is_missing_with_its_install_and_one_
         ]
     );
     let semgrep = &planned[1].run;
-    assert_eq!(semgrep.fix.as_deref(), Some("brew install semgrep"));
+    let semgrep_install = if cfg!(target_os = "macos") {
+        "brew install semgrep"
+    } else {
+        "pipx install semgrep"
+    };
+    assert_eq!(semgrep.fix.as_deref(), Some(semgrep_install));
     assert_eq!(planned[1].command, Vec::<String>::new());
     assert_eq!(
         planned[3].command.join(" "),
@@ -328,8 +333,25 @@ fn settings_lists_each_scanner_with_its_switch_and_how_to_install_a_missing_one(
             ("github", Some("security.github"), true, true),
         ]
     );
-    assert_eq!(listed[3].install.as_deref(), Some("brew install gitleaks"));
+    // Gitleaks has no one command off a Mac: its guide says how.
+    let gitleaks_install = cfg!(target_os = "macos").then_some("brew install gitleaks");
+    assert_eq!(listed[3].install.as_deref(), gitleaks_install);
+    assert!(listed[3].link.is_some());
     assert_eq!(listed[6].about, "From your plugin acme.");
+}
+
+#[test]
+fn only_a_mac_is_told_to_install_a_scanner_with_homebrew() {
+    let brewed: Vec<&str> = scanners::KNOWN
+        .iter()
+        .filter(|k| k.install.is_some_and(|c| c.starts_with("brew ")))
+        .map(|k| k.id)
+        .collect();
+    if cfg!(target_os = "macos") {
+        assert_eq!(brewed.len(), 5);
+    } else {
+        assert_eq!(brewed, Vec::<&str>::new());
+    }
 }
 
 fn alert(path: &str, severity: SecurityLevel) -> SecurityFinding {

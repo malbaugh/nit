@@ -11,34 +11,36 @@ test("a language server that isn't installed shows its command, installs and is 
     writeFileSync(join(nit.binDir, name), `#!/bin/sh\n${script}\n`);
     chmodSync(join(nit.binDir, name), 0o755);
   };
-  await shop.open({ "a.zig": "const a = 1;\n" }, { "a.zig": "const a = 2;\n" });
+  // Go's: its command is the same on every system.
+  await shop.open({ "a.go": "package a\n" }, { "a.go": "package a\n\nvar A = 1\n" });
+  const command = "go install golang.org/x/tools/gopls@latest";
   try {
-    program("brew", 'echo "Error: No internet" >&2\nexit 1');
+    program("go", 'echo "go: no internet" >&2\nexit 1');
     await page.goto(`${nit.url}/settings?page=language-servers`);
-    const install = page.getByRole("button", { name: "Install the Zig server" });
+    const install = page.getByRole("button", { name: "Install the Go server" });
     await install.click();
-    await expect(page.getByText("brew install zls")).toBeVisible();
+    await expect(page.getByText(command)).toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).click();
-    await expect(page.getByText("brew install zls")).toBeHidden();
+    await expect(page.getByText(command)).toBeHidden();
 
     await install.click();
     await page.getByRole("button", { name: "Run it" }).click();
     // In its popover, which stays open: no toast says it again.
-    await expect(page.getByRole("alert").filter({ hasText: "No internet" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "no internet" })).toBeVisible();
     await expect(page.locator(".toast")).toHaveCount(0);
 
-    // Homebrew's part: the arguments it was given, and the program it leaves on PATH.
-    const zls = join(nit.binDir, "zls");
+    // Go's part: the arguments it was given, and the program it leaves on PATH.
+    const gopls = join(nit.binDir, "gopls");
     program(
-      "brew",
-      `[ "$*" = "install zls" ] || exit 1\nprintf '#!/bin/sh\\necho 0.15.0\\n' > '${zls}'\nchmod 755 '${zls}'`,
+      "go",
+      `[ "$*" = "install golang.org/x/tools/gopls@latest" ] || exit 1\nprintf '#!/bin/sh\\necho v0.20.0\\n' > '${gopls}'\nchmod 755 '${gopls}'`,
     );
     await page.getByRole("button", { name: "Try again" }).click();
-    await expect(page.getByRole("switch", { name: /^Zig server for this repository/ })).toBeChecked();
-    await expect(page.getByText("No internet")).toBeHidden();
+    await expect(page.getByRole("switch", { name: /^Go server for this repository/ })).toBeChecked();
+    await expect(page.getByText("no internet")).toBeHidden();
     await expect(install).toBeHidden();
   } finally {
     // The nit is shared by the worker's tests.
-    for (const name of ["brew", "zls"]) rmSync(join(nit.binDir, name), { force: true });
+    for (const name of ["go", "gopls"]) rmSync(join(nit.binDir, name), { force: true });
   }
 });
