@@ -23,12 +23,13 @@ import { Disclosure } from "./marks";
  * - 10px above and below a card's words, and 8px between the parts inside it.
  * - The words start under the mark, not beside it: they keep the card's whole width, which is
  *   what a narrow column of a split diff has least of.
- * - 720px at the widest (`MESSAGE_WIDTH`), a line length that still reads.
+ * - 720px at the widest (`MESSAGE_WIDTH`) for words that wrap, a line length that still reads. A
+ *   line's one row runs the whole width: it shortens instead of wrapping, so a cap only cuts it off.
  *
  * The head is one line that shortens instead of wrapping, and the body is the only part that wraps.
  */
 
-/** The widest anything said under a line gets. */
+/** The widest the words said under a line get, where they wrap. */
 const MESSAGE_WIDTH = "max-w-[720px]";
 
 /** Who is speaking, in the 20px every message starts with. */
@@ -162,7 +163,7 @@ export function MessageLine({
   const press = onToggle ?? onClick;
   return (
     <div className="border-y border-line-soft bg-inset text-caption">
-      <div className={`flex min-h-7 items-center gap-2 pr-3 ${MESSAGE_WIDTH}`}>
+      <div className="flex min-h-7 items-center gap-2 pr-3">
         <button
           type="button"
           aria-expanded={onToggle ? !!open : undefined}
