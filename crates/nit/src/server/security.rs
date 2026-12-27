@@ -107,8 +107,42 @@ impl Scans {
     }
 
     /// Makes `scan` the review's, keeps it once settled, and wakes whoever waits for it.
-    fn set(&self, mut scan: SecurityScan) -> SecurityScan {
+    fn set(&self, scan: SecurityScan) -> SecurityScan {
+        let scan = Self::set_in(&mut self.lock(), scan);
+        self.1.notify_waiters();
+        scan
+    }
+
+    /// Makes `scan` the review's and starts its task with `run`, in one step: the scan shown is
+    /// always the one whose task runs. Opening a review starts its scan twice at once (the
+    /// review's read and the page's ask); apart, the one shown could be the one whose task the
+    /// other stopped, saying Scanning for good. A running scan of the same key goes on, unless
+    /// `again`: `None` then.
+    fn begin(
+        &self,
+        scan: SecurityScan,
+        again: bool,
+        run: impl FnOnce(&SecurityScan) -> tokio::task::AbortHandle,
+    ) -> Option<SecurityScan> {
         let mut inner = self.lock();
+        let current = inner.now.as_ref().filter(|n| n.key == scan.key);
+        if !again && current.is_some_and(SecurityScan::running) {
+            return None;
+        }
+        if let Some(old) = inner.running.take() {
+            old.abort();
+        }
+        if scan.running() {
+            inner.running = Some(run(&scan));
+        }
+        let scan = Self::set_in(&mut inner, scan);
+        drop(inner);
+        self.1.notify_waiters();
+        Some(scan)
+    }
+
+    /// [`Self::set`] while its lock is held: numbered, kept once settled, and the review's.
+    fn set_in(inner: &mut Inner, mut scan: SecurityScan) -> SecurityScan {
         inner.seq += 1;
         scan.seq = inner.seq;
         if !scan.running() {
@@ -117,8 +151,6 @@ impl Scans {
             inner.kept.truncate(KEPT);
         }
         inner.now = Some(scan.clone());
-        drop(inner);
-        self.1.notify_waiters();
         scan
     }
 
@@ -306,26 +338,24 @@ async fn start(s: &Shared, patch: &str, again: bool, download: bool) -> String {
         findings: vec![],
         outside: 0,
     };
-    let mut inner = scans.lock();
-    if let Some(old) = inner.running.take() {
-        old.abort();
-    }
-    if scan.running() {
-        let changed: BTreeSet<String> = nit_code::patch::changed_paths(patch).into_iter().collect();
-        let page = Arc::downgrade(s);
-        let lowest = SecurityLevel::from(security.severity);
-        let task = tokio::spawn(finish(
+    let changed: BTreeSet<String> = nit_code::patch::changed_paths(patch).into_iter().collect();
+    let page = Arc::downgrade(s);
+    let lowest = SecurityLevel::from(security.severity);
+    let root = s.root.clone();
+    let begun = scans.begin(scan, again, |scan| {
+        tokio::spawn(finish(
             page,
-            s.root.clone(),
+            root,
             plans,
             changed,
             (lowest, security.everything),
             scan.clone(),
-        ));
-        inner.running = Some(task.abort_handle());
+        ))
+        .abort_handle()
+    });
+    if let Some(scan) = begun {
+        s.publish(&LiveEvent::Security { scan });
     }
-    drop(inner);
-    scans.show(s, scan);
     key
 }
 

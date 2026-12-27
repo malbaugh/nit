@@ -509,6 +509,74 @@ async fn a_scan_still_running_when_the_wait_is_up_is_given_as_it_is() {
         .is_none());
 }
 
+/// A scan's task that runs until it's stopped.
+fn forever() -> tokio::task::AbortHandle {
+    tokio::spawn(std::future::pending::<()>()).abort_handle()
+}
+
+#[tokio::test]
+async fn a_scan_started_while_its_like_runs_leaves_it_running_and_again_replaces_it() {
+    let scans = Scans::default();
+    let first = forever();
+    let shown = scans.begin(scan_of("a", ScannerState::Running), false, |_| {
+        first.clone()
+    });
+    assert!(shown.is_some());
+
+    let unused = forever();
+    let twice = scans.begin(scan_of("a", ScannerState::Running), false, |_| {
+        unused.clone()
+    });
+    assert!(twice.is_none(), "the running scan goes on");
+    tokio::task::yield_now().await;
+    assert!(!first.is_finished());
+
+    let again = forever();
+    let replaced = scans
+        .begin(scan_of("a", ScannerState::Running), true, |_| again.clone())
+        .unwrap();
+    tokio::task::yield_now().await;
+    assert!(first.is_finished(), "the scan it replaced stopped");
+    assert_eq!(scans.now().map(|n| n.seq), Some(replaced.seq));
+    unused.abort();
+    again.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scans_started_at_once_leave_shown_the_one_whose_task_runs() {
+    let scans = Arc::new(Scans::default());
+    let tasks = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let starts: Vec<_> = (0..16_i64)
+        .map(|n| {
+            let (scans, tasks) = (Arc::clone(&scans), Arc::clone(&tasks));
+            tokio::spawn(async move {
+                let mut scan = scan_of("a", ScannerState::Running);
+                scan.started_at = n;
+                scans.begin(scan, true, |scan| {
+                    let task = forever();
+                    tasks.lock().unwrap().push((scan.started_at, task.clone()));
+                    task
+                });
+            })
+        })
+        .collect();
+    for start in starts {
+        start.await.unwrap();
+    }
+    tokio::task::yield_now().await;
+    let tasks = std::mem::take(&mut *tasks.lock().unwrap());
+    let running: Vec<i64> = tasks
+        .iter()
+        .filter(|(_, t)| !t.is_finished())
+        .map(|(at, _)| *at)
+        .collect();
+    assert_eq!(running.len(), 1, "one scan runs");
+    assert_eq!(scans.now().map(|n| n.started_at), running.first().copied());
+    for (_, task) in tasks {
+        task.abort();
+    }
+}
+
 #[test]
 fn a_settled_scan_is_kept_by_its_key_and_a_running_one_isnt() {
     let scans = Scans::default();
