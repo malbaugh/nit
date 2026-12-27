@@ -1,7 +1,7 @@
 // The pictures of nit on its website and in its docs, taken from a debug build in a browser of
 // their own. Run it again after the UI changes:
 //   mise run build:ui && cargo build -p nit
-//   bun scripts/shots/shots.ts [name…]   all of them, or the ones named, into docs/public/shots
+//   bun scripts/shots/shots.ts [name…]   all of them, or the ones named, into docs/public (shots/, or a scene's own `out`)
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -13,7 +13,8 @@ import { type Nit, type Repo, startNit } from "../../e2e/nit.ts";
 import { SHOTS } from "./scenes.ts";
 import { CHANGES, type Change, cloneNit } from "./repo.ts";
 
-export const OUT = join(import.meta.dir, "../../docs/public/shots");
+const PUBLIC = join(import.meta.dir, "../../docs/public");
+export const OUT = join(PUBLIC, "shots");
 
 export type Size = { width: number; height: number };
 export const SIZE: Size = { width: 1160, height: 680 };
@@ -76,8 +77,13 @@ export class Stage {
   }
 }
 
-/** Writes what the page shows as the picture `name`. */
-async function write(page: Page, name: string) {
+/** Writes what the page shows as the picture `name`: a WebP in shots/, or the PNG at `out` under docs/public. */
+async function write(page: Page, name: string, out?: string) {
+  if (out) {
+    await page.screenshot({ path: join(PUBLIC, out), animations: "disabled", caret: "initial" });
+    console.log(`${name}: ${Math.round(statSync(join(PUBLIC, out)).size / 1024)} KB`);
+    return;
+  }
   const png = join(tmpdir(), `nit-shot-${name}.png`);
   const webp = join(OUT, `${name}.webp`);
   await page.screenshot({ path: png, animations: "disabled", caret: "initial" });
@@ -86,15 +92,15 @@ async function write(page: Page, name: string) {
   console.log(`${name}: ${Math.round(statSync(webp).size / 1024)} KB`);
 }
 
-type Setup = { isSplit?: boolean; context: BrowserContextOptions };
+type Setup = { isSplit?: boolean; theme?: string; context: BrowserContextOptions };
 
-/** Runs `run` on a nit of its own, in Night Owl like the site, and clears up after it. */
+/** Runs `run` on a nit of its own, in Night Owl like the site unless given another dark theme, and clears up after it. */
 export async function onStage(browser: Browser, name: string, setup: Setup, run: (stage: Stage) => Promise<Repo>) {
   const github = await startGitHub();
   const nit = await startNit(github.url);
   const config = join(nit.configDir, "config.toml");
   const text = await Bun.file(config).text();
-  const themed = text.replace("[appearance]\n", '[appearance]\ntheme = "dark"\ndark-theme = "night-owl"\n');
+  const themed = text.replace("[appearance]\n", `[appearance]\ntheme = "dark"\ndark-theme = "${setup.theme ?? "night-owl"}"\n`);
   writeFileSync(config, `${themed}[diff]\nlayout = "${setup.isSplit ? "split" : "unified"}"\n`);
   const context = await browser.newContext({ colorScheme: "dark", ...setup.context });
   context.setDefaultTimeout(8000);
@@ -120,9 +126,9 @@ export async function onStage(browser: Browser, name: string, setup: Setup, run:
 function take(browser: Browser, name: string) {
   const scene = SHOTS[name];
   const context = { viewport: scene.size ?? SIZE, deviceScaleFactor: 2, reducedMotion: "reduce" as const };
-  return onStage(browser, name, { isSplit: scene.isSplit, context }, async (stage) => {
+  return onStage(browser, name, { isSplit: scene.isSplit, theme: scene.theme, context }, async (stage) => {
     const repo = await scene.run(stage);
-    await write(stage.page, name);
+    await write(stage.page, name, scene.out);
     return repo;
   });
 }

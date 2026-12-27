@@ -4,9 +4,30 @@ import type { Repo } from "../../e2e/nit.ts";
 import { CHANGES } from "./repo.ts";
 import type { Size, Stage } from "./shots.ts";
 
-type Scene = { size?: Size; isSplit?: boolean; run(stage: Stage): Promise<Repo> };
+type Scene = {
+  size?: Size;
+  isSplit?: boolean;
+  /** A dark theme's id, for a picture that isn't on the site. */
+  theme?: string;
+  /** Where under docs/public it goes, for a picture that isn't one of the site's. */
+  out?: string;
+  run(stage: Stage): Promise<Repo>;
+};
 
 export const SHOTS: Record<string, Scene> = {
+  /** The README's picture: a pull request in the theme nit starts with. */
+  hero: {
+    size: { width: 1440, height: 900 },
+    isSplit: true,
+    theme: "zinc-dark",
+    out: "media/hero.png",
+    async run(s) {
+      const repo = await s.open(CHANGES.pull6);
+      await s.file("adapters.rs");
+      return repo;
+    },
+  },
+
   review: {
     size: { width: 1400, height: 780 },
     isSplit: true,

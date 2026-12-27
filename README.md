@@ -4,7 +4,7 @@
 
 <p align="center">Code review for power users.<br><a href="https://nit.sidwebworks.com">Website</a> · <a href="https://nit.sidwebworks.com/docs/">Docs</a></p>
 
-![nit reviewing a pull request: the files in reading order beside a side-by-side diff](docs/public/media/hero.png)
+![nit reviewing a pull request: the changed files beside a side-by-side diff](docs/public/media/hero.png)
 
 ## Install
 
