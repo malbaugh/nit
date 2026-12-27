@@ -10,6 +10,8 @@ test("a review whose folder is gone opens in nit's window, which says why under 
   const address = page.url();
   // Read again only once nit has forgotten it: a review it still has open is drawn as it was.
   rmSync(gone.dir, { recursive: true, force: true });
+  // Left first: an open review reloads itself when its nit goes, which would race the next page.
+  await page.goto("about:blank");
   nit.restart();
   await shop.review(shop.repo({ "b.ts": "a\n" }, { "b.ts": "b\n" }));
 
