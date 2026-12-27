@@ -13,7 +13,6 @@ import {
 } from "~/modules/pull-request/ui/ReviewSubmit";
 import { baseName, otherThanPullRequest, UNCOMMITTED } from "~/modules/review/base";
 import { INavigationService } from "~/modules/review/navigation-service";
-import { StaleBar } from "~/modules/review/ui/StaleBar";
 import { SettingsButton } from "~/modules/settings/ui/SettingsEntry";
 import { pageReview } from "~/shared/server/api";
 import { commitsQuery, waitingQuery } from "~/shared/server/query";
@@ -56,7 +55,6 @@ export function TitleBar() {
         <Pages />
       </span>
       <span className="flex-1" />
-      <StaleBar />
       <button
         type="button"
         onClick={() => setState({ palette: "all" })}

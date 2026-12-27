@@ -5,10 +5,15 @@ import { Spinner } from "./marks";
 import { Tooltip, useHintKey } from "./Tooltip";
 import { usePending } from "./use-work";
 
-/** Each tone at rest, and what it does under the pointer. `primary` is the thing to do here: one at a time, green in every theme. */
+/**
+ * Each tone at rest, and what it does under the pointer. `primary` is the thing to do here: one at
+ * a time, green in every theme. `wait` is what is waiting on you, like Refresh once the code changed:
+ * amber.
+ */
 const TONES = {
   secondary: ["bg-surface text-ink shadow-raised", "hover:wash-hover active:wash-pressed"],
   primary: ["bg-go text-on-go focus-visible:outline-offset-1", "hover:bg-go-hover"],
+  wait: ["bg-wait text-on-wait focus-visible:outline-offset-1", "hover:bg-wait-hover"],
   ghost: ["text-ink-2", "hover:bg-hover hover:text-ink active:bg-pressed"],
 };
 /** Off, yet still found by the pointer and the Tab key: the look every disabled button has (base.css). */
@@ -18,6 +23,7 @@ const SIZES = { md: "h-7 px-2.5 text-body", sm: "h-6 px-2 text-caption" };
 const SPIN = {
   secondary: "",
   primary: "border-on-go/30 border-t-on-go",
+  wait: "border-on-wait/30 border-t-on-wait",
   ghost: "",
 };
 
@@ -114,6 +120,7 @@ export function ButtonKey({
 }
 const KEY_TONES = {
   primary: "text-on-go/80",
+  wait: "text-on-wait/70",
   ghost: "text-ink-3",
 };
 

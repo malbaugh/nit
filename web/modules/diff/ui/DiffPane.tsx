@@ -8,7 +8,6 @@ import { stats, withoutMarks, withTokenDiff } from "~/modules/review/lines";
 import { enclosingSymbolsOf } from "~/modules/review/navigation-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
 import { FocusBar } from "~/modules/review/ui/Focus";
-import { StaleBar } from "~/modules/review/ui/StaleBar";
 import { IViewedService } from "~/modules/review/viewed-service";
 import { useOutline } from "~/modules/symbols/outline-model";
 import { basename } from "~/shared/lib/words";
@@ -220,8 +219,6 @@ function DiffHeader({
     >
       <FileName file={file} isLineless={isLineless} />
       <HeaderOwners path={file.name} />
-      {/* The title bar has it, and focus mode has no title bar. */}
-      {focus ? <StaleBar /> : null}
 
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {/* Not after the path: the name of what the cursor is in ends it, and changes as you move. */}

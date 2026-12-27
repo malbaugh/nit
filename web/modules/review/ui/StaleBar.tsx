@@ -12,8 +12,9 @@ import { changeText } from "../live";
 import { IReviewService } from "../review-service";
 
 /**
- * The code changed underneath the review: a bar in the middle of the top bar says so. It takes its
- * place in the row, so the path beside it shortens and nothing is covered.
+ * The code changed underneath the review: a strip across the window under the title bar says so,
+ * what changed on the left and what to do at its right end. It pushes the panes down rather than
+ * covering any of them, and in focus mode it is the window's top edge.
  *
  * Nothing is swapped in while you read, with one exception: what your coding agent changed for a
  * comment comes in with its answer, or the answer would sit over the code it says it fixed. That
@@ -31,10 +32,11 @@ export function StaleBar() {
   return null;
 }
 
-/** Its auto margin and the one on the controls after it share the free room: it sits between. */
-const Bar = ({ children }: { children: ReactNode }) => (
-  <output className="ml-auto flex h-7 shrink-0 items-center gap-2.5 rounded-control bg-surface pr-0.5 pl-2.5 whitespace-nowrap shadow-raised">
-    {children}
+/** The strip: what changed, then its actions at the right end. */
+const Bar = ({ children, actions }: { children: ReactNode; actions: ReactNode }) => (
+  <output className="flex h-8 shrink-0 items-center gap-3 bg-surface pr-1.5 pl-3 whitespace-nowrap shadow-hairline-b">
+    <span className="flex min-w-0 flex-1 items-center gap-2 text-body">{children}</span>
+    <span className="flex shrink-0 items-center gap-1">{actions}</span>
   </output>
 );
 
@@ -45,16 +47,17 @@ function OutOfDate() {
   const stale = useStore((s) => s.stale);
   if (!stale) return null;
   return (
-    <Bar>
-      <span className="flex items-center gap-2 text-body @max-2xl/pane:hidden">
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-orange" />
-        <span className="font-medium text-ink">Out of date</span>
-        <span className="text-ink-2 @max-4xl/pane:hidden">{changeText(stale)}</span>
-      </span>
-      <Button tone="primary" size="sm" className="rounded-chip" onClick={() => review.refreshFromCode()}>
-        <Refresh width={14} height={14} />
-        Refresh <ButtonKey tone="primary" action="reload" />
-      </Button>
+    <Bar
+      actions={
+        <Button tone="wait" size="sm" onClick={() => review.refreshFromCode()}>
+          <Refresh width={14} height={14} />
+          Refresh <ButtonKey tone="wait" action="reload" />
+        </Button>
+      }
+    >
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-orange" />
+      <span className="shrink-0 font-medium text-ink">Out of date</span>
+      <span className="min-w-0 truncate text-ink-2">{changeText(stale)}</span>
     </Bar>
   );
 }
@@ -65,30 +68,36 @@ function AgentWorking() {
   const files = useStore((s) => s.stale?.agent);
   if (!files?.length) return null;
   return (
-    <Tooltip label="Comes in when it answers. Press to see it now.">
-      <button
-        type="button"
-        aria-label="Your agent is editing. See it now."
-        onClick={() => void review.refreshFromCode()}
-        className="ml-auto flex h-7 shrink-0 items-center gap-2 rounded-control px-2.5 text-body whitespace-nowrap text-ink-2 hover:bg-hover hover:text-ink"
-      >
-        <Agent />
-        <Shimmer className="@max-2xl/pane:hidden">
-          Agent editing {files.length === 1 ? basename(files[0]) : `${files.length} files`}
-        </Shimmer>
-      </button>
-    </Tooltip>
+    <Bar
+      actions={
+        <Tooltip label="Comes in when it answers. See what it has so far now.">
+          <Button
+            tone="ghost"
+            size="sm"
+            aria-label="Your agent is editing. See it now."
+            onClick={() => void review.refreshFromCode()}
+          >
+            See it now
+          </Button>
+        </Tooltip>
+      }
+    >
+      <Agent />
+      <Shimmer className="min-w-0 truncate text-ink-2">
+        Agent editing {files.length === 1 ? basename(files[0]) : `${files.length} files`}
+      </Shimmer>
+    </Bar>
   );
 }
 
 function AgentChangedFiles() {
   const count = useStore((s) => newsPaths(s).length);
   return (
-    <span className="flex items-center gap-2 text-body text-ink-2">
+    <>
       <Agent />
-      <span className="@max-3xl/pane:hidden">Agent changed</span>
-      <span className="-ml-0.5 font-medium text-ink tabular-nums @max-3xl/pane:ml-0">{counted(count, "file")}</span>
-    </span>
+      <span className="text-ink-2">Agent changed</span>
+      <span className="-ml-0.5 font-medium text-ink tabular-nums">{counted(count, "file")}</span>
+    </>
   );
 }
 
@@ -96,13 +105,16 @@ function AgentChangedFiles() {
 function AgentWaits() {
   const agent = useService(IAgentService);
   return (
-    <Bar>
+    <Bar
+      actions={
+        <Tooltip label="Comes in when you're done writing. Update now if you'd rather see it first.">
+          <Button tone="ghost" size="sm" onClick={() => agent.bringIn()}>
+            Update
+          </Button>
+        </Tooltip>
+      }
+    >
       <AgentChangedFiles />
-      <Tooltip label="Comes in when you're done writing. Update now if you'd rather see it first.">
-        <Button tone="ghost" size="sm" onClick={() => agent.bringIn()}>
-          Update
-        </Button>
-      </Tooltip>
     </Bar>
   );
 }
@@ -112,16 +124,19 @@ function AgentChanged() {
   // With a thread in focus R replies to it.
   const taken = useStore(isReplyKey);
   return (
-    <Bar>
+    <Bar
+      actions={
+        <>
+          <Button tone="ghost" size="sm" onClick={() => agent.showAnswers()}>
+            Show {taken ? null : <ButtonKey action="agent-news" />}
+          </Button>
+          <IconButton label="Dismiss" size="sm" onClick={() => agent.dismissNews()}>
+            <Xmark />
+          </IconButton>
+        </>
+      }
+    >
       <AgentChangedFiles />
-      <span className="flex items-center">
-        <Button tone="ghost" size="sm" onClick={() => agent.showAnswers()}>
-          Show {taken ? null : <ButtonKey action="agent-news" />}
-        </Button>
-        <IconButton label="Dismiss" size="sm" onClick={() => agent.dismissNews()}>
-          <Xmark />
-        </IconButton>
-      </span>
     </Bar>
   );
 }

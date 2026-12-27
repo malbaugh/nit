@@ -59,6 +59,10 @@
   --go: oklch(0.546 0.147 146.3);
   --go-hover: oklch(0.576 0.154 146);
   --on-go: oklch(1 0 0);
+  /* The button for what is waiting on you (Refresh, once the code changed): amber, dark text on it. */
+  --wait: oklch(0.8 0.155 75);
+  --wait-hover: oklch(0.84 0.15 78);
+  --on-wait: oklch(0.24 0.04 60);
   /* Symbol kinds in the outline (Outline.tsx): legible on the panel, whatever the theme (the theme
      service picks them per theme from its symbol-icon, git and terminal colours). */
   --symbol-function: oklch(0.78 0.12 300);
@@ -133,6 +137,8 @@
   --green: oklch(0.555 0.145 150.883);
   --go: oklch(0.552 0.145 148.2);
   --go-hover: oklch(0.531 0.14 148.2);
+  --wait: oklch(0.79 0.16 75);
+  --wait-hover: oklch(0.75 0.16 72);
   --orange: oklch(0.59 0.15 50);
   --red: oklch(0.59 0.195 23.042);
   --blue: oklch(0.58 0.2 254.947);
@@ -258,6 +264,9 @@
   --color-go: var(--go);
   --color-go-hover: var(--go-hover);
   --color-on-go: var(--on-go);
+  --color-wait: var(--wait);
+  --color-wait-hover: var(--wait-hover);
+  --color-on-wait: var(--on-wait);
   --color-tooltip: var(--tooltip-bg);
   --color-tooltip-fg: var(--tooltip-fg);
 
