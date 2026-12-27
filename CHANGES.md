@@ -2,9 +2,7 @@
 
 What each release brings, newest first. nit shows it after it updates, and before, for the release it offers. A release adds its section here with its version bump; the release takes its notes from it.
 
-## 1.19.1
-
-If you run nit on Linux, update to this one.
+## 1.20.0
 
 - Settings → Languages is now Language servers. Each language's Settings opens it in a drawer, where you choose the server that answers for it: nit's choice, another one nit knows, or your own. Back to nit's choice puts it back. Want `tsrs` instead of `tsc` for TypeScript? Choose it there.
 - Add your own server from a language's drawer, with its command, its file types and its options. nit says what's wrong with it before you save, and you can edit or remove it later.
@@ -39,12 +37,17 @@ If you run nit on Linux, update to this one.
 - Fix: a co-review could propose what a comment on the pull request already said on those lines. It is told what's been said there, and leaves those lines alone.
 - Fix: a security scanner that failed showed only the last line it printed, often not why, and offered to install it. It shows its last few lines, and no Install.
 - `nit --attach` comes back after your terminal restarts, in a terminal that supports the Program Resume Protocol, once you trust nit there. Leave with q and it doesn't.
+- Fix: a comment on lines could land on another line when the pull request moved and nit couldn't fetch its new commit. Now it isn't sent: it stays pending, saying why, with Fetch and try again. File comments and replies still post.
+- Fix: a co-review with an Agent Client Protocol agent no longer stops when the agent asks to run a command. nit says no, and the agent goes on with the review.
+
+## 1.19.1
+
+If you run nit on Linux, update to this one.
+
 - Fix: on Ubuntu 24.04, stopping an AI agent or a language server could close every program you had open, or leave the agent running. It now stops only what nit started.
 - Fix: on Linux, nit could keep a processor busy for as long as a review was open.
-- Fix: a comment on lines could land on another line when the pull request moved and nit couldn't fetch its new commit. Now it isn't sent: it stays pending, saying why, with Fetch and try again. File comments and replies still post.
 - Fix: two nits started at the same moment on a new machine no longer fail with "database is locked".
 - Fix: going through a co-review's comments no longer stops on a file the review doesn't show any more. The comment comes back if its file does.
-- Fix: a co-review with an Agent Client Protocol agent no longer stops when the agent asks to run a command. nit says no, and the agent goes on with the review.
 
 ## 1.19.0
 
