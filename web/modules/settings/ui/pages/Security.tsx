@@ -96,12 +96,18 @@ function ScannerRow({ scanner: s, after }: { scanner: ScannerSetting; after: () 
       label={s.name}
       doc={s.about}
       find={find}
-      hint={s.install ? "Not installed. Run this, then check again." : "Its command isn't on your PATH."}
+      hint={
+        s.install
+          ? "Not installed. Run this, then check again."
+          : s.link
+            ? "Not installed. Its guide says how."
+            : "Its command isn't on your PATH."
+      }
       wide={!!s.install}
     >
-      {s.install ? (
+      {s.install || s.link ? (
         <div className="flex items-center gap-1">
-          <CopyCommand command={s.install} />
+          {s.install ? <CopyCommand command={s.install} /> : null}
           {s.link ? (
             <a
               href={s.link}
@@ -110,6 +116,7 @@ function ScannerRow({ scanner: s, after }: { scanner: ScannerSetting; after: () 
               aria-label={`${s.name}'s install guide`}
               className={buttonLook("ghost", "sm")}
             >
+              {s.install ? null : "Install guide"}
               <OpenNewWindow width={12} height={12} />
             </a>
           ) : null}
