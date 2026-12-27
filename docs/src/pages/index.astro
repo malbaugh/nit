@@ -86,7 +86,7 @@ const TABLE: { group: string; rows: [string, boolean | string, boolean | string]
 			["Search every file in the repository", true, true],
 			["Reformatting, moved code and generated files set aside", true, true],
 			["Only what's new since you last viewed a file", true, true],
-			["Types on hover from your own language server", true, true],
+			["Types on hover from the language server you choose", true, true],
 		],
 	},
 	{
@@ -94,6 +94,7 @@ const TABLE: { group: string; rows: [string, boolean | string, boolean | string]
 		rows: [
 			["Comments and suggested changes, posted as one review", true, true],
 			["Checks and the lines CI flagged, beside the code", true, true],
+			["Security scanners and GitHub's alerts, under the lines", true, true],
 			["Merge conflicts resolved side by side", true, true],
 			["Every pull request waiting for you, in one queue", true, true],
 		],
@@ -142,17 +143,20 @@ const MORE: { id: string; title: string; body: string; keys?: string[] }[] = [
 	{ id: "compare", title: "Compare with any branch", keys: ["g", "b"], body: "Another branch, a commit, or what you haven't committed yet." },
 	{ id: "changed-words", title: "Changed words marked", body: "The words that changed are marked, and lines that only moved or reformatted are set aside." },
 	{ id: "removed-lines", title: "Definitions on removed lines", body: "Go to definition works on red lines, so you can see what the deleted code called." },
-	{ id: "types", title: "Types on hover", body: "Turn on a language server for types, implementations and callers." },
+	{ id: "types", title: "Any language server", body: "Types on hover, implementations and callers. Choose the server for each language, or add your own, with linters beside it." },
 	{ id: "take-back", title: "Take a change back", keys: ["⌘", "⌫"], body: "Puts the base's lines back in your working tree. A toast undoes it." },
 	{ id: "images", title: "Image diffs", body: "Changed pictures show side by side, with the pixels that differ marked." },
 	{ id: "open-from-github", title: "Open from GitHub", body: "An Open in nit bookmark and nit:// links open a pull request in one click." },
 	{ id: "gitlab", title: "GitLab and Gitea", body: "No GitHub sign-in? nit opens a pull request with git alone." },
 	{ id: "editor", title: "Your editor and themes", keys: ["o"], body: "Open the line in your editor. Any Shiki theme, one for light and one for dark." },
+	{ id: "security", title: "Security scanners", body: "Trivy, Semgrep, Gitleaks and the others you have installed scan each review. What they find shows under the lines." },
+	{ id: "github-alerts", title: "GitHub's security alerts", body: "Dependabot and code scanning alerts for the changed files, beside what your own scanners find." },
+	{ id: "plugins", title: "Plugins", body: "Add commands, keys and security scanners of your own. Settings shows each one's log and turns it on or off." },
 ];
 
 // nit Pro, a block each.
 const PRO: { id: string; title: string; body: string; keys?: string[] }[] = [
-	{ id: "co-review", title: "Co-review", body: "Three reviewers read every part of the change: one for what can fail, one for data and concurrency, one for the rest. Each finding is checked against its guards and callers before you see it." },
+	{ id: "co-review", title: "Co-review", body: "Three reviewers read every part of the change: one for what can fail, one for data and concurrency, one for the rest. Each finding is checked against its guards and callers before you see it, and each security finding against whether the code reaches it." },
 	{ id: "learns", title: "Learns from your team's reviews", body: "It reads the review comments on your last 50 merged pull requests and looks for the same issues in new changes." },
 	{ id: "ask", title: "Ask about any lines", keys: ["⌘", "I"], body: "Select lines and ask a question. The answer appears under them and says which code it read." },
 	{ id: "reading-order", title: "Reading order", body: "For a large change, it suggests which files to read first." },
@@ -175,7 +179,7 @@ const FAQ = [
 	},
 	{
 		q: "Which languages does go to definition know?",
-		a: "C and C++, C#, Go, Java, JavaScript, PHP, Python, Ruby, Rust, TypeScript and Zig. Turn on your language server for types on hover.",
+		a: "C and C++, C#, Go, Java, JavaScript, PHP, Python, Ruby, Rust, TypeScript and Zig. For types on hover, turn on a language server. Any other language works with its own.",
 	},
 	{
 		q: "Which AI does it use?",
