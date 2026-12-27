@@ -31,7 +31,6 @@ import { IconButton } from "~/ui/Button";
 import { EmptyList } from "~/ui/EmptyState";
 import { Field } from "~/ui/Field";
 import {
-  ArrowUpRight,
   BadgeCheck,
   Bell,
   Book,
@@ -55,7 +54,7 @@ import { toHotkey } from "~/ui/keys";
 import { POPUP } from "~/ui/Menu";
 import { FRAME, NAV_ITEM, NAV_LABEL, PANEL, SIDEBAR, WINDOW } from "~/ui/marks";
 import { Select } from "~/ui/Select";
-import { Kbd, Tooltip } from "~/ui/Tooltip";
+import { Tooltip } from "~/ui/Tooltip";
 import { authStatus } from "../engine";
 import { Find, useSettingsRepo } from "./controls/layout";
 import { useConfig } from "./controls/Setting";
@@ -98,33 +97,35 @@ const PAGES = Object.entries({
 }));
 const GROUPS = [...new Set(PAGES.flatMap((p) => p.group ?? []))];
 
-/**
- * Keyboard shortcuts, in the list of pages after Commands: not a page but its own sheet, which
- * opens over Settings (Esc there comes back here).
- */
+/** What sits at the foot of the list and isn't a page of settings: an icon each, named on hover. */
+const FOOT_ICON =
+  "flex size-7 shrink-0 items-center justify-center rounded-control text-ink-3 outline-none hover:bg-hover hover:text-ink-2 focus-visible:shadow-focus-field aria-[current=page]:bg-selected aria-[current=page]:text-ink [&_svg]:size-4";
+
+/** Keyboard shortcuts: not a page but its own sheet, which opens over Settings (Esc there comes back here). */
 function ShortcutsLink() {
   const keybindings = useService(IKeybindingService);
   return (
-    <button type="button" onClick={() => keybindings.openShortcutsSheet(true)} className={NAV_ITEM}>
-      <KeyCommand />
-      <span className="min-w-0 flex-1 truncate">Keyboard shortcuts</span>
-      <span className="-mr-1">
-        <Kbd action="shortcuts" quiet />
-      </span>
-    </button>
+    <Tooltip label="Keyboard shortcuts" action="shortcuts" side="top">
+      <button
+        type="button"
+        aria-label="Keyboard shortcuts"
+        onClick={() => keybindings.openShortcutsSheet(true)}
+        className={FOOT_ICON}
+      >
+        <KeyCommand />
+      </button>
+    </Tooltip>
   );
 }
 
-/** The docs, after Keyboard shortcuts: the site, in a tab of its own, at its page on Settings. */
+/** The docs: the site, in a tab of its own, at its page on Settings. */
 function DocsLink() {
   return (
-    <a href={docsUrl("settings")} target="_blank" rel="noopener" className={NAV_ITEM}>
-      <Book />
-      <span className="min-w-0 flex-1 truncate">Docs</span>
-      <span className="-mr-1">
-        <Kbd action="docs" quiet />
-      </span>
-    </a>
+    <Tooltip label="Docs" action="docs" side="top">
+      <a href={docsUrl("settings")} target="_blank" rel="noopener" aria-label="Docs" className={FOOT_ICON}>
+        <Book />
+      </a>
+    </Tooltip>
   );
 }
 
@@ -170,17 +171,8 @@ function ConfigFile() {
   return (
     <div className="flex shrink-0 items-center gap-0.5">
       <Tooltip label={`Open ${config?.file ?? "config.toml"} in your editor`} side="top">
-        <button
-          type="button"
-          aria-label="Open the settings file"
-          onClick={() => void open()}
-          className={`${NAV_ITEM} min-w-0 flex-1`}
-        >
+        <button type="button" aria-label="Open the settings file" onClick={() => void open()} className={FOOT_ICON}>
           <Page />
-          <span className="min-w-0 flex-1 truncate font-mono text-caption @max-[720px]/settings:hidden">
-            config.toml
-          </span>
-          <ArrowUpRight className="text-ink-3 @max-[720px]/settings:hidden" />
         </button>
       </Tooltip>
       {(config?.problems ?? []).length ? (
@@ -441,19 +433,34 @@ export function SettingsDialog({
                       ))}
                     </div>
                   ))}
-                  <div className="mt-auto flex shrink-0 flex-col gap-px @max-[720px]/settings:contents">
+                  {/* One quiet row: what isn't a page of settings as icons, then your plan. */}
+                  <div className="mt-auto flex shrink-0 items-center gap-0.5 border-t border-line-soft pt-2 @max-[720px]/settings:contents">
                     <span className="contents @max-[720px]/settings:hidden">
-                      <button {...item("about")} className={NAV_ITEM}>
-                        <InfoCircle />
-                        <span className="min-w-0 flex-1 truncate">About</span>
-                      </button>
+                      <Tooltip label="About" side="top">
+                        <button {...item("about")} aria-label="About" className={FOOT_ICON}>
+                          <InfoCircle />
+                        </button>
+                      </Tooltip>
                       <ShortcutsLink />
                       <DocsLink />
                     </span>
                     <ConfigFile />
-                    <button {...item("pro")} className={`${NAV_ITEM} @max-[720px]/settings:hidden`}>
-                      <BadgeCheck />
-                      <span className="min-w-0 flex-1 truncate">{community ? "Upgrade to Pro" : "nit Pro"}</span>
+                    <button
+                      {...item("pro")}
+                      className={`ml-auto flex h-7 shrink-0 items-center gap-1.5 rounded-control px-2 text-caption font-medium outline-none focus-visible:shadow-focus-field aria-[current=page]:bg-selected @max-[720px]/settings:hidden ${
+                        community
+                          ? "text-accent-ink hover:bg-accent-tint"
+                          : "text-ink-3 hover:bg-hover hover:text-ink-2 [&_svg]:size-3.5"
+                      }`}
+                    >
+                      {community ? (
+                        "Upgrade to Pro"
+                      ) : (
+                        <>
+                          <BadgeCheck aria-hidden />
+                          nit Pro
+                        </>
+                      )}
                     </button>
                   </div>
                 </nav>
