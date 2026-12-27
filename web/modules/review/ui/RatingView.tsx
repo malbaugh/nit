@@ -181,12 +181,21 @@ function Head({ rating }: { rating: Rating }) {
 
 const usesElsewhere = (n: number) => `${counted(n, "use")} elsewhere`;
 
-/** The level as four bars that rise, as many filled as it takes. */
+/**
+ * The level as four bars that rise, as many filled as it takes, in the level's colour: a list of
+ * reviews reads as green, orange or red at a glance, before any bar is counted.
+ */
 const HEIGHTS = ["h-1", "h-1.5", "h-2", "h-2.5"];
+const FILLS: Record<Rating["level"], string> = {
+  quick: "bg-green",
+  light: "bg-green",
+  medium: "bg-orange",
+  heavy: "bg-red",
+};
 export const Bars = ({ level }: { level?: Rating["level"] }) => (
   <span aria-hidden className="flex shrink-0 items-end gap-0.5">
     {HEIGHTS.map((height, i) => (
-      <span key={height} className={`w-0.5 ${height} ${level && i < BARS[level] ? "bg-ink-2" : "bg-line-strong"}`} />
+      <span key={height} className={`w-0.5 ${height} ${level && i < BARS[level] ? FILLS[level] : "bg-line-strong"}`} />
     ))}
   </span>
 );
