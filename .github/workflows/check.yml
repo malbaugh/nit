@@ -40,6 +40,14 @@ jobs:
       matrix:
         shard: [1, 2]
     runs-on: ubuntu-24.04
+    # rust-cache keeps the dependencies built, but not nit's own crates: a fresh checkout makes
+    # every file look changed to cargo. sccache keeps those by their content, so a commit that
+    # changes one crate builds that one. Not on lint: clippy's warnings mustn't come from a cache.
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      # sccache refuses incremental builds, which a debug build of the workspace's crates is.
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,6 +56,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'e2e/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - run: mise run e2e -- --shard ${{ matrix.shard }}/2
       # A failed test's trace: the page, its requests and nit's answers, step by step.
       - if: failure()
