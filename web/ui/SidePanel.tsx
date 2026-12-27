@@ -35,7 +35,9 @@ export function SidePanel({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="veil fixed inset-0 z-50 [--veil-in:220ms] [--veil-out:160ms]" />
+        {/* Its own even over another dialog (a drawer in Settings): Base UI draws none for one inside
+            another, and closes on a click outside only on this. */}
+        <Dialog.Backdrop forceRender className="veil fixed inset-0 z-50 [--veil-in:220ms] [--veil-out:160ms]" />
         {/* Else the panel itself takes the focus: on its Close button, a hint would open over it. */}
         <Dialog.Popup
           data-modal
