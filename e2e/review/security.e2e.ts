@@ -106,6 +106,25 @@ test("the scanners' findings show in the status bar, worst first, and under the 
   }
 });
 
+test("a scan that ends before the page's live connection opens still shows what it found", async ({
+  nit,
+  shop,
+  page,
+}) => {
+  const trivy = fakeScanner(nit, "trivy", [{ rule: "S1", title: "A secret", severity: "HIGH", path: "a.ts", line: 1 }]);
+  // As on a fast machine: the scan's end is told before the page is listening.
+  await page.routeWebSocket(/\/api\/live$/, async (live) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    live.connectToServer();
+  });
+  try {
+    await shop.open({ "a.ts": "one\n" }, { "a.ts": "two\n" });
+    await expect(page.getByRole("button", { name: "Security: 1 finding" })).toBeVisible();
+  } finally {
+    trivy.remove();
+  }
+});
+
 test("scanning again scans the same change again, and a scanner that fails says why", async ({ nit, shop, page }) => {
   const trivy = fakeScanner(nit, "trivy", [{ rule: "S1", title: "A secret", severity: "HIGH", path: "a.ts", line: 1 }]);
   try {

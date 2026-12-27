@@ -29,6 +29,8 @@ export interface ISecurityService {
   download(): Promise<void>;
   /** A scan's news from the live connection. */
   handleEvent(scan: SecurityScan): void;
+  /** The live connection opened: a page that has its scan asks for it again, as news may have passed. */
+  catchUp(): Promise<void>;
   /** Opens or closes the findings in the status bar. */
   show(open: boolean): void;
 }
@@ -39,6 +41,8 @@ type SecurityState = { security: SecurityScan | null; securityOpen: boolean };
 
 export class SecurityService implements ISecurityService {
   private readonly _ask: (again: boolean, download?: boolean) => Effect.Effect<SecurityScan | null, unknown>;
+  /** Loaded once: before that, asking would start a scan for a page nobody has seen. */
+  private _loaded = false;
 
   constructor(
     private readonly _state: IStore<SecurityState>,
@@ -55,7 +59,13 @@ export class SecurityService implements ISecurityService {
   }
 
   async load() {
+    this._loaded = true;
     this._put(await Effect.runPromise(this._ask(false)));
+  }
+
+  // A quick scan can end before the page's live connection opens, and its end is then told to nobody.
+  async catchUp() {
+    if (this._loaded) await this.load();
   }
 
   scan() {

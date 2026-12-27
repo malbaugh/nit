@@ -79,6 +79,18 @@ test("loading asks for the review's scan without scanning a kept one again", asy
   expect(state().securityOpen).toBe(false);
 });
 
+test("once its live connection opens, a page that has its scan asks for it again, and one that hasn't asks nothing", async () => {
+  let answer = running(1);
+  const { security, asked, state } = setUp(Effect.sync(() => ({ scan: answer })));
+  await security.catchUp();
+  expect(asked).toEqual([]);
+  await security.load();
+  answer = scan({ seq: 2 });
+  await security.catchUp();
+  expect(asked).toEqual([false, false]);
+  expect(isScanning(state().security)).toBe(false);
+});
+
 test("scanning from the palette scans again and opens what it finds", async () => {
   const { security, asked, state } = setUp();
   await security.scan();

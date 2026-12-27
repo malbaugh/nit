@@ -176,6 +176,7 @@ export function createServices(kept: Kept): ServiceCollection {
         onOpen: () => {
           agent.catchUp();
           jobs.catchUp();
+          security.catchUp().catch(noop);
         },
         onLost: () => connection.lost(),
         questions,
