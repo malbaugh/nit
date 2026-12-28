@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AgentDesk } from "~/modules/ai/ui/AgentDesk";
 import { CoReviewStatus } from "~/modules/ai/ui/CoReviewCard";
 import { MergeChip } from "~/modules/files/ui/MergeChip";
-import { useOpenCommit } from "~/modules/launchpad/open-other";
+import { useShowCommit } from "~/modules/launchpad/open-other";
 import { PluginStatus } from "~/modules/plugins/ui/PluginStatus";
 import { onPullRequest } from "~/modules/pull-request/review-post-service";
 import { currentFileOf, IReviewService } from "~/modules/review/review-service";
@@ -13,8 +13,8 @@ import { IntelStatus } from "~/modules/symbols/ui/IntelStatus";
 import { UpdateBadge } from "~/modules/updates/ui/UpdateBadge";
 import { ago } from "~/shared/lib/date";
 import { count } from "~/shared/lib/words";
-import { blameQuery, commitsQuery } from "~/shared/server/query";
-import { showPage, showPane } from "~/shared/sheets";
+import { blameQuery } from "~/shared/server/query";
+import { showPane } from "~/shared/sheets";
 import { useService } from "~/shared/state/service";
 import { isAiBusy, setState, useStore } from "~/shared/state/state";
 import { GitCommit } from "~/ui/icons";
@@ -158,19 +158,14 @@ export function LineHistory() {
 function OfLine({ path, line }: { path: string; line: number }) {
   const rev = useStore((s) => s.rev);
   const blame = useQuery(blameQuery(rev, path)).data;
-  const commits = useQuery(commitsQuery(rev)).data?.commits;
-  const { opening, open } = useOpenCommit();
+  const { opening, isListed: isOurs, show: showCommit } = useShowCommit();
   const at = blame?.lines[line - 1];
   if (!blame || at === undefined) return null;
   if (at === null)
     return <span className={statusItem("text-ink-3 hover:bg-transparent")}>Line {line} isn't committed yet</span>;
   const { sha, author, subject, at: when } = blame.commits[at];
-  const isListed = commits?.some((c) => c.sha === sha);
-  const show = () => {
-    if (!isListed) return void open(sha);
-    setState({ pickedCommit: sha });
-    showPage("commits");
-  };
+  const isListed = isOurs(sha);
+  const show = () => showCommit(sha);
   return (
     <Tooltip
       label={isListed ? `Line ${line}: show the commit` : `Line ${line}: from before this change. Review its commit`}

@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, fileRow, lines, test } from "../test.ts";
+import { expect, fileRow, lines, newLine, test } from "../test.ts";
 
 test("a file's owners show in its header, and People suggests reviewers and says who wrote the lines", async ({
   shop,
@@ -48,6 +48,11 @@ test("a file's owners show in its header, and People suggests reviewers and says
   const bea = file.getByRole("button", { name: "Bea", exact: true });
   await bea.click();
   await expect(bea).toHaveAttribute("aria-pressed", "true");
+  // Her line, the one the review replaced, is marked in her colour in the diff; Ann's new one isn't.
+  const removed = page.locator('[data-line="2"][data-line-type="change-deletion"]');
+  const added = page.locator('[data-line="2"][data-line-type="change-addition"]');
+  await expect(removed).toHaveAttribute("data-nit-who", "0");
+  await expect(added).not.toHaveAttribute("data-nit-who");
   await suggested.getByRole("button", { name: "@acme/shop", exact: true }).click();
   await expect(page.getByText("2 people picked")).toBeVisible();
   await page.getByRole("button", { name: "Copy @-names" }).click();
@@ -55,6 +60,7 @@ test("a file's owners show in its header, and People suggests reviewers and says
   await page.keyboard.press("Escape");
   await expect(bea).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText("2 people picked")).toBeHidden();
+  await expect(removed).not.toHaveAttribute("data-nit-who");
 
   // A suggestion opens to the files that make it one, and a file opens in the review.
   await fileRow(page, "notes.md").click();
@@ -69,4 +75,39 @@ test("a file's owners show in its header, and People suggests reviewers and says
   await fileRow(page, "notes.md").click();
   await expect(page.getByRole("button", { name: /^Owners:/ })).toBeHidden();
   await expect(page.getByRole("region", { name: "People" })).toContainText("No rule in CODEOWNERS matches this file.");
+});
+
+test("inline blame says who last changed a run of lines, and its commit is a click away", async ({
+  shop,
+  nit,
+  page,
+}) => {
+  await shop.open({ "a.ts": "one\ntwo\nthree\n" }, { "a.ts": "one\nTWO\nthree\n" });
+  const line = newLine(page, 2);
+  await expect(line).toBeVisible();
+  await expect(line).not.toHaveAttribute("data-nit-blame");
+
+  // Off by default; the header's switch turns it on, and the setting keeps it.
+  await page.getByRole("button", { name: "Inline blame" }).click();
+  await expect(line).toHaveAttribute("data-nit-blame", /· (just now|.* ago)$/);
+  // Line 3 is the base's, line 2 the branch's: each run says who once, at its start.
+  await expect(newLine(page, 3)).toHaveAttribute("data-nit-blame", /· /);
+  // The words are drawn, not text: copying the line leaves them out.
+  expect(await line.textContent()).toBe("TWO");
+
+  // The pointer on the words shows the commit; a click shows it among the review's commits.
+  const end = await line.evaluate((row) => {
+    const text = document.createRange();
+    text.selectNodeContents(row);
+    const box = [...text.getClientRects()].at(-1)!;
+    return { x: box.right, y: box.top + box.height / 2 };
+  });
+  await page.mouse.move(end.x + 50, end.y);
+  const card = page.getByRole("tooltip");
+  await expect(card).toContainText("click to show it in Commits");
+  await page.mouse.click(end.x + 50, end.y);
+  await expect(page.getByRole("region", { name: "Commits" })).toBeVisible();
+
+  await page.goto(`${nit.url}/settings?page=diff`);
+  await expect(page.getByRole("switch", { name: "Inline blame" })).toHaveAttribute("aria-checked", "true");
 });

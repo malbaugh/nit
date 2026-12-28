@@ -160,6 +160,12 @@ export const SETTINGS = {
     find: "ruler overview scrollbar map marks",
     control: SWITCH,
   }),
+  blame: pref("blame", "diff.blame", {
+    label: "Inline blame",
+    doc: "Who last changed the lines and when, after their code. The pointer on it shows the commit; a click opens it.",
+    find: "blame author git annotate who wrote gitlens",
+    control: SWITCH,
+  }),
   stickyScroll: pref("stickyScroll", "diff.sticky-scroll", {
     label: "Sticky scroll",
     doc: "The function or class you're in stays at the top.",

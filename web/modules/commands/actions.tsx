@@ -51,6 +51,7 @@ import { changeLink, hostName } from "~/shared/services/host-links";
 import { IKeybindingService } from "~/shared/services/keybinding-service";
 import { ILayoutService, isFilesPanelShown } from "~/shared/services/layout-service";
 import { INotificationService } from "~/shared/services/notification-service";
+import { IPreferencesService } from "~/shared/services/preferences-service";
 import { openToSubmit, showPage, showPane, toggleReview, toggleRightPane } from "~/shared/sheets";
 import type { ServiceAccessor } from "~/shared/state/service";
 import { getState, isAiBusy, setState, threadOf } from "~/shared/state/state";
@@ -59,6 +60,7 @@ import {
   ArrowLeft,
   ArrowUp,
   ArrowUpCircle,
+  Blame,
   Book,
   Bug,
   ChatLines,
@@ -976,6 +978,15 @@ export const actions: Action[] = [
     // Too narrow for two columns, the diff is unified whatever the choice.
     when: doesSplitFit,
     run: (services) => services.get(ILayoutService).toggleDiffStyle(),
+  },
+  {
+    id: "blame",
+    needs: "diff",
+    group: "View",
+    label: "Toggle inline blame",
+    keys: [],
+    icon: <Blame />,
+    run: (services) => services.get(IPreferencesService).updatePreferences({ blame: !getState().prefs.blame }),
   },
   {
     id: "imageDiff",

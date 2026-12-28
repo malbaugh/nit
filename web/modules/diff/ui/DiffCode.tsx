@@ -18,6 +18,7 @@ import { ISuggestionService } from "~/modules/comments/suggestion-service";
 import { DraftAnnotation } from "~/modules/comments/ui/Composer";
 import { ThreadAnnotation } from "~/modules/comments/ui/Threads";
 import { HIGHLIGHTER } from "~/modules/highlight/ui/CodeBlock";
+import { pickedIndexes, pickedRuns } from "~/modules/people/line-authors";
 import { CheckAnnotationRow } from "~/modules/pull-request/ui/PullRequest";
 import { otherThanPullRequest } from "~/modules/review/base";
 import { lineDiffOf, rowIndexOf, rows, rowsBetween, rowText } from "~/modules/review/lines";
@@ -35,6 +36,7 @@ import { onDom } from "~/shared/lib/event";
 import { basename } from "~/shared/lib/words";
 import type { At } from "~/shared/server/api";
 import { fileQuery } from "~/shared/server/query";
+import type { LineAuthors } from "~/shared/server/repo";
 import type { AskThread, Side } from "~/shared/server/wire";
 import { useTheme } from "~/shared/services/theme-service";
 import { useService, useServices } from "~/shared/state/service";
@@ -57,6 +59,8 @@ import {
   useCodeMetrics,
   usePagedCode,
 } from "../code-view";
+import { useLineMarks } from "../line-marks";
+import { BlameCard } from "./BlameCard";
 import { draggedRange, lineMenu, selectionEnd } from "./line-menu";
 import { Minimap } from "./Minimap";
 import { useIsColoured } from "./pool";
@@ -237,6 +241,16 @@ export function useQuietingClicks() {
       menuing.dispose();
     };
   }, []);
+}
+
+/** The lines on screen each picked person wrote, for the minimap. Only the new side since you viewed. */
+function usePickedRuns(authors: LineAuthors | undefined, diff: FileDiffMetadata, isSince: boolean) {
+  const picked = useStore((s) => s.picked);
+  return useMemo(() => {
+    if (!authors || !picked.length) return undefined;
+    const shown = isSince ? rows(diff).filter((r) => r.side === "additions") : rows(diff);
+    return pickedRuns(authors, shown, pickedIndexes(authors, picked));
+  }, [authors, picked, diff, isSince]);
 }
 
 /**
@@ -496,6 +510,8 @@ export function DiffCode({
   const { annotations: all, render } = useAnnotations(file);
   useRevealedCursor(codeView, file);
   usePagedCode(codeView, file.name);
+  const authors = useLineMarks(file, scroller, isSince);
+  const people = usePickedRuns(authors, diff, isSince);
   const sinceOn = useStore((s) => s.sinceViewed === file.name);
   const hasMinimap = useStore((s) => s.prefs.minimap);
   const isSticky = useStore((s) => s.prefs.stickyScroll);
@@ -545,7 +561,10 @@ export function DiffCode({
           onJump={(sym) => void navigation.revealSymbol(sym, "additions")}
         />
       ) : null}
-      {hasMinimap ? <Minimap view={codeView} scroller={scroller} file={diff} notes={annotations} /> : null}
+      {hasMinimap ? (
+        <Minimap view={codeView} scroller={scroller} file={diff} notes={annotations} people={people} />
+      ) : null}
+      <BlameCard scroller={scroller} authors={authors} />
       <CodeView<Meta, undefined>
         ref={codeView}
         // Unseen, not hidden: what is written in it keeps the focus it was given.

@@ -46,6 +46,7 @@ export function Diff() {
         <Card>
           <Setting def={SETTINGS.minimap} />
           <Setting def={SETTINGS.stickyScroll} />
+          <Setting def={SETTINGS.blame} />
         </Card>
       </Section>
       <Section title="Leave out" about="Changes that alter nothing you need to read">

@@ -6,8 +6,13 @@ import { changeRuns } from "~/modules/review/lines";
 import { onDom } from "~/shared/lib/event";
 import type { Side } from "~/shared/server/wire";
 
-type Mark = { side: Side | "note"; top: number; height: number };
+/** `who`: a picked person's lines (their place among the picked), drawn on their side in their colour. */
+type Mark = { side: Side | "note"; top: number; height: number; who?: number };
+/** Lines a picked person wrote, one side, from line to line. */
+type PersonRun = { side: Side; start: number; end: number; at: number };
 type Note = Pick<DiffLineAnnotation<unknown>, "side" | "lineNumber">;
+
+const NO_PEOPLE: readonly PersonRun[] = [];
 
 /** A one-line change in a long file is still something to see. */
 const LEAST = 3;
@@ -18,27 +23,30 @@ const LEAST = 3;
  */
 export function merged(marks: readonly Mark[], least: number): Mark[] {
   const out: Mark[] = [];
-  const last = new Map<Mark["side"], Mark>();
+  const last = new Map<string, Mark>();
   for (const mark of marks) {
-    const before = last.get(mark.side);
+    const key = mark.who === undefined ? mark.side : `${mark.side}:${mark.who}`;
+    const before = last.get(key);
     if (before && mark.side !== "note" && mark.top <= before.top + Math.max(before.height, least)) {
       before.height = Math.max(before.height, mark.top + mark.height - before.top);
       continue;
     }
     const own = { ...mark };
     out.push(own);
-    last.set(mark.side, own);
+    last.set(key, own);
   }
   return out;
 }
 
 /** The same marks: a measure that moved nothing draws nothing again. */
 const isSame = (a: readonly Mark[], b: readonly Mark[]) =>
-  a.length === b.length && a.every((m, i) => m.side === b[i].side && m.top === b[i].top && m.height === b[i].height);
+  a.length === b.length &&
+  a.every((m, i) => m.side === b[i].side && m.who === b[i].who && m.top === b[i].top && m.height === b[i].height);
 
 /**
  * The whole file beside its code, in place of a scrollbar: what was removed on the left of it and
- * added on the right, a dot at each comment, and the part on screen lit. Each mark is where the
+ * added on the right, a dot at each comment, the lines of the people picked in People in their
+ * colours, and the part on screen lit. Each mark is where the
  * code really is, folds and comments counted. Press anywhere to go there, or drag.
  */
 export function Minimap<T>({
@@ -46,11 +54,13 @@ export function Minimap<T>({
   scroller,
   file,
   notes,
+  people = NO_PEOPLE,
 }: {
   view: RefObject<CodeViewHandle<T, undefined> | null>;
   scroller: HTMLElement | null;
   file: FileDiffMetadata;
   notes: readonly Note[];
+  people?: readonly PersonRun[];
 }) {
   const minimap = useRef<HTMLDivElement>(null);
   const lit = useRef<HTMLDivElement>(null);
@@ -87,6 +97,10 @@ export function Minimap<T>({
         const at = place(side, start, end);
         if (at) next.push({ side, ...at });
       }
+      for (const { side, start, end, at: who } of people) {
+        const at = place(side, start, end);
+        if (at) next.push({ side, who, ...at });
+      }
       for (const { side, lineNumber } of notes) {
         const at = lineNumber ? place(side, lineNumber, lineNumber) : { top: 0, height: 0 };
         if (at) next.push({ side: "note", ...at });
@@ -108,7 +122,7 @@ export function Minimap<T>({
       scrolling.dispose();
       resized.disconnect();
     };
-  }, [view, scroller, file, runs, notes]);
+  }, [view, scroller, file, runs, notes, people]);
 
   const drag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !scroller || !minimap.current || !lit.current) return;
@@ -147,13 +161,17 @@ export function Minimap<T>({
             m.side === "note"
               ? "left-1 size-1.5 rounded-full bg-accent-ink ring-2 ring-page"
               : m.side === "additions"
-                ? "right-0.5 w-1 bg-green"
-                : "left-0.5 w-1 bg-red"
+                ? `right-0.5 w-1 ${m.who === undefined ? "bg-green" : ""}`
+                : `left-0.5 w-1 ${m.who === undefined ? "bg-red" : ""}`
           }`}
           style={
             m.side === "note"
               ? { top: `min(${m.top * 100}%, 100% - 6px)` }
-              : { top: `${m.top * 100}%`, height: `max(${m.height * 100}%, ${LEAST}px)` }
+              : {
+                  top: `${m.top * 100}%`,
+                  height: `max(${m.height * 100}%, ${LEAST}px)`,
+                  ...(m.who === undefined ? {} : { background: `var(--who-${m.who})` }),
+                }
           }
         />
       ))}

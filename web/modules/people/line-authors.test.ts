@@ -8,6 +8,9 @@ import {
   MOST_PICKED,
   mentions,
   pickedAt,
+  pickedIndexes,
+  pickedRuns,
+  rowMarks,
   toggled,
 } from "./line-authors";
 
@@ -84,5 +87,39 @@ describe("picking people", () => {
 
   test("the picked are copied by their logins, or their names", () => {
     expect(mentions([bob, ada, { name: "@acme/web", handle: "@acme/web", email: null }])).toBe("@bob Ada @acme/web");
+  });
+});
+
+describe("marking the diff", () => {
+  const add = (...lines: number[]) => lines.map((line) => ({ side: "additions" as const, line }));
+  const when = () => "3d ago";
+
+  test("a picked person's lines take their colour, and the one pointed at a plain one", () => {
+    const picked = pickedIndexes(authors, [{ name: "x", handle: "@bob", email: null }]);
+    expect(picked).toEqual([-1, 0]);
+    const marks = rowMarks(authors, add(1, 3, 4), { picked, pointed: 0, withLabels: false });
+    expect(marks.map((m) => m.who)).toEqual(["p", null, "0"]);
+    expect(marks.every((m) => m.label === null)).toBe(true);
+  });
+
+  test("blame names a run once, at its start, and again after a gap or on the other side", () => {
+    const rows = [...add(1, 2, 3, 4, 5), { side: "deletions" as const, line: 10 }, ...add(6)];
+    const labels = rowMarks(authors, rows, { picked: [-1, -1], pointed: -1, withLabels: true, when }).map(
+      (m) => m.label,
+    );
+    expect(labels).toEqual(["Ada · 3d ago", null, "Not committed yet", "You · 3d ago", null, "You · 3d ago", null]);
+    // Line 6 after a fold above it says who again.
+    expect(rowMarks(authors, add(4, 6), { picked: [], pointed: -1, withLabels: true, when })[1].label).toBe(
+      "You · 3d ago",
+    );
+  });
+
+  test("the minimap gets each picked person's runs of lines on screen", () => {
+    const rows = [...add(1, 2, 4, 5, 6), { side: "deletions" as const, line: 10 }];
+    expect(pickedRuns(authors, rows, [1, 0])).toEqual([
+      { side: "additions", start: 1, end: 2, at: 1 },
+      { side: "additions", start: 4, end: 6, at: 0 },
+      { side: "deletions", start: 10, end: 10, at: 0 },
+    ]);
   });
 });

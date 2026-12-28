@@ -16,10 +16,11 @@ import { api } from "~/shared/server/api";
 import { lockfileQuery, tokenDiffQuery } from "~/shared/server/query";
 import { ILayoutService } from "~/shared/services/layout-service";
 import { INotificationService } from "~/shared/services/notification-service";
+import { IPreferencesService } from "~/shared/services/preferences-service";
 import { useService } from "~/shared/state/service";
 import { setState, useStore } from "~/shared/state/state";
 import { LineCounts } from "~/ui/files";
-import { AlignJustify, Check, PixelDiff, ViewColumns2 } from "~/ui/icons";
+import { AlignJustify, Blame, Check, PixelDiff, ViewColumns2 } from "~/ui/icons";
 import { Chip } from "~/ui/marks";
 import { Segmented, TextSegmented } from "~/ui/Segmented";
 import { Tooltip } from "~/ui/Tooltip";
@@ -225,6 +226,7 @@ function DiffHeader({
         {hasLines ? <LineCounts {...stats(counted)} className="pr-1.5 text-caption @max-lg/pane:hidden" /> : null}
         <ChangeStepper file={file} full={full} />
         <WhichChanges file={file} />
+        {isLineless ? null : <BlameToggle />}
         {focus || isLineless ? null : <LayoutChoice file={file} />}
         <FileActions file={file} full={full} image={isImage(file.name)} />
         <ViewedToggle file={file} />
@@ -307,6 +309,24 @@ function LayoutChoice({ file }: { file: FileDiffMetadata }) {
         onChange={(v) => v !== style && layout.toggleDiffStyle()}
       />
     </span>
+  );
+}
+
+/** Inline blame on or off: who last changed each run of lines, after its code (Settings → Diff). */
+function BlameToggle() {
+  const preferences = useService(IPreferencesService);
+  const isOn = useStore((s) => s.prefs.blame);
+  return (
+    <Tooltip label={isOn ? "Hide who changed the lines" : "Show who changed the lines"} action="blame">
+      <Toggle
+        aria-label="Inline blame"
+        pressed={isOn}
+        onPressedChange={(on) => preferences.updatePreferences({ blame: on })}
+        className="flex size-6 items-center justify-center rounded-control text-ink-2 active:scale-97 hover:bg-hover hover:text-ink data-pressed:bg-selected data-pressed:text-ink"
+      >
+        <Blame width={16} height={16} />
+      </Toggle>
+    </Tooltip>
   );
 }
 

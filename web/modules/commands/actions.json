@@ -83,6 +83,7 @@
   "extend-up": ["Shift+ArrowUp"],
   "full-file": ["f"],
   "style": ["s"],
+  "blame": [],
   "imageDiff": ["d"],
   "sidebar": ["Mod+\\"],
   "agent-news": ["r"],

@@ -1,7 +1,6 @@
 import { useEffect } from "react";
-import { scheduleAtNextFrame } from "~/shared/lib/async";
-import { MutableDisposable } from "~/shared/lib/lifecycle";
-import { type State, subscribeToStore, useStore } from "~/shared/state/state";
+import { watchRows } from "~/modules/diff/code-view";
+import { type State, useStore } from "~/shared/state/state";
 
 /**
  * After you open a search result, the search text stays marked in whatever code you read, as in
@@ -47,10 +46,14 @@ export function matcher(s: State["search"]) {
   }
 }
 
+/** Every diff on the page: the review's, and one in a peek. */
+const allDiffs = () =>
+  [...document.querySelectorAll("diffs-container")].flatMap((host) => (host.shadowRoot ? [host.shadowRoot] : []));
+
 function paint(re: RegExp) {
   const ranges: Range[] = [];
-  for (const host of document.querySelectorAll("diffs-container"))
-    for (const row of host.shadowRoot?.querySelectorAll("[data-line]") ?? []) {
+  for (const root of allDiffs())
+    for (const row of root.querySelectorAll("[data-line]")) {
       const text = row.textContent ?? "";
       for (const m of text.matchAll(re)) {
         if (!m[0]) continue; // a regex that can match nothing
@@ -68,37 +71,9 @@ export function useFindMarks() {
   useEffect(() => {
     const re = on ? matcher(search) : null;
     if (!re || typeof CSS === "undefined" || !("highlights" in CSS)) return;
-    const watched = new WeakSet<ShadowRoot>();
-    // One repaint a frame, and one look for new diffs a frame, however often they're asked for.
-    const painting = new MutableDisposable();
-    const looking = new MutableDisposable();
-    const repaint = () => {
-      painting.value = scheduleAtNextFrame(() => paint(re));
-    };
-    // Rows change inside each diff's shadow root (scrolling, expanding, comments opening).
-    const rows = new MutationObserver(repaint);
-    const attach = () => {
-      let added = false;
-      for (const host of document.querySelectorAll("diffs-container"))
-        if (host.shadowRoot && !watched.has(host.shadowRoot)) {
-          watched.add(host.shadowRoot);
-          rows.observe(host.shadowRoot, { childList: true, subtree: true });
-          added = true;
-        }
-      if (added) repaint();
-    };
-    // A new diff appears when the file or the view changes, and that goes through the store; the
-    // rest of the page (a streaming answer, typing in a comment) never repaints the marks.
-    const off = subscribeToStore(() => {
-      looking.value = scheduleAtNextFrame(attach);
-    });
-    attach();
-    repaint();
+    const watching = watchRows(allDiffs, () => paint(re));
     return () => {
-      off();
-      rows.disconnect();
-      painting.dispose();
-      looking.dispose();
+      watching.dispose();
       CSS.highlights.delete("nit-find");
     };
   }, [on, search]);

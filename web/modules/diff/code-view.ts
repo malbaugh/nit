@@ -3,10 +3,10 @@ import { type RefObject, useEffect, useMemo } from "react";
 import { IReviewService } from "~/modules/review/review-service";
 import { RunOnceScheduler, scheduleAtNextFrame } from "~/shared/lib/async";
 import { onDom } from "~/shared/lib/event";
-import { DisposableStore, type IDisposable } from "~/shared/lib/lifecycle";
+import { DisposableStore, type IDisposable, MutableDisposable, toDisposable } from "~/shared/lib/lifecycle";
 import type { Side } from "~/shared/server/wire";
 import { useService } from "~/shared/state/service";
-import { getState, type Point, setState, useStore } from "~/shared/state/state";
+import { getState, type Point, setState, subscribeToStore, useStore } from "~/shared/state/state";
 
 /** How near the pane's top or bottom the cursor row can be before nit scrolls to show it. */
 const EDGE = 48;
@@ -21,11 +21,57 @@ function drawnRows(selector = "[data-line]") {
  * Pierre's own rule (getAnnotationSide): a change row's type names its side; any other row
  * takes its column's, where only the split view's old column has data-deletions.
  */
-function sideOf(row: HTMLElement): Side {
+export function sideOf(row: HTMLElement): Side {
   const type = row.dataset.lineType;
   if (type === "change-deletion") return "deletions";
   if (type === "change-addition") return "additions";
   return row.closest("[data-deletions]") ? "deletions" : "additions";
+}
+
+/**
+ * Keeps what nit draws on Pierre's rows (search marks, whose lines they are) drawn: `paint` runs
+ * now, then once a frame while rows change in the diffs `roots` finds. Pierre draws only the rows
+ * near the screen, anew as you scroll, unfold and switch files, and gives a row it reuses another
+ * line by its attributes (`attributes`, for a paint that reads them). A new diff comes when the
+ * file or the view changes, which goes through the store; the rest of the page paints nothing.
+ */
+export function watchRows(
+  roots: () => readonly ShadowRoot[],
+  paint: (roots: readonly ShadowRoot[]) => void,
+  attributes: readonly string[] = [],
+): IDisposable {
+  const watched = new WeakSet<ShadowRoot>();
+  const painting = new MutableDisposable();
+  const looking = new MutableDisposable();
+  const repaint = () => {
+    painting.value = scheduleAtNextFrame(() => paint(roots()));
+  };
+  const rows = new MutationObserver(repaint);
+  const attach = () => {
+    let isAdded = false;
+    for (const root of roots())
+      if (!watched.has(root)) {
+        watched.add(root);
+        rows.observe(root, {
+          childList: true,
+          subtree: true,
+          ...(attributes.length ? { attributes: true, attributeFilter: [...attributes] } : {}),
+        });
+        isAdded = true;
+      }
+    if (isAdded) repaint();
+  };
+  const off = subscribeToStore(() => {
+    looking.value = scheduleAtNextFrame(attach);
+  });
+  attach();
+  paint(roots());
+  return toDisposable(() => {
+    off();
+    rows.disconnect();
+    painting.dispose();
+    looking.dispose();
+  });
 }
 
 /** The drawn row for one side + line number. */
@@ -292,6 +338,15 @@ export const DIFF_CSS = `
   oklch(from var(--diffs-token-light, var(--diffs-light)) min(l, var(--palest)) c h / max(alpha, 0.85)),
   oklch(from var(--diffs-token-dark, var(--diffs-dark)) max(l, var(--dimmest)) c h / max(alpha, 0.85))); }
 [data-code] { scrollbar-width: thin; overscroll-behavior-x: none; } /* as every other (styles/base.css), which can't reach in here */
+/* Whose lines (line-marks.ts): a picked person's in their colour, the one pointed at in a plain one. Before the
+   selected line's rule, which wins. */
+[data-line][data-nit-who] { --who: var(--ink-3); box-shadow: inset 2px 0 0 var(--who), inset 0 0 0 999px color-mix(in oklch, var(--who) 14%, transparent); }
+[data-line][data-nit-who="0"] { --who: var(--who-0); } [data-line][data-nit-who="1"] { --who: var(--who-1); } [data-line][data-nit-who="2"] { --who: var(--who-2); }
+[data-line][data-nit-who="3"] { --who: var(--who-3); } [data-line][data-nit-who="4"] { --who: var(--who-4); } [data-line][data-nit-who="5"] { --who: var(--who-5); }
+/* Who and when, after the code: drawn, not text, so copying the code leaves it out. */
+[data-line][data-nit-blame]::after { content: attr(data-nit-blame); margin-left: 4ch; font-family: var(--diffs-header-font-family); font-size: 12px; letter-spacing: 0; color: var(--ink-3); opacity: 0.75; white-space: pre; user-select: none; pointer-events: none; }
+[data-line][data-nit-blame-hover]::after { opacity: 1; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+[data-line][data-nit-blame-hover] { cursor: pointer; }
 [data-line][data-selected-line] { box-shadow: inset 2px 0 0 var(--blue), inset 0 0 0 999px var(--blue-tint); }
 [data-separator-content] { font-family: var(--diffs-header-font-family); font-size: 12px; letter-spacing: 0; color: var(--ink-3); }
 [data-separator=line-info-basic] [data-expand-button] { border: 0; }

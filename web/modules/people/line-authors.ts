@@ -96,3 +96,63 @@ export function blameLabel(authors: LineAuthors, of: LineAuthorOf, when = ago): 
 export function mentions(picked: readonly Who[]) {
   return picked.map((p) => p.handle ?? p.name).join(" ");
 }
+
+/** Each of a file's people as picked: their place among the picked (their colour), or -1. */
+export const pickedIndexes = (authors: LineAuthors, picked: readonly Who[]) =>
+  authors.people.map((p) => pickedAt(picked, whoOf(p)));
+
+/** How a row of the diff is marked: whose colour it takes ("p" for the person pointed at), and its words after the code. */
+export type RowMark = { who: string | null; label: string | null };
+
+/**
+ * The marks of the rows drawn, in the order they are drawn. A picked person's lines take their
+ * colour; the one pointed at in People, if not picked, a plain one. With blame on, a line says
+ * who wrote it where a run of one commit's lines starts, not on every line: a row after a gap, or
+ * after another commit's line on its side, says it again.
+ */
+export function rowMarks(
+  authors: LineAuthors,
+  drawn: readonly { side: Side; line: number }[],
+  {
+    picked,
+    pointed,
+    withLabels,
+    when = ago,
+  }: { picked: readonly number[]; pointed: number; withLabels: boolean; when?: (ms: number) => string },
+): RowMark[] {
+  const last: Partial<Record<Side, { line: number; key: number }>> = {};
+  return drawn.map(({ side, line }) => {
+    const of = authorOf(authors, side, line);
+    if (!of) {
+      delete last[side];
+      return { who: null, label: null };
+    }
+    const person = "uncommitted" in of ? -1 : of.person;
+    const at = person >= 0 ? picked[person] : -1;
+    const who = at >= 0 ? String(at) : person >= 0 && person === pointed ? "p" : null;
+    // Which commit, or -1 for lines not committed: a run is one of either.
+    const key = "uncommitted" in of ? -1 : authors.commits.indexOf(of.commit);
+    const before = last[side];
+    const starts = !before || before.line !== line - 1 || before.key !== key;
+    last[side] = { line, key };
+    return { who, label: withLabels && starts ? blameLabel(authors, of, when) : null };
+  });
+}
+
+/** The runs of lines on screen each picked person wrote, for the minimap: one per side, line after line. */
+export function pickedRuns(
+  authors: LineAuthors,
+  shown: readonly { side: Side; line: number }[],
+  picked: readonly number[],
+) {
+  const runs: { side: Side; start: number; end: number; at: number }[] = [];
+  for (const { side, line } of shown) {
+    const of = authorOf(authors, side, line);
+    const at = of && !("uncommitted" in of) ? picked[of.person] : -1;
+    if (at < 0) continue;
+    const run = runs.findLast((r) => r.side === side);
+    if (run && run.at === at && run.end === line - 1) run.end = line;
+    else runs.push({ side, start: line, end: line, at });
+  }
+  return runs;
+}
