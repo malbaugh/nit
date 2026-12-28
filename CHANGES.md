@@ -3,6 +3,7 @@
 What each release brings, newest first. nit shows it after it updates, and before, for the release it offers. A release adds its section here with its version bump; the release takes its notes from it.
 
 - Open in nit, in every app's Services menu on a Mac. Select a link to a pull request in Slack, a mail or a page, right-click, and choose Services → Open in nit to open its review. nit starts first if it isn't running. Where you selected no link, it opens the one you copied, which is how a Slack link shown as words opens. Settings → Connections gives it the shortcut ⌃⌥⌘O, or opens System Settings to choose another.
+- Fix: nit didn't let go of its caches when the Mac ran low on memory. The watch for it never started.
 
 ## 1.21.0
 

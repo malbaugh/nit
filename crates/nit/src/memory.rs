@@ -50,6 +50,9 @@ mod mac {
         }
     }
 
+    /// `DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL`, from `<dispatch/source.h>`.
+    const PRESSURE_LEVELS: usize = 0x02 | 0x04;
+
     extern "C" fn woken(_: *mut c_void) {
         super::under_pressure();
     }
@@ -63,10 +66,11 @@ mod mac {
                 #[allow(unsafe_code)]
                 let source = unsafe {
                     // SAFETY: libdispatch's exported type descriptor for memory-pressure sources;
-                    // the handle and mask are unused for this kind of source.
+                    // the handle is unused for this kind of source, and the mask names the
+                    // levels to hear of. With no level libdispatch makes no source at all.
                     let kind =
                         ptr::addr_of!(dispatch2::_dispatch_source_type_memorypressure).cast_mut();
-                    DispatchSource::new(kind, 0, 0, None)
+                    DispatchSource::new(kind, 0, PRESSURE_LEVELS, None)
                 };
                 source.set_event_handler_f(woken);
                 source.activate();
