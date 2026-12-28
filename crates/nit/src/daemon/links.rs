@@ -17,18 +17,13 @@ use serde_json::json;
 use super::launchpad::{answer, reviews, Told};
 use super::spec::{self, resolve, specs, Spec};
 use super::Daemon;
-use crate::app::forge_link::{encoded, ForgeLink, Page};
+use crate::app::forge_link::{encoded, ForgeLink, Page, FORGES};
 use crate::server::fail;
 use nit_app::error::explained;
 use nit_app::progress::Say;
 use nit_app::term;
 use nit_repo::copies::{Copies, Want};
 use nit_repo::git::Remote;
-
-/// The hosts nit copies a repository from with no more than a link: the forges everyone uses,
-/// and any whose repositories you have reviewed here. A link can come from any page you visit,
-/// and nit doesn't fetch from a host just because a page named it.
-const FORGES: [&str; 4] = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
 
 #[derive(Deserialize)]
 pub(super) struct LinkBody {
@@ -162,7 +157,8 @@ fn reviewed_in(link: &ForgeLink) -> Option<PathBuf> {
 }
 
 /// Whether nit may copy from `link`'s host: one of [`FORGES`], or a host of a repository you have
-/// reviewed here.
+/// reviewed here. A link can come from any page you visit, and nit doesn't fetch from a host just
+/// because a page named it.
 fn may_copy(link: &ForgeLink) -> anyhow::Result<()> {
     let host = link.host.as_str();
     let known = FORGES.contains(&host) || specs().iter().any(|s| s.host.as_deref() == Some(host));

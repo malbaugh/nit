@@ -4,6 +4,10 @@
 //! a commit, a comparison or a pull request: put `nit` in place of `https` and the page opens in
 //! nit. Only reading the link is here; `daemon/links.rs` opens what it names.
 
+/// The forges everyone uses: nit copies a repository from one with no more than a link
+/// (`daemon/links.rs`), and a link to one is a repository's wherever it is written.
+pub const FORGES: [&str; 4] = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
+
 /// The page of a repository a link names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeLink {
@@ -100,22 +104,30 @@ impl ForgeLink {
         })
     }
 
-    /// The link to a page of a repository in `text`: a link you selected or copied, or a whole
-    /// message with one in it. A link may be `https://`, `nit://` or have no scheme at all
+    /// The link to a page nit opens in `text`: a link you selected or copied, or a whole message
+    /// with one in it. A link may be `https://`, `nit://` or have no scheme at all
     /// (`github.com/acme/shop/pull/7`, as a chat shows one), and Slack's `<url|label>` is read for
-    /// its url. Of several, a pull request's comes first, then a page nit opens, then any other.
+    /// its url. Of several, a pull request's comes first.
+    ///
+    /// Text holds links to every site, and most have the shape `host/owner/name`
+    /// (`x.com/someone/status/1`), so only what can be a repository's page counts: a pull request,
+    /// a file, a folder, a commit or a comparison on any host (your company's GitHub), and a
+    /// repository itself on one of [`FORGES`] or at nit's scheme. A page nit doesn't open never does.
     #[must_use]
     pub fn find(text: &str) -> Option<Self> {
         let mut found: Vec<Self> = text
             .split(|c: char| c.is_whitespace() || "<>|\"'`()[]{}".contains(c))
-            .filter_map(as_link)
-            .filter_map(|link| Self::parse(&link))
+            .filter_map(|word| {
+                let link = as_link(word)?;
+                let ours = !link.starts_with('/');
+                Self::parse(&link).filter(|l| match l.page {
+                    Page::Other(_) => false,
+                    Page::Repo => ours || FORGES.contains(&l.host.as_str()),
+                    _ => true,
+                })
+            })
             .collect();
-        found.sort_by_key(|l| match l.page {
-            Page::Pull(_) => 0,
-            Page::Other(_) => 2,
-            _ => 1,
-        });
+        found.sort_by_key(|l| u8::from(!matches!(l.page, Page::Pull(_))));
         found.into_iter().next()
     }
 
@@ -355,9 +367,30 @@ mod tests {
             "ftp://github.com/acme/shop",
             "https://youtube.com/watch?v=x",
             "https://example.com",
+            // Other sites' pages have a repository's shape: a post, a profile's tab.
+            "https://x.com/someone/status/2137484800105795936",
+            "x.com/someone/media/",
+            "https://www.linkedin.com/in/someone/details",
+            // A page of a repository nit doesn't open.
+            "https://github.com/acme/shop/issues/3",
         ] {
             assert_eq!(ForgeLink::find(text), None, "{text:?}");
         }
+        // A pull request, a file or a commit is a repository's on any host: your company's GitHub.
+        assert_eq!(
+            pr("https://git.acme.dev/team/app/pull/12"),
+            Some("/git.acme.dev/team/app/pull/12".to_owned())
+        );
+        assert_eq!(
+            pr("https://github.com/acme/shop"),
+            Some("/github.com/acme/shop".to_owned())
+        );
+        // A repository on another host only at nit's scheme, which says it is one.
+        assert_eq!(pr("https://git.acme.dev/team/app"), None);
+        assert_eq!(
+            pr("nit://git.acme.dev/team/app"),
+            Some("/git.acme.dev/team/app".to_owned())
+        );
     }
 
     #[test]
