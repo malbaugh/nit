@@ -2,6 +2,24 @@
 
 What each release brings, newest first. nit shows it after it updates, and before, for the release it offers. A release adds its section here with its version bump; the release takes its notes from it.
 
+## 1.21.0
+
+- People shows who last changed each line of the open file, on both sides of the diff, and each person's share of the lines on screen. Click a name to mark their lines in the diff and on the minimap, in a colour of their own; point at a name to mark theirs while you do. **Copy @-names** copies the people you picked, and Esc lets them go.
+- A suggested reviewer opens to the files that make them one: those they own, and those they changed lately, with when. Click one to open it.
+- Inline blame: who last changed a run of lines, and when, after its code. Point at it for the commit, and click to open it. Turn it on with the button in the file's header, or in Settings → Diff.
+- Co-review learns from what you do with its findings, not only from what you dismiss. Accepting one, as it is or edited, counts for findings like it. A dismissed finding asks **Why?**: Wrong, Not worth raising or Already handled. Already handled teaches nothing.
+- Co-review is told about a kind of finding only once you've dismissed two as wrong, or three in all, and more than you accepted, in the last 90 days. One dismissal used to quiet every finding of its label across the repository. Minor kinds are raised less. An important kind is checked harder, never dropped.
+- A kind of finding is now its label, its severity and its file type, so dismissing a nitpick in a `.ts` file doesn't quiet nitpicks in `.rs` files.
+- Settings → Review Style shows each kind of finding you dismissed with its counts, whether co-review is told about it, what you did with proposals in the last 30 days, and the exact words co-review is told. Forget one kind, or everything. Nitpicks in co-review, Follow the reading order and Project guidelines live there too.
+- Code mode: `nit mcp` has an `execute` tool. Your agent writes one JavaScript or TypeScript program that calls nit's tools, and only what it returns goes into its context, in place of a call for each. Programs run sandboxed inside nit, can't write, and have limits on calls, time and memory. Turn it off in Settings → MCP.
+- The answers of `impact`, `diff` and `symbol` are kept, under everything they rest on, so the same question about the same code is answered again without the work. Settings → MCP shows how much is kept and the programs agents ran, with what each called, and forgets either.
+- Hover over a name the language server can't see into says why: the package isn't installed, or the file is outside every tsconfig, and what would help.
+- nit uses less memory, CPU and disk: smaller caches, language and MCP servers that stop when idle, and memory given back when the system runs low.
+- Fix: a security scanner that was scanning, or waiting for its database, offered to install it. Only one that isn't installed does.
+- Fix: Comment, Suggest and Ask AI on the bar under selected lines did nothing.
+- Fix: two notes under the same line drew a doubled line between them.
+- Fix: a one-line message under the code could cut its words off before the code's edge. It runs the code's whole width.
+
 ## 1.20.0
 
 - Settings → Languages is now Language servers. Each language's Settings opens it in a drawer, where you choose the server that answers for it: nit's choice, another one nit knows, or your own. Back to nit's choice puts it back. Want `tsrs` instead of `tsc` for TypeScript? Choose it there.
@@ -39,19 +57,6 @@ What each release brings, newest first. nit shows it after it updates, and befor
 - `nit --attach` comes back after your terminal restarts, in a terminal that supports the Program Resume Protocol, once you trust nit there. Leave with q and it doesn't.
 - Fix: a comment on lines could land on another line when the pull request moved and nit couldn't fetch its new commit. Now it isn't sent: it stays pending, saying why, with Fetch and try again. File comments and replies still post.
 - Fix: a co-review with an Agent Client Protocol agent no longer stops when the agent asks to run a command. nit says no, and the agent goes on with the review.
-- Co-review learns from what you do with its findings, not only from what you dismiss. Accepting one, as it is or edited, counts for findings like it. A dismissed finding asks **Why?**: Wrong, Not worth raising or Already handled. Already handled teaches nothing.
-- Co-review is told about a kind of finding only once you've dismissed two as wrong, or three in all, and more than you accepted, in the last 90 days. One dismissal used to quiet every finding of its label across the repository. Minor kinds are raised less. An important kind is checked harder, never dropped.
-- A kind of finding is now its label, its severity and its file type, so dismissing a nitpick in a `.ts` file doesn't quiet nitpicks in `.rs` files.
-- Settings → Review Style shows each kind of finding you dismissed with its counts, whether co-review is told about it, what you did with proposals in the last 30 days, and the exact words co-review is told. Forget one kind, or everything. Nitpicks in co-review, Follow the reading order and Project guidelines live there too.
-- Fix: a security scanner that was scanning, or waiting for its database, offered to install it. Only one that isn't installed does.
-- Code mode: `nit mcp` has an `execute` tool. Your agent writes one JavaScript or TypeScript program that calls nit's tools, and only what it returns goes into its context, in place of a call for each. Programs run sandboxed inside nit, can't write, and have limits on calls, time and memory. Turn it off in Settings → MCP.
-- The answers of `impact`, `diff` and `symbol` are kept, under everything they rest on, so the same question about the same code is answered again without the work. Settings → MCP shows how much is kept and the programs agents ran, with what each called, and forgets either.
-- Hover over a name the language server can't see into says why: the package isn't installed, or the file is outside every tsconfig, and what would help.
-- People shows who last changed each line of the open file, on both sides of the diff, and each person's share of the lines on screen. Click a name to mark their lines in the diff and on the minimap, in a colour of their own; point at a name to mark theirs while you do. **Copy @-names** copies the people you picked, and Esc lets them go.
-- A suggested reviewer opens to the files that make them one: those they own, and those they changed lately, with when. Click one to open it.
-- Inline blame: who last changed a run of lines, and when, after its code. Point at it for the commit, and click to open it. Turn it on with the button in the file's header, or in Settings → Diff.
-- Fix: Comment, Suggest and Ask AI on the bar under selected lines did nothing.
-- Fix: two notes under the same line drew a doubled line between them.
 
 ## 1.19.1
 
