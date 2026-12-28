@@ -40,6 +40,7 @@ import {
   InfoCircle,
   KeyCommand,
   Link,
+  MagicWand,
   NavArrowLeft,
   Page,
   PlugTypeA,
@@ -70,6 +71,7 @@ import { Connections } from "./pages/Connections";
 import { Diff } from "./pages/Diff";
 import { Mcp } from "./pages/Mcp";
 import { Notifications } from "./pages/Notifications";
+import { ReviewStyle } from "./pages/review-style/ReviewStyle";
 import { Security } from "./pages/Security";
 
 type PageEntry = { group?: string; title: string; icon: ReactNode; body: ReactNode };
@@ -83,6 +85,7 @@ const PAGES = Object.entries({
   diff: { group: "General", title: "Diff", icon: <GitCompare />, body: <Diff /> },
   notifications: { group: "General", title: "Notifications", icon: <Bell />, body: <Notifications /> },
   ai: { group: "Tools", title: "AI", icon: <Sparks />, body: <Ai /> },
+  "review-style": { group: "Tools", title: "Review Style", icon: <MagicWand />, body: <ReviewStyle /> },
   mcp: { group: "Tools", title: "MCP", icon: <PlugTypeA />, body: <Mcp /> },
   "language-servers": { group: "Tools", title: "Language servers", icon: <Code />, body: <LanguageServers /> },
   plugins: { group: "Tools", title: "Plugins", icon: <PuzzlePiece />, body: <Plugins /> },

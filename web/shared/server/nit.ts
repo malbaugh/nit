@@ -607,14 +607,34 @@ export type Learned = {
 };
 
 /**
+ * One thing a group's dismissed findings said, and how many of them said it.
+ */
+export type LearnedExample = {
+  text: string;
+  count: number;
+};
+
+/**
  * One group of findings the reviewer dismissed.
  */
 export type LearnedGroup = {
   group: FindingGroup;
   /**
+   * The group's kind, as the page names it: `Issues`, `Blocking issues`, `Structure comments`.
+   */
+  kind: string;
+  /**
    * The group in a sentence: what it is, what became of it, and what it said.
    */
   text: string;
+  /**
+   * Up to three of what its dismissals said, with how many times each was said.
+   */
+  examples: Array<LearnedExample>;
+  /**
+   * Why co-review does not use this group yet; `None` when it is told about it.
+   */
+  next: string | null;
   /**
    * Whether co-review is told about it: it has the evidence it needs.
    */

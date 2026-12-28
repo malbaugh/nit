@@ -22,7 +22,7 @@ Co-review remembers what you do with its findings: which you accept, which you e
 
 Co-review is told about a kind of finding, such as minor nitpicks in `.ts` files, once you've dismissed two as wrong or three in all, and more than you accepted, in the last 90 days. It raises fewer minor findings like those. It never drops an important kind: it checks one harder before it raises it.
 
-Settings → AI shows what it learned in each repository: each kind with its counts, whether co-review is told about it, and the exact words it's told. Forget one kind or everything. It stays on your computer.
+Settings → Review Style shows what it learned in each repository: each kind with its counts, whether co-review is told about it, and the exact words it's told. Forget one kind or everything. It stays on your computer. Nitpicks in co-review, Follow the reading order and Project guidelines are set there too.
 
 ## Learn from past reviews
 

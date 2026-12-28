@@ -155,8 +155,14 @@ pub struct Learned {
 #[serde(rename_all = "camelCase")]
 pub struct Group {
     pub group: FindingGroup,
+    /// The group's kind, as the page names it: `Issues`, `Blocking issues`, `Structure comments`.
+    pub kind: String,
     /// The group in a sentence: what it is, what became of it, and what it said.
     pub text: String,
+    /// Up to three of what its dismissals said, with how many times each was said.
+    pub examples: Vec<Example>,
+    /// Why co-review does not use this group yet; `None` when it is told about it.
+    pub next: Option<String>,
     /// Whether co-review is told about it: it has the evidence it needs.
     pub told: bool,
     /// Dismissed, other than as already handled; and of those, as wrong.
@@ -164,6 +170,19 @@ pub struct Group {
     pub wrong: usize,
     /// Accepted, as written or edited.
     pub accepted: usize,
+}
+
+/// One thing a group's dismissed findings said, and how many of them said it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    derive(ts_rs::TS),
+    ts(rename = "LearnedExample")
+)]
+#[serde(rename_all = "camelCase")]
+pub struct Example {
+    pub text: String,
+    pub count: usize,
 }
 
 /// What became of a repository's proposals of late: taken as written, edited, or dismissed, and
@@ -207,6 +226,9 @@ pub fn learned(outcomes: &[Outcome], now: i64) -> Learned {
         .filter(|(_, t)| t.dismissed() > 0)
         .map(|(group, t)| Group {
             text: line(&group, &t),
+            kind: kind_name(&group.label),
+            examples: examples(&t),
+            next: next(&t),
             told: t.told(),
             dismissed: t.dismissed(),
             wrong: t.wrong,
@@ -277,8 +299,8 @@ impl<'a> Tally<'a> {
     }
 }
 
-fn line(group: &FindingGroup, t: &Tally<'_>) -> String {
-    let kind = match group.label.as_str() {
+fn kind_name(label: &str) -> String {
+    match label {
         STRUCTURE => "Structure comments".to_owned(),
         other => {
             let noun = CommentLabel::named(other).map_or("finding", CommentLabel::noun);
@@ -287,7 +309,45 @@ fn line(group: &FindingGroup, t: &Tally<'_>) -> String {
                 format!("{}{}s", first.to_uppercase(), chars.as_str())
             })
         }
-    };
+    }
+}
+
+/// Up to [`GISTS`] of the group's dismissals' gists, the most said first.
+fn examples(t: &Tally<'_>) -> Vec<Example> {
+    most(t.gists.iter().copied())
+        .into_iter()
+        .take(GISTS)
+        .map(|(text, count)| Example {
+            text: text.to_owned(),
+            count,
+        })
+        .collect()
+}
+
+/// What the group still needs before co-review is told about it; `None` once it is told.
+fn next(t: &Tally<'_>) -> Option<String> {
+    if t.told() {
+        return None;
+    }
+    if t.wrong < WRONG_ENOUGH && t.dismissed() < DISMISSED_ENOUGH {
+        let wrong = WRONG_ENOUGH - t.wrong;
+        let dismissed = DISMISSED_ENOUGH - t.dismissed();
+        let noun = |n: usize| if n == 1 { "dismissal" } else { "dismissals" };
+        return Some(format!(
+            "Needs {wrong} more {} marked wrong, or {dismissed} more {}",
+            noun(wrong),
+            noun(dismissed)
+        ));
+    }
+    Some(format!(
+        "Needs more dismissals than acceptances: {} dismissed, {} accepted",
+        t.dismissed(),
+        t.accepted
+    ))
+}
+
+fn line(group: &FindingGroup, t: &Tally<'_>) -> String {
+    let kind = kind_name(&group.label);
     let severity = if group.severity == "important" {
         "important"
     } else {
@@ -549,8 +609,22 @@ mod tests {
         let none = learned(&many(2, "nit", "nit", UNSAID), NOW);
         assert_eq!(none.groups.len(), 1, "listed");
         assert!(!none.groups[0].told);
+        assert_eq!(none.groups[0].kind, "Nitpicks");
+        assert_eq!(
+            none.groups[0].examples,
+            [Example {
+                text: "Gist nit.".into(),
+                count: 2,
+            }]
+        );
+        assert_eq!(
+            none.groups[0].next.as_deref(),
+            Some("Needs 2 more dismissals marked wrong, or 1 more dismissal")
+        );
         assert_eq!(none.prompt, "");
-        assert!(learned(&many(2, "nit", "nit", WRONG), NOW).groups[0].told);
+        let told = learned(&many(2, "nit", "nit", WRONG), NOW);
+        assert!(told.groups[0].told);
+        assert_eq!(told.groups[0].next, None);
         assert!(learned(&many(3, "nit", "nit", UNSAID), NOW).groups[0].told);
     }
 
@@ -561,6 +635,10 @@ mod tests {
         let learnt = learned(&all, NOW);
         assert!(!learnt.groups[0].told, "wanted as often as not");
         assert_eq!(learnt.groups[0].accepted, 3);
+        assert_eq!(
+            learnt.groups[0].next.as_deref(),
+            Some("Needs more dismissals than acceptances: 3 dismissed, 3 accepted")
+        );
         let handled = Fate::Dismissed(Some(DismissReason::Handled));
         assert_eq!(learned(&many(5, "nit", "nit", handled), NOW).groups, []);
     }

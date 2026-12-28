@@ -7,9 +7,7 @@ import type { Auth } from "../../../engine";
 import { SETTINGS } from "../../../settings-defs";
 import { Segmented } from "../../controls/fields";
 import { Card, Page, Row, Section } from "../../controls/layout";
-import { Setting } from "../../controls/Setting";
 import { ApiKey } from "./ApiKey";
-import { Learned } from "./Learned";
 import { Subscription, WAYS } from "./Subscription";
 
 export function Ai() {
@@ -73,21 +71,6 @@ export function Ai() {
           )}
         </Card>
       </Section>
-      <Section>
-        <Card>
-          <Setting def={SETTINGS.nits} />
-          <Setting def={SETTINGS.guided} />
-          <Row
-            label="Project guidelines"
-            doc="The reviewer follows the project's own rules."
-            more="Read from the base branch, so a pull request can't rewrite them: AGENTS.md, CLAUDE.md, REVIEW.md, BUGBOT.md, .claude/rules and Copilot's instructions."
-            find="agents.md claude.md review.md bugbot rules copilot cursor instructions"
-          >
-            {null}
-          </Row>
-        </Card>
-      </Section>
-      <Learned />
     </Page>
   );
 }

@@ -24,6 +24,7 @@ const SETTINGS_PAGES = [
   "diff",
   "notifications",
   "ai",
+  "review-style",
   "mcp",
   "language-servers",
   "plugins",
