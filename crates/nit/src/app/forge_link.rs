@@ -100,6 +100,25 @@ impl ForgeLink {
         })
     }
 
+    /// The link to a page of a repository in `text`: a link you selected or copied, or a whole
+    /// message with one in it. A link may be `https://`, `nit://` or have no scheme at all
+    /// (`github.com/acme/shop/pull/7`, as a chat shows one), and Slack's `<url|label>` is read for
+    /// its url. Of several, a pull request's comes first, then a page nit opens, then any other.
+    #[must_use]
+    pub fn find(text: &str) -> Option<Self> {
+        let mut found: Vec<Self> = text
+            .split(|c: char| c.is_whitespace() || "<>|\"'`()[]{}".contains(c))
+            .filter_map(as_link)
+            .filter_map(|link| Self::parse(&link))
+            .collect();
+        found.sort_by_key(|l| match l.page {
+            Page::Pull(_) => 0,
+            Page::Other(_) => 2,
+            _ => 1,
+        });
+        found.into_iter().next()
+    }
+
     /// `owner/name`, as nit names a repository.
     #[must_use]
     pub fn repo(&self) -> String {
@@ -129,6 +148,27 @@ impl ForgeLink {
             _ => self.path(),
         }
     }
+}
+
+/// A word of text as [`ForgeLink::parse`] reads a link: `https://host/…` and `host/…` as the path
+/// `/host/…` on nit's server, `nit://…` as it is. A sentence's last mark isn't the link's, and a
+/// path of your disk (`/usr/local`) or another scheme's link (`ftp://`) isn't a page of a forge.
+fn as_link(word: &str) -> Option<String> {
+    let word = word
+        .trim_start_matches(['*', '_', '~'])
+        .trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_', '~']);
+    let lower = word.to_ascii_lowercase();
+    if let Some(at) = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| lower.starts_with(scheme).then_some(scheme.len()))
+    {
+        return Some(format!("/{}", &word[at..]));
+    }
+    if lower.starts_with("nit://") || lower.starts_with("nit-dev://") {
+        return Some(word.to_owned());
+    }
+    (!word.starts_with('/') && !word.contains("://") && word.contains('/'))
+        .then(|| format!("/{word}"))
 }
 
 /// A name in a link: the host, owner or repository, or a page's kind.
@@ -271,6 +311,53 @@ mod tests {
         );
         assert_eq!(ForgeLink::parse(&file.address()), Some(file));
         assert_eq!(encoded("src/ünï&.ts"), "src/%C3%BCn%C3%AF%26.ts");
+    }
+
+    #[test]
+    fn a_link_is_found_in_what_you_selected_however_it_is_written() {
+        let pr = |text: &str| ForgeLink::find(text).map(|l| l.path());
+        let seven = Some("/github.com/acme/shop/pull/7".to_owned());
+        for text in [
+            "https://github.com/acme/shop/pull/7",
+            "HTTPS://github.com/acme/shop/pull/7/files",
+            "http://github.com/acme/shop/pull/7",
+            "github.com/acme/shop/pull/7",
+            "nit://github.com/acme/shop/pull/7",
+            "  https://github.com/acme/shop/pull/7\n",
+            // A chat's message, and Slack's own markup for a link.
+            "can you look at https://github.com/acme/shop/pull/7? thanks",
+            "<https://github.com/acme/shop/pull/7|acme/shop#7>",
+            "(see https://github.com/acme/shop/pull/7).",
+            "*https://github.com/acme/shop/pull/7*",
+        ] {
+            assert_eq!(pr(text), seven, "{text:?}");
+        }
+        // A pull request comes before the repository or an issue that came first.
+        assert_eq!(
+            pr("https://github.com/acme/shop/issues/3 and https://github.com/acme/shop and github.com/acme/shop/pull/7"),
+            seven
+        );
+        assert_eq!(
+            pr("https://github.com/acme/shop/issues/3 https://github.com/acme/shop/blob/main/a.ts"),
+            Some("/github.com/acme/shop/blob/main/a.ts".to_owned())
+        );
+        assert_eq!(
+            ForgeLink::find("https://github.com/acme/shop/blob/main/a.ts#L12")
+                .unwrap()
+                .address(),
+            "/github.com/acme/shop/blob/main/a.ts#L12"
+        );
+        for text in [
+            "",
+            "PR #7",
+            "acme/shop",
+            "/usr/local/bin",
+            "ftp://github.com/acme/shop",
+            "https://youtube.com/watch?v=x",
+            "https://example.com",
+        ] {
+            assert_eq!(ForgeLink::find(text), None, "{text:?}");
+        }
     }
 
     #[test]

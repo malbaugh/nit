@@ -41,7 +41,8 @@ const MADE_FROM: &str = "build.txt";
 
 /// The bundle's Info.plist: nit's name and icon, in the menu bar only (no Dock icon). An app is
 /// held to App Transport Security, which refuses plain HTTP: the menu bar panel's page comes from
-/// nit's own server over it, at either of the names nit serves on (`app::hosts`).
+/// nit's own server over it, at either of the names nit serves on (`app::hosts`). It opens nit's
+/// links, and offers Open in nit in every app's Services menu (`services.rs`).
 #[must_use]
 pub fn info_plist(id: &str, name: &str, version: &str) -> String {
     let insecure = "<dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>";
@@ -71,6 +72,7 @@ pub fn info_plist(id: &str, name: &str, version: &str) -> String {
   </dict></array>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key><dict><key>NSExceptionDomains</key><dict>{}</dict></dict>
+  {}
 </dict>
 </plist>
 "#,
@@ -81,7 +83,8 @@ pub fn info_plist(id: &str, name: &str, version: &str) -> String {
         escape_markup(version),
         escape_markup(id),
         crate::this_nit::scheme(),
-        hosts
+        hosts,
+        super::services::entry(name)
     )
 }
 
@@ -143,14 +146,16 @@ fn register(flag: &str, app: &Path) {
     .status();
 }
 
-/// Takes the app away, wherever nit put it: `nit uninstall`.
+/// Takes the app away, wherever nit put it, and the shortcut of its service: `nit uninstall`.
 pub fn remove() {
+    super::services::forget(identity().0);
     for app in [home(), cached(&nit_app::store::home())] {
         if ours(&app) {
             register("-u", &app);
             let _ = std::fs::remove_dir_all(&app);
         }
     }
+    super::services::refresh();
 }
 
 /// The program inside the bundle, made (or made again) when it isn't this nit's: written beside,
@@ -201,6 +206,8 @@ pub fn ensure(exe: &Path, build: &str) -> anyhow::Result<PathBuf> {
     std::fs::rename(&next, &app)?;
     // LaunchServices learns of it now, not at its next look: macOS asks it whose a notification is.
     register("-f", &app);
+    // And the Services menu, which shows Open in nit, of what this one offers.
+    super::services::refresh();
     Ok(inside)
 }
 
@@ -241,6 +248,9 @@ mod tests {
             "<key>CFBundleShortVersionString</key><string>1.7.0</string>",
             "<key>LSUIElement</key><true/>",
             "<key>CFBundleURLSchemes</key><array><string>nit-dev</string></array>",
+            // Open in nit, in every app's Services menu, sent to this app by its name.
+            "<key>NSMessage</key><string>openInNit</string>",
+            "<key>NSPortName</key><string>nit</string>",
         ] {
             assert!(plist.contains(wanted), "{wanted}");
         }

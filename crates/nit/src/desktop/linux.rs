@@ -224,8 +224,8 @@ fn remove_from(dir: &Path) {
 }
 
 /// `nit open-link <link>`, what the entry runs: starts nit's server when it isn't running, and opens
-/// the page `link` names (`nit://github.com/acme/shop/blob/main/x.ts#L3`, or its `https://`
-/// address) in your browser, signed in. `nit://start`, from a page whose server stopped, only
+/// the page `link` names (`nit://github.com/acme/shop/blob/main/x.ts#L3`, its `https://` address,
+/// or text with one in it: `ForgeLink::find`) in your browser, signed in. `nit://start`, from a page whose server stopped, only
 /// starts it; anything else opens the Launchpad.
 ///
 /// # Errors
@@ -235,10 +235,7 @@ pub async fn open(link: &str) -> anyhow::Result<()> {
     if link.ends_with("://start") {
         return Ok(());
     }
-    let link = link
-        .strip_prefix("https://")
-        .map_or_else(|| link.to_owned(), |rest| format!("/{rest}"));
-    let to = ForgeLink::parse(&link).map_or_else(|| "/".to_owned(), |l| l.address());
+    let to = ForgeLink::find(link).map_or_else(|| "/".to_owned(), |l| l.address());
     let crate::link::Linked { url } =
         crate::link::answered(&crate::link::Request::Link { to: to.clone() }).await?;
     if url.is_empty() {

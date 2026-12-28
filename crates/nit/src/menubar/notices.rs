@@ -7,10 +7,10 @@
 //! This app is also started on its own, with no server to read (`respond`): by macOS, when you
 //! click a notification after nit's server stopped; by you, from Spotlight or the Dock; by a page
 //! whose server stopped (`nit://start`); by a link to a page of a repository
-//! (`nit://github.com/acme/shop/pull/7`). It starts nit's server, opens what was clicked (the
-//! Launchpad, when you opened the app; the review, for a link; nothing for the page, which is
-//! there already), and ends. Opened while nit runs, this process opens the Launchpad, or the
-//! review a link names.
+//! (`nit://github.com/acme/shop/pull/7`); by Open in nit, in another app's Services menu
+//! (`desktop/services.rs`). It starts nit's server, opens what was clicked (the Launchpad, when you
+//! opened the app; the review, for a link; nothing for the page, which is there already), and
+//! ends. Opened while nit runs, this process opens the Launchpad, or the review a link names.
 
 #![allow(unsafe_code)]
 
@@ -228,6 +228,13 @@ fn alert(mtm: MainThreadMarker, title: &str, text: &str) {
     }
 }
 
+/// What a pasteboard holds of `kind` (`public.url`, `public.utf8-plain-text`), as text.
+fn read(board: &AnyObject, kind: &str) -> Option<String> {
+    let text: Option<Retained<NSString>> =
+        unsafe { msg_send![board, stringForType: &*NSString::from_str(kind)] };
+    text.map(|t| t.to_string())
+}
+
 /// Opens `to` in your browser, signed in.
 fn open(mtm: MainThreadMarker, to: &str) {
     let Some(url) = reach(mtm, to) else { return };
@@ -329,6 +336,43 @@ define_class!(
             }
             for link in links {
                 open(self.mtm(), &link.address());
+            }
+            self.end();
+        }
+
+        /// Open in nit, from another app's Services menu or its shortcut (`desktop/services.rs`):
+        /// the link in what you selected, or else the one you copied (an app built on Chromium
+        /// sends a link's words, not where it goes). Answered at once, so the app you are in
+        /// never waits for nit to start: the review opens after.
+        #[unsafe(method(openInNit:userData:error:))]
+        fn service(&self, sent: &AnyObject, _data: Option<&NSString>, _error: *mut *mut AnyObject) {
+            self.ivars().answered.set(true);
+            let copied: Option<Retained<AnyObject>> = AnyClass::get(c"NSPasteboard")
+                .and_then(|class| unsafe { msg_send![class, generalPasteboard] });
+            let found = [Some(sent), copied.as_deref()]
+                .into_iter()
+                .flatten()
+                .flat_map(|board| [read(board, "public.url"), read(board, "public.utf8-plain-text")])
+                .flatten()
+                .find_map(|text| ForgeLink::find(&text))
+                .map(|link| link.address());
+            let to = NSString::from_str(found.as_deref().unwrap_or_default());
+            let to: &AnyObject = &to;
+            unsafe { self.performSelector_withObject_afterDelay(sel!(openFound:), Some(to), 0.0) };
+        }
+
+        /// What Open in nit found: its review, opened in your browser; nothing found is said.
+        #[unsafe(method(openFound:))]
+        fn open_found(&self, to: &NSString) {
+            let to = to.to_string();
+            if to.is_empty() {
+                alert(
+                    self.mtm(),
+                    "No link to open in nit",
+                    "Select a link to a pull request, or copy it, then choose Open in nit again.",
+                );
+            } else {
+                open(self.mtm(), &to);
             }
             self.end();
         }
@@ -451,6 +495,7 @@ pub fn run(icon: bool) -> ! {
     let notices = Notices::new(mtm, Some(NSFileHandle::fileHandleWithStandardInput()), icon);
     unsafe {
         let _: () = msg_send![&*app, setDelegate: &*notices];
+        let _: () = msg_send![&*app, setServicesProvider: &*notices];
     }
     app.run();
     std::process::exit(0)
@@ -478,7 +523,9 @@ pub fn respond() -> ! {
     let notices = Notices::new(mtm, None, None);
     unsafe {
         let _: () = msg_send![&*app, setDelegate: &*notices];
-        // A click and a page's ask come in as the app starts.
+        // Before it runs: macOS started it for Open in nit, whose request comes in at once.
+        let _: () = msg_send![&*app, setServicesProvider: &*notices];
+        // A click, a page's ask and Open in nit come in as the app starts.
         notices.performSelector_withObject_afterDelay(sel!(openedByHand:), None, WAITS_FOR_CLICK);
         notices.performSelector_withObject_afterDelay(sel!(quit:), None, 30.0);
     }

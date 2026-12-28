@@ -1,8 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { reasonOf } from "~/shared/server/answers";
 import { api } from "~/shared/server/api";
-import { githubAccountQuery, queryClient } from "~/shared/server/query";
+import { githubAccountQuery, queryClient, servicesMenuQuery } from "~/shared/server/query";
 import { appScheme, bookmarklet } from "~/shared/services/host-links";
+import { INotificationService } from "~/shared/services/notification-service";
+import { useService } from "~/shared/state/service";
+import { Button } from "~/ui/Button";
 import { SETTINGS } from "../../settings-defs";
 import { Status } from "../controls/CheckAgain";
 import { Card, Cmd, Page, Pending, Row, Section, useSettingsRepo } from "../controls/layout";
@@ -109,10 +113,59 @@ function OpenFromGitHub() {
   );
 }
 
+/**
+ * Open in nit, in every app's Services menu on a Mac (`desktop/services.rs`): a link selected or
+ * copied in Slack, a mail or a page opens its review. Its shortcut is the system's own; nit gives it
+ * one when you ask, and System Settings changes it. Where nit's app isn't, there is no section.
+ */
+function FromOtherApps() {
+  const q = useQuery(servicesMenuQuery);
+  const notifications = useService(INotificationService);
+  const s = q.data;
+  if (!s?.offered) return null;
+  const attempt = (work: () => Promise<unknown>, failed: string): Promise<void> =>
+    work().then(
+      () => undefined,
+      (e) => notifications.error(failed, { why: reasonOf(e), again: () => void attempt(work, failed) }),
+    );
+  const give = () =>
+    api.setServicesShortcut().then((next) => queryClient.setQueryData(servicesMenuQuery.queryKey, next));
+  return (
+    <Section title="From other apps">
+      <Card>
+        <Row
+          label={s.title}
+          doc="Select a link to a pull request in any app, or copy it, then choose Services → Open in nit, or press its shortcut. An app you had open may need a restart to know a new shortcut."
+          find="services menu right click context shortcut keyboard hotkey slack mail link open"
+        >
+          <span className="flex items-center gap-3">
+            <Status
+              tone={s.shortcut ? "bg-green" : "bg-ink-3"}
+              text={s.shortcut ? `Shortcut ${s.shortcut}` : "In the Services menu"}
+            />
+            {s.shortcut ? null : (
+              <Button size="sm" onClick={() => attempt(give, `Couldn't give it ${s.suggested}`)}>
+                Use {s.suggested}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              onClick={() => attempt(() => api.openShortcutSettings(), "Couldn't open System Settings")}
+            >
+              {s.shortcut ? "Change" : "Choose another"}
+            </Button>
+          </span>
+        </Row>
+      </Card>
+    </Section>
+  );
+}
+
 export function Connections() {
   return (
-    <Page title="Connections" about="The account nit reads pull requests with.">
+    <Page title="Connections" about="The account nit reads pull requests with, and how links reach nit.">
       <GitHub />
+      <FromOtherApps />
     </Page>
   );
 }

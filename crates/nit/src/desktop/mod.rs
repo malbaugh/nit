@@ -12,6 +12,8 @@ use mac as here;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "macos")]
+pub mod services;
 
 /// What `nit uninstall` says it takes away.
 pub use here::WHAT;

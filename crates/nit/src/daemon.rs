@@ -20,6 +20,7 @@ mod links;
 mod menubar;
 pub mod notify;
 mod routes;
+mod services_menu;
 mod settings;
 mod socket;
 mod spec;

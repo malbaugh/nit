@@ -232,6 +232,15 @@ export type PackageInfo = {
 export type NotificationStatus = { os: string; reach: "allowed" | "not-asked" | "denied" | "unavailable" };
 
 /**
+ * `/api/services-menu`: whether nit's Mac app offers Open in nit in every app's Services menu
+ * (never elsewhere), the menu item's `title`, its `shortcut` as menus show it (`⌃⌥⌘O`; null for
+ * none) and the one nit `suggested`.
+ */
+export type ServicesMenu =
+  | { offered: false }
+  | { offered: true; title: string; shortcut: string | null; suggested: string };
+
+/**
  * The lines of a stream as they arrive. A line is kept in pieces until its end: the review's
  * line is tens of megabytes for a big change, and looking for its end in all of it again at
  * each piece read it over and over.
@@ -317,6 +326,12 @@ export const api = {
   testNotification: () => request<NotificationStatus & { shown: boolean }>("POST", "/api/notifications/test", {}),
   /** Opens the system's settings for nit's notifications (a Mac's System Settings). */
   openSystemNotifications: () => request<{ ok: true }>("POST", "/api/notifications/system", {}),
+  /** Open in nit, in every app's Services menu on a Mac (`daemon/services_menu.rs`). */
+  servicesMenu: () => request<ServicesMenu>("GET", "/api/services-menu"),
+  /** Gives Open in nit nit's shortcut; refused when another service has it, by that one's name. */
+  setServicesShortcut: () => request<ServicesMenu>("POST", "/api/services-menu/shortcut", {}),
+  /** Opens System Settings at the keyboard's shortcuts, where Open in nit's is changed. */
+  openShortcutSettings: () => request<{ ok: true }>("POST", "/api/services-menu/system", {}),
   /** This page is (or isn't) the window in front: nit never notifies about what you are looking at. */
   focus: (focused: boolean) => request<{ ok: true }>("POST", "/api/focus", { focused }).catch(() => undefined),
   /** `check` has nit ask GitHub for a newer release now, not at its next hourly look. */

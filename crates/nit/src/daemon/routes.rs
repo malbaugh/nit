@@ -15,7 +15,7 @@ use axum::{middleware, Json, Router};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use super::{launchpad, license, notify, update, Daemon, LINK_TTL};
+use super::{launchpad, license, notify, services_menu, update, Daemon, LINK_TTL};
 use crate::app::forge_link::ForgeLink;
 use crate::app::hosts;
 use crate::server::{self, fail};
@@ -65,6 +65,15 @@ pub(super) fn router(d: Arc<Daemon>) -> Router {
         .route("/api/notifications/ask", post(notify::ask))
         .route("/api/notifications/test", post(notify::test))
         .route("/api/notifications/system", post(notify::system_settings))
+        .route("/api/services-menu", get(services_menu::status))
+        .route(
+            "/api/services-menu/shortcut",
+            post(services_menu::use_shortcut),
+        )
+        .route(
+            "/api/services-menu/system",
+            post(services_menu::system_settings),
+        )
         .route("/api/service", post(update::login_service))
         .route("/api/service/declined", post(update::login_declined))
         .route("/r/{id}/api/refresh", post(launchpad::refresh_review))

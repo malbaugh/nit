@@ -2,6 +2,8 @@
 
 What each release brings, newest first. nit shows it after it updates, and before, for the release it offers. A release adds its section here with its version bump; the release takes its notes from it.
 
+- Open in nit, in every app's Services menu on a Mac. Select a link to a pull request in Slack, a mail or a page, right-click, and choose Services → Open in nit to open its review. nit starts first if it isn't running. Where you selected no link, it opens the one you copied, which is how a Slack link shown as words opens. Settings → Connections gives it the shortcut ⌃⌥⌘O, or opens System Settings to choose another.
+
 ## 1.21.0
 
 - People shows who last changed each line of the open file, on both sides of the diff, and each person's share of the lines on screen. Click a name to mark their lines in the diff and on the minimap, in a colour of their own; point at a name to mark theirs while you do. **Copy @-names** copies the people you picked, and Esc lets them go.

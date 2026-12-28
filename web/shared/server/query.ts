@@ -389,6 +389,13 @@ export const notificationsQuery = queryOptions({
   refetchInterval: 3000,
 });
 
+/** Open in nit in the Mac's Services menu, asked while it is on screen: you may be changing its shortcut in System Settings. */
+export const servicesMenuQuery = queryOptions({
+  queryKey: ["services-menu"],
+  queryFn: api.servicesMenu,
+  refetchInterval: 3000,
+});
+
 /** What co-review has learned in `review`'s repository. */
 export const learnedQuery = (review: string | null) =>
   queryOptions({ queryKey: ["learned", review ?? ""], queryFn: () => api.learned(review), ...LOADED });
