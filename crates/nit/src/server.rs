@@ -8,6 +8,7 @@ pub mod agent;
 mod api;
 mod code;
 mod conflicts;
+mod context;
 mod desk;
 mod drafts;
 mod github;
@@ -129,6 +130,10 @@ where
         .route(
             "/api/learned",
             get(learned::learned).delete(learned::forget),
+        )
+        .route(
+            "/api/context",
+            get(context::context).delete(context::forget),
         )
         .route("/api/asks", get(drafts::asks))
         .route("/api/asks/{id}", delete(drafts::delete_ask))

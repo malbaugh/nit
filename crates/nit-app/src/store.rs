@@ -48,6 +48,15 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_default(PathBuf::from)
 }
 
+/// How many tool answers nit keeps for one repository: the most recently used.
+const FACTS_KEPT: usize = 200;
+
+/// The longest answer kept, in bytes of JSON: a longer one is worked out again.
+const MOST_FACT: usize = 512 * 1024;
+
+/// How many programs an agent ran nit keeps for one repository: the newest.
+const EXECUTIONS_KEPT: usize = 100;
+
 /// How many outcomes of proposals nit remembers for one repository: the newest.
 const OUTCOMES_KEPT: usize = 500;
 
@@ -222,7 +231,21 @@ impl Store {
                 file_kind text not null,
                 at integer not null
             );
-            create index if not exists dismissal_repo on dismissal (repo, at);",
+            create index if not exists dismissal_repo on dismissal (repo, at);
+            create table if not exists fact (
+                repo text not null,
+                key text not null,
+                value text not null,
+                at integer not null,
+                primary key (repo, key)
+            );
+            create index if not exists fact_repo on fact (repo, at);
+            create table if not exists execution (
+                repo text not null,
+                value text not null,
+                at integer not null
+            );
+            create index if not exists execution_repo on execution (repo, at);",
         )?;
         // Databases from before these columns existed get them once.
         for (table, column) in [
@@ -627,6 +650,135 @@ impl Store {
     }
 }
 
+/// The context store: what the agents' tools answered, kept by everything the answer rests on,
+/// and the programs agents ran over the tools. Both are the repository's, on this machine.
+impl Store {
+    /// The answer kept under `key`, marked used now so it is kept longest.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn fact(&self, repo: &str, key: &str, now: i64) -> Result<Option<Value>, StoreError> {
+        let db = self.db();
+        let value: Option<String> = db
+            .query_row(
+                "update fact set at = ?3 where repo = ?1 and key = ?2 returning value",
+                params![repo, key, now],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.and_then(|v| serde_json::from_str(&v).ok()))
+    }
+
+    /// Keeps `answer` under `key`; the least recently used go past [`FACTS_KEPT`]. An answer
+    /// longer than [`MOST_FACT`] isn't kept.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn keep_fact(
+        &self,
+        repo: &str,
+        key: &str,
+        answer: &Value,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let value = answer.to_string();
+        if value.len() > MOST_FACT {
+            return Ok(());
+        }
+        let db = self.db();
+        db.execute(
+            "insert into fact (repo, key, value, at) values (?1, ?2, ?3, ?4)
+             on conflict (repo, key) do update set value = excluded.value, at = excluded.at",
+            params![repo, key, value, now],
+        )?;
+        db.execute(
+            "delete from fact where repo = ?1 and rowid not in
+               (select rowid from fact where repo = ?1 order by at desc, rowid desc limit ?2)",
+            params![repo, i64::try_from(FACTS_KEPT).unwrap_or(0)],
+        )?;
+        Ok(())
+    }
+
+    /// How many answers are kept for the repository, and their bytes.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn facts_kept(&self, repo: &str) -> Result<(usize, usize), StoreError> {
+        let (count, bytes): (i64, i64) = self.db().query_row(
+            "select count(*), coalesce(sum(length(value)), 0) from fact where repo = ?1",
+            [repo],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((
+            usize::try_from(count).unwrap_or(0),
+            usize::try_from(bytes).unwrap_or(0),
+        ))
+    }
+
+    /// Forgets every answer kept for the repository: the next call works each out again.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn forget_facts(&self, repo: &str) -> Result<(), StoreError> {
+        self.db()
+            .execute("delete from fact where repo = ?1", [repo])?;
+        Ok(())
+    }
+
+    /// Keeps a program an agent ran; the oldest go past [`EXECUTIONS_KEPT`].
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn record_execution(&self, repo: &str, run: &Value, now: i64) -> Result<(), StoreError> {
+        let db = self.db();
+        db.execute(
+            "insert into execution (repo, value, at) values (?1, ?2, ?3)",
+            params![repo, run.to_string(), now],
+        )?;
+        db.execute(
+            "delete from execution where repo = ?1 and rowid not in
+               (select rowid from execution where repo = ?1 order by at desc, rowid desc limit ?2)",
+            params![repo, i64::try_from(EXECUTIONS_KEPT).unwrap_or(0)],
+        )?;
+        Ok(())
+    }
+
+    /// The programs agents ran in the repository, newest first, each with when (`at`, in ms).
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn executions(&self, repo: &str) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut query = db.prepare_cached(
+            "select value, at from execution where repo = ?1 order by at desc, rowid desc",
+        )?;
+        let rows = query.query_map([repo], |row| {
+            let value: String = row.get(0)?;
+            let at: i64 = row.get(1)?;
+            Ok((value, at))
+        })?;
+        let mut runs = Vec::new();
+        for row in rows {
+            let (value, at) = row?;
+            if let Ok(Value::Object(mut run)) = serde_json::from_str::<Value>(&value) {
+                run.insert("at".into(), at.into());
+                runs.push(Value::Object(run));
+            }
+        }
+        Ok(runs)
+    }
+
+    /// Forgets the programs agents ran in the repository.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn forget_executions(&self, repo: &str) -> Result<(), StoreError> {
+        self.db()
+            .execute("delete from execution where repo = ?1", [repo])?;
+        Ok(())
+    }
+}
+
 /// The findings co-review learns about together: of one label and severity, in one kind of file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
@@ -978,5 +1130,54 @@ mod tests {
         assert_eq!(left, 0);
         drop(Store::at(&file, "p:a").unwrap());
         assert_eq!(s.outcomes("repo").unwrap().len(), 1, "moved once");
+    }
+
+    /// Kept answers are the repository's, the least recently used go first, and one too long
+    /// isn't kept.
+    #[test]
+    fn answers_are_kept_by_repository_and_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::at(&dir.path().join("nit.db"), "p:a").unwrap();
+        let answer = serde_json::json!({"data": {"files": []}, "text": "No changes."});
+        s.keep_fact("repo", "k1", &answer, 1).unwrap();
+        assert_eq!(s.fact("repo", "k1", 2).unwrap(), Some(answer.clone()));
+        assert_eq!(s.fact("other", "k1", 2).unwrap(), None);
+        for i in 0..FACTS_KEPT {
+            s.keep_fact(
+                "repo",
+                &format!("n{i}"),
+                &answer,
+                3 + i64::try_from(i).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(s.facts_kept("repo").unwrap().0, FACTS_KEPT);
+        assert_eq!(
+            s.fact("repo", "k1", 9_999).unwrap(),
+            None,
+            "used least lately"
+        );
+        let long = serde_json::json!({"text": "x".repeat(MOST_FACT)});
+        s.keep_fact("repo", "long", &long, 10_000).unwrap();
+        assert_eq!(s.fact("repo", "long", 10_001).unwrap(), None);
+        s.forget_facts("repo").unwrap();
+        assert_eq!(s.facts_kept("repo").unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn programs_agents_ran_are_kept_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::at(&dir.path().join("nit.db"), "p:a").unwrap();
+        for i in 0..=EXECUTIONS_KEPT {
+            let run = serde_json::json!({"program": format!("return {i};"), "calls": []});
+            s.record_execution("repo", &run, i64::try_from(i).unwrap())
+                .unwrap();
+        }
+        let runs = s.executions("repo").unwrap();
+        assert_eq!(runs.len(), EXECUTIONS_KEPT);
+        assert_eq!(runs[0]["program"], format!("return {EXECUTIONS_KEPT};"));
+        assert_eq!(runs[0]["at"], i64::try_from(EXECUTIONS_KEPT).unwrap());
+        s.forget_executions("repo").unwrap();
+        assert_eq!(s.executions("repo").unwrap(), Vec::<Value>::new());
     }
 }

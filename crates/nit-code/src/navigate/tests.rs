@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::{Navigator, Parsed, SearchOptions};
+use super::{Hit, Hits, Navigator, Parsed, SearchOptions, Tally};
 use crate::tokendiff::Noise;
 use nit_app::types::Side;
 
@@ -596,6 +596,51 @@ async fn impact_spends_a_budget_on_a_slow_server_and_goes_on_next_time() {
     assert_eq!(second["settled"], json!(true), "{second}");
 }
 
+/// The agent's searches say what they found as data: grep marks definitions, several texts
+/// each get a tally and each line the ones it holds, and find ranks files by name.
+#[tokio::test]
+async fn the_agents_searches_answer_with_what_they_found() {
+    let (_dir, nav) = repo(&FILES).await;
+    let grep = nav
+        .grep_for_agent("resolveToken", false, |_| false)
+        .await
+        .unwrap();
+    let def = Hit {
+        path: "src/token.ts".into(),
+        line: 1,
+        text: "export function resolveToken(cfg: Config) {".into(),
+        definition: true,
+        holds: Vec::new(),
+    };
+    assert!(grep.hits.contains(&def), "{grep:?}");
+    assert!(grep.tallies.is_empty() && !grep.more, "{grep:?}");
+    let nothing = nav.grep_for_agent("nothingLikeThis", false, |_| false);
+    assert_eq!(nothing.await.unwrap(), Hits::default());
+    let multi = nav
+        .multi_grep_for_agent(&["café".into(), "hook".into()], Some("*.conf"), |_| false)
+        .await
+        .unwrap();
+    let tally = |text: &str, lines, files| Tally {
+        text: text.into(),
+        lines,
+        files,
+    };
+    assert_eq!(multi.tallies, [tally("café", 0, 0), tally("hook", 1, 1)]);
+    assert_eq!(
+        multi.hits,
+        [Hit {
+            path: "notes.conf".into(),
+            line: 1,
+            text: "hook = resolveToken".into(),
+            definition: false,
+            holds: vec!["hook".into()],
+        }]
+    );
+    let files = nav.find_for_agent("token", |_| false).await.unwrap();
+    assert_eq!(files[0].path, "src/token.ts");
+    assert_eq!(nav.files("token").await[0], "src/token.ts");
+}
+
 #[tokio::test]
 async fn navigation_over_a_repo() {
     let (_dir, nav) = repo(&FILES).await;
@@ -663,33 +708,6 @@ async fn navigation_over_a_repo() {
         json!([])
     );
 
-    // The agent's tools: grep marks definitions, find_files ranks by name.
-    let grep = nav
-        .grep_for_agent("resolveToken", false, |_| false)
-        .await
-        .unwrap();
-    assert!(
-        grep.contains("src/token.ts:1 [def]: export function resolveToken(cfg: Config) {"),
-        "{grep}"
-    );
-    assert_eq!(
-        nav.grep_for_agent("nothingLikeThis", false, |_| false)
-            .await,
-        None
-    );
-    let multi = nav
-        .multi_grep_for_agent(&["café".into(), "hook".into()], Some("*.conf"), |_| false)
-        .await;
-    assert_eq!(
-        multi,
-        "\"café\": none; \"hook\": 1 line in 1 file\nnotes.conf:1 [hook]: hook = resolveToken"
-    );
-    assert!(nav
-        .find_for_agent("token", |_| false)
-        .await
-        .starts_with("src/token.ts"));
-    assert_eq!(nav.files("token").await[0], "src/token.ts");
-
     // Identifiers as the page asks for them.
     assert_eq!(
         nav.identifiers("src/use.ts", Side::Additions, 1).await,
@@ -717,9 +735,11 @@ async fn an_agents_multi_grep_finds_lines_with_any_of_its_patterns() {
     .await;
     let multi = nav
         .multi_grep_for_agent(&["alpha".into(), "beta".into()], None, |_| false)
-        .await;
+        .await
+        .unwrap();
+    let paths: Vec<&str> = multi.hits.iter().map(|h| h.path.as_str()).collect();
     for file in ["src/a.ts", "src/b.ts", "src/both.ts"] {
-        assert!(multi.contains(file), "{file} missing from:\n{multi}");
+        assert!(paths.contains(&file), "{file} missing from {paths:?}");
     }
 }
 
@@ -741,14 +761,30 @@ async fn an_agents_multi_grep_says_which_pattern_each_line_holds() {
         "instanceof Response",
     ]
     .map(String::from);
-    let multi = nav.multi_grep_for_agent(&patterns, None, |_| false).await;
-    assert!(
-        multi.starts_with("\"Rate limit exceeded\": 1 line in 1 file; \"status === 429\": 1 line in 1 file; \"instanceof Response\": none\n"),
-        "{multi}"
+    let multi = nav
+        .multi_grep_for_agent(&patterns, None, |_| false)
+        .await
+        .unwrap();
+    let tallies: Vec<(&str, usize, usize)> = multi
+        .tallies
+        .iter()
+        .map(|t| (t.text.as_str(), t.lines, t.files))
+        .collect();
+    assert_eq!(
+        tallies,
+        [
+            ("Rate limit exceeded", 1, 1),
+            ("status === 429", 1, 1),
+            ("instanceof Response", 0, 0)
+        ]
     );
-    assert!(
-        multi.contains("src/client.ts:1 [status === 429]: if (res.status === 429) retry();"),
-        "{multi}"
+    let client = multi.hits.iter().find(|h| h.path == "src/client.ts");
+    assert_eq!(
+        client.map(|h| (h.text.as_str(), h.holds.clone())),
+        Some((
+            "if (res.status === 429) retry();",
+            vec!["status === 429".to_owned()]
+        ))
     );
 }
 
@@ -759,22 +795,14 @@ async fn an_agents_grep_keeps_to_a_file_named_before_the_text() {
         ("src/view.ts", "const mesh = 1;\n"),
     ])
     .await;
-    let grep = nav
-        .grep_for_agent("src/occt.cc mesh", false, |_| false)
-        .await
-        .unwrap();
-    assert!(
-        grep.contains("src/occt.cc") && !grep.contains("src/view.ts"),
-        "{grep}"
-    );
-    let grep = nav
-        .grep_for_agent("occt.cc mesh", false, |_| false)
-        .await
-        .unwrap();
-    assert!(
-        grep.contains("src/occt.cc") && !grep.contains("src/view.ts"),
-        "{grep}"
-    );
+    for query in ["src/occt.cc mesh", "occt.cc mesh"] {
+        let grep = nav.grep_for_agent(query, false, |_| false).await.unwrap();
+        let paths: Vec<&str> = grep.hits.iter().map(|h| h.path.as_str()).collect();
+        assert!(
+            !paths.is_empty() && paths.iter().all(|p| *p == "src/occt.cc"),
+            "{query}: {paths:?}"
+        );
+    }
 }
 
 /// The guideline files, as nit-ai's `is_guideline_file` names them, enough for the test.
@@ -791,6 +819,7 @@ async fn an_agents_search_never_shows_a_guideline_file() {
         ("src/token.ts", "export const resolveToken = 1;\n"),
     ])
     .await;
+    let paths = |hits: &Hits| -> Vec<String> { hits.hits.iter().map(|h| h.path.clone()).collect() };
     let grep = nav
         .grep_for_agent("resolveToken", false, guideline)
         .await
@@ -801,26 +830,25 @@ async fn an_agents_search_never_shows_a_guideline_file() {
             None,
             guideline,
         )
-        .await;
-    for found in [&grep, &multi] {
-        assert!(found.contains("src/token.ts"), "{found}");
-        assert!(
-            !found.contains(".md") && !found.contains("cached"),
-            "{found}"
-        );
+        .await
+        .unwrap();
+    for found in [paths(&grep), paths(&multi)] {
+        assert_eq!(found, ["src/token.ts"]);
     }
     let unhidden = nav
         .grep_for_agent("resolveToken", false, |_| false)
         .await
         .unwrap();
     assert!(
-        unhidden.contains("AGENTS.md"),
-        "the files are there to find: {unhidden}"
+        paths(&unhidden).contains(&"AGENTS.md".to_owned()),
+        "the files are there to find: {unhidden:?}"
     );
-    let files = nav.find_for_agent("md", guideline).await;
+    let files = nav.find_for_agent("md", guideline).await.unwrap();
     assert!(
-        !files.contains("AGENTS.md") && !files.contains("x.md"),
-        "{files}"
+        files.iter().all(|f| !std::path::Path::new(&f.path)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))),
+        "{files:?}"
     );
 }
 
@@ -1164,6 +1192,25 @@ async fn go_to_definition_follows_imports() {
     assert_eq!(first("thing").await, "src/lib/impl.ts:1 function");
     assert_eq!(first("val").await, "src/value.ts:1 constant");
     assert_eq!(first("visible").await, "src/value.ts:1 constant");
+}
+
+/// A name from a package is told from one of the project's own: through a relative import or a
+/// tsconfig path it is the project's, and a namespace's member is its namespace's.
+#[tokio::test]
+async fn a_name_is_known_to_come_from_a_package_or_the_project() {
+    let mut files = IMPORTS.to_vec();
+    files.push((
+        "scripts/run.mjs",
+        "import { writeFileSync } from \"node:fs\";\nimport * as path from \"path\";\nimport { thing } from \"../src/lib\";\nimport * as L from \"~/lib\";\nconst here = 1;\nwriteFileSync(path.join(here), thing(), L.thing());\n",
+    ));
+    let (_dir, nav) = repo(&files).await;
+    let from = async |name: &str| nav.package_of(name, "scripts/run.mjs", 6).await;
+    assert_eq!(from("writeFileSync").await.as_deref(), Some("node:fs"));
+    assert_eq!(from("join").await.as_deref(), Some("path"));
+    assert_eq!(from("path").await.as_deref(), Some("path"));
+    for own in ["thing", "here", "L"] {
+        assert_eq!(from(own).await, None, "{own}");
+    }
 }
 
 fn parsed(path: &str, source: &str) -> Arc<Parsed> {

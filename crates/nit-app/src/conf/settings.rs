@@ -256,6 +256,7 @@ impl Default for Hide {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Ai {
     /// Which agent reviews.
     pub reviewer: Reviewer,
@@ -268,6 +269,9 @@ pub struct Ai {
     /// that review only, if it runs nothing of the branch's own (no build files) and isn't one
     /// you added.
     pub start_language_servers: bool,
+    /// Code mode: agents may run a program over nit's tools that read (`execute`), so a question
+    /// that takes many calls is one, and only what the program returns reaches their context.
+    pub code_mode: bool,
     pub nit: Nit,
     pub claude: Claude,
     pub codex: Codex,
@@ -281,6 +285,7 @@ impl Default for Ai {
             nits: true,
             fetch_sources: true,
             start_language_servers: true,
+            code_mode: true,
             nit: Nit::default(),
             claude: Claude::default(),
             codex: Codex::default(),

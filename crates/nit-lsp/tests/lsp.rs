@@ -750,7 +750,10 @@ async fn hover_is_markdown_and_code_comes_fenced() {
         ]
     });
     let server = Lsp::with_connect(adapter(), &root, connect);
+    assert_eq!(server.running().await, None, "none runs before it starts");
     up(&server).await;
+    // Which of TypeScript's servers answers is told by its program.
+    assert_eq!(server.running().await.as_deref(), Some("tsc"));
     let here = "packages/app/src/total.ts";
     assert_eq!(
         server.hover(here, 4, 45).await,

@@ -93,6 +93,10 @@ rand = "0.10"
 crossterm = "0.29"
 anyhow = "1"
 futures-util = "0.3"
+# Code mode: the agent's programs over nit's tools, confined (no files, network or timers).
+# Pinned: 0.x, and a saved run resumes only in the build that saved it. Without `locale`, which
+# is ICU's tables (~5 MB): a program's dates and numbers format as ISO and plain decimals.
+psychoscript = { version = "=0.10.3", default-features = false, features = ["compiler"] }
 mime_guess = "2"
 # The Unicode root collation, as JavaScript's localeCompare sorts.
 icu_collator = "2"

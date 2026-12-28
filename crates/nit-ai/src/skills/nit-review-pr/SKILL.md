@@ -16,6 +16,10 @@ nit's tools read the change by syntax, imports and language servers, and answer 
 5. **The hunt.** Go through what you have read by "What to hunt" below, in its order.
 6. **Structure and quality,** only after correctness: `structure.md`, and your own skills that fit the change (name the skill each finding comes from).
 
+## Many calls as one program
+
+When nit offers `execute`, use it for a loop over the tools whose middle answers you don't need to read: `symbol` with `show: ["callers"]` on each function of the diff, then `read` each call. Write it as one JavaScript or TypeScript program that calls `tools.<name>(input)` and returns only what you will reason about. `types("symbol")` gives the shape of a tool's answer. Call a tool directly when you will read its whole answer anyway (`review`, one `diff`, one `read`), when one answer decides the next question, or to report a finding: check each finding with direct calls. A program can't comment, reply or open a review, and a failed one says the line, why it failed, and the calls it had made.
+
 ## What to hunt
 
 Bugs first, then the three places they hide. Each row is a question to put to the change, not a pattern to match.

@@ -31,6 +31,7 @@ use nit_ai::tools::{self, Engine, Question, Toolset};
 use nit_app::conf::page::prefs_now;
 use nit_app::sync::lock;
 use nit_app::types::{CoReview, Draft, Lens, LiveEvent, Place, Side};
+use nit_code::navigate::{FoundFile, Hits};
 use nit_code::patch::{changed_paths, file_diff, hunk_ranges};
 use nit_repo::git;
 
@@ -60,19 +61,23 @@ impl Engine for AppState {
         (self.branch.clone(), self.base.clone())
     }
 
-    async fn grep(&self, query: &str, regex: bool) -> Option<String> {
+    async fn grep(&self, query: &str, regex: bool) -> Result<Hits, String> {
         self.nav
             .grep_for_agent(query, regex, is_guideline_file)
             .await
     }
 
-    async fn multi_grep(&self, patterns: &[String], constraints: Option<&str>) -> String {
+    async fn multi_grep(
+        &self,
+        patterns: &[String],
+        constraints: Option<&str>,
+    ) -> Result<Hits, String> {
         self.nav
             .multi_grep_for_agent(patterns, constraints, is_guideline_file)
             .await
     }
 
-    async fn find(&self, query: &str) -> String {
+    async fn find(&self, query: &str) -> Result<Vec<FoundFile>, String> {
         self.nav.find_for_agent(query, is_guideline_file).await
     }
 
@@ -103,6 +108,22 @@ impl Engine for AppState {
 
     async fn reply(&self, id: &str, body: &str) -> Result<String, String> {
         self.desk_reply(id, body).await
+    }
+
+    async fn reading(&self) -> Option<String> {
+        super::context::reading(self).await
+    }
+
+    async fn recall(&self, key: &str) -> Option<Value> {
+        super::context::recall(self, key)
+    }
+
+    async fn remember(&self, key: &str, answer: Value) {
+        super::context::remember(self, key, &answer);
+    }
+
+    async fn executed(&self, run: &tools::execute::Executed) {
+        super::context::executed(self, run);
     }
 }
 

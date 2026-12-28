@@ -282,18 +282,21 @@ export const identifiersQuery = (rev: string, at: At) =>
 /**
  * What the language server says about a word, for the hover card. Only an answer is kept:
  * "nothing" may be a server that was busy, starting or had failed, so it is an error here, which
- * isn't kept, and the next rest on the word asks again. Nor is one that warns about the packages:
- * installing them changes nothing in the review, so the next rest asks whether the warning holds.
+ * isn't kept, and the next rest on the word asks again. Nor is one that warns about the packages,
+ * or says why the server said nothing: installing packages or adding the file to a tsconfig
+ * changes nothing in the review, so the next rest asks whether the answer holds.
  */
 export const hoverQuery = (rev: string, at: At, col: number) =>
   queryOptions({
     queryKey: ["hover", rev, at.path, at.line, col],
     queryFn: async () => {
       const answer = await api.hover(at, col);
-      if (!answer.markdown) throw new Error("No answer yet");
-      return { markdown: answer.markdown, packages: answer.packages ?? null };
+      const packages = answer.packages ?? null;
+      if (answer.markdown) return { markdown: answer.markdown, packages, why: null };
+      if (answer.why) return { markdown: "", packages, why: answer.why };
+      throw new Error("No answer yet");
     },
-    staleTime: (q) => (q.state.data?.packages ? 0 : Number.POSITIVE_INFINITY),
+    staleTime: (q) => (q.state.data?.packages || q.state.data?.why ? 0 : Number.POSITIVE_INFINITY),
     retry: false,
   });
 
@@ -382,6 +385,10 @@ export const notificationsQuery = queryOptions({
 /** What co-review has learned in `review`'s repository. */
 export const learnedQuery = (review: string | null) =>
   queryOptions({ queryKey: ["learned", review ?? ""], queryFn: () => api.learned(review), ...LOADED });
+
+/** What the context store keeps in `review`'s repository. */
+export const contextQuery = (review: string | null) =>
+  queryOptions({ queryKey: ["context", review ?? ""], queryFn: () => api.context(review), ...LOADED });
 
 /** Your plugins, with their commands and their state, for Settings → Plugins: asked through `review`. */
 export const pluginsQuery = (review: string | null) =>

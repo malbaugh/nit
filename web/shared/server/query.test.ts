@@ -1,7 +1,22 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { api } from "./api";
-import { boundFileText, FILE_TEXT_KEPT, keptQuery, warmCommits } from "./query";
+import { boundFileText, FILE_TEXT_KEPT, hoverQuery, keptQuery, warmCommits } from "./query";
+
+test("a hover with nothing but why the server said nothing is an answer, asked again next time; with neither, it is none", async () => {
+  const at = { path: "a.mjs", side: "additions", line: 3 } as const;
+  const why = "tsrs has nothing on `writeFileSync` (from `node:fs`).";
+  const hover = spyOn(api, "hover").mockResolvedValue({ markdown: null, source: "lsp", packages: null, why });
+  const client = new QueryClient();
+  expect(await client.fetchQuery(hoverQuery("r1", at, 9))).toEqual({ markdown: "", packages: null, why });
+  // Adding the file to a tsconfig changes nothing in the review: the next rest asks again.
+  await client.fetchQuery(hoverQuery("r1", at, 9));
+  expect(hover).toHaveBeenCalledTimes(2);
+
+  hover.mockResolvedValue({ markdown: null, source: "lsp" });
+  await expect(client.fetchQuery(hoverQuery("r1", at, 10))).rejects.toThrow("No answer yet");
+  hover.mockRestore();
+});
 
 test("warming the commits page asks for the newest commit's patch only when it is small", async () => {
   const commit = (sha: string) => ({ sha }) as unknown as Awaited<ReturnType<typeof api.commits>>["commits"][number];

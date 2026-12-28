@@ -44,6 +44,9 @@ What each release brings, newest first. nit shows it after it updates, and befor
 - A kind of finding is now its label, its severity and its file type, so dismissing a nitpick in a `.ts` file doesn't quiet nitpicks in `.rs` files.
 - Settings → AI shows each kind of finding you dismissed with its counts, whether co-review is told about it, what you did with proposals in the last 30 days, and the exact words co-review is told. Forget one kind, or everything.
 - Fix: a security scanner that was scanning, or waiting for its database, offered to install it. Only one that isn't installed does.
+- Code mode: `nit mcp` has an `execute` tool. Your agent writes one JavaScript or TypeScript program that calls nit's tools, and only what it returns goes into its context, in place of a call for each. Programs run sandboxed inside nit, can't write, and have limits on calls, time and memory. Turn it off in Settings → MCP.
+- The answers of `impact`, `diff` and `symbol` are kept, under everything they rest on, so the same question about the same code is answered again without the work. Settings → MCP shows how much is kept and the programs agents ran, with what each called, and forgets either.
+- Hover over a name the language server can't see into says why: the package isn't installed, or the file is outside every tsconfig, and what would help.
 
 ## 1.19.1
 

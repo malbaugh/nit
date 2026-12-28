@@ -12,9 +12,17 @@ claude mcp add nit -- nit mcp
 
 ## The tools
 
-Each tool does one job: `review`, `impact`, `diff`, `read`, `symbol`, `search`, `checks` and `source`. Together they tell your agent what a change can break, which checks failed, the diff by syntax with reformatting set aside, and a dependency's own source at the version you use.
+Each tool does one job: `review`, `impact`, `diff`, `read`, `symbol`, `search`, `checks`, `source` and `execute`. Together they tell your agent what a change can break, which checks failed, the diff by syntax with reformatting set aside, and a dependency's own source at the version you use.
 
 The `comment` tool leaves the agent's comments in nit as drafts, for you to keep or drop.
+
+### Code mode
+
+With `execute`, an agent writes one JavaScript or TypeScript program that calls the tools, in place of a call for each, and only what the program returns goes into its context. The callers of every changed function, each one read, is one call. Programs run in a sandbox inside nit, with no files, network or timers, and can call only the tools that read: not `comment`, `reply` or `review`. Each one gets at most 60 tool calls, 4 at once, 2 minutes, 20 seconds of its own work and 64 MB. When one fails, nit says the line, why, and the calls it had made. Turn it off in Settings → MCP → Run a program over the tools.
+
+### What the tools keep
+
+The answers of `impact`, `diff` and `symbol` are kept in nit's store on this machine, under everything they rest on: the change, the input, the base, nit's version and the language servers running. The same question about the same code is answered again without the work, byte for byte as before. An answer with a note, like a server still loading, isn't kept. The programs agents ran are kept too, with what each called and how it ended. Settings → MCP shows both, and forgets either.
 
 ## Your comments, worked through
 

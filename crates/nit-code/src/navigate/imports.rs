@@ -159,6 +159,28 @@ impl Navigator {
         .boxed()
     }
 
+    /// The package `name`, used on `line` of `path` as it is now, comes from: an import of it
+    /// (`writeFileSync` from `node:fs`), or of the namespace it is read from (`fs.writeFileSync`
+    /// with `import * as fs from "node:fs"`), whose specifier isn't relative and names nothing in
+    /// the checkout outside `node_modules`. None for a name declared here, or brought in from the
+    /// project's own files (through a tsconfig path too).
+    pub async fn package_of(&self, name: &str, path: &str, line: u32) -> Option<String> {
+        let file = self.parsed(path, Side::Additions).await?;
+        let ns = file.namespace_of(line, name).await;
+        let binding = match ns.and_then(|ns| file.import(&ns)) {
+            Some(b) if b.imported == "*" => b,
+            _ => file.import(name)?,
+        };
+        let spec = binding.spec.as_str();
+        if spec.starts_with('.') || spec.starts_with('/') {
+            return None;
+        }
+        let own = self
+            .resolve_spec(path, spec)
+            .is_some_and(|target| !target.split('/').any(|part| part == "node_modules"));
+        (!own).then(|| spec.to_owned())
+    }
+
     /// Follows the import of `name` used on a line (including `ns.name` for `import * as ns`).
     pub(super) async fn through_imports(
         &self,

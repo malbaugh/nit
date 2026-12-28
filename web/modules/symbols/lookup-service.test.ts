@@ -53,6 +53,15 @@ test("a slow answer shows the loading card first; several places show in the pee
   });
 });
 
+test("a definition the server can't see says why in the peek", async () => {
+  const why = "The TypeScript server has nothing on `writeFileSync`, from `node:fs`: it can't see that package.";
+  const { lookups, store } = setUp({
+    definition: async () => ({ results: [], source: "tree-sitter", name: "writeFileSync", note: why }) as never,
+  });
+  await lookups.lookUp("definition", { name: "writeFileSync" });
+  expect(store.get().peek).toMatchObject({ kind: "definition", status: "ready", results: [], note: why });
+});
+
 test("several names on the line open the picker, each name once", async () => {
   const { lookups, store } = setUp({
     identifiers: async () => [

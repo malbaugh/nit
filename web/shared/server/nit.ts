@@ -256,6 +256,16 @@ export type Conflicts = {
 };
 
 /**
+ * What Settings shows of the context store: how many answers are kept and their size, and the
+ * programs agents ran, newest first.
+ */
+export type Context = {
+  answers: number;
+  bytes: number;
+  programs: Array<Executed & { at: number }>;
+};
+
+/**
  * Where a name is declared (`/api/definition`). `name` is null when there was none to ask
  * about; `source` is null when nobody could read the file.
  */
@@ -263,6 +273,11 @@ export type Definitions = {
   name: string | null;
   results: Array<Place>;
   source: FoundBy | null;
+  /**
+   * Why there are none, when nit can tell: the name comes from a package the language
+   * server can't see from this file.
+   */
+  note?: string;
 };
 
 /**
@@ -271,6 +286,26 @@ export type Definitions = {
 export type Edition =
   | { "edition": "pro" } & ProReason
   | { "edition": "community" } & Locked;
+
+/**
+ * A program `execute` ran, as nit keeps it for the reviewer to look back on.
+ */
+export type Executed = {
+  program: string;
+  calls: Array<ToolCall>;
+  /**
+   * From the start to the answer.
+   */
+  ms: number;
+  /**
+   * How many bytes of answer went back, when it ended well.
+   */
+  returned: number | null;
+  /**
+   * Why it failed, when it did.
+   */
+  failed: string | null;
+};
 
 /**
  * What CODEOWNERS says of a file: the file it was read from (null where the repository has
@@ -322,6 +357,11 @@ export type Hover = {
    * null when nothing is.
    */
   packages?: PackagesProblem | null;
+  /**
+   * Why the language server said nothing, when nit can tell (the name comes from a package
+   * it can't see from this file): the card says it in place of the docs.
+   */
+  why?: string;
 };
 
 /**
@@ -1011,6 +1051,22 @@ export type ServerPlaces = {
    * The server is still reading the project.
    */
   loading?: boolean;
+};
+
+/**
+ * One tool call a program made.
+ */
+export type ToolCall = {
+  tool: string;
+  input: unknown;
+  /**
+   * How long it took, waiting its turn included.
+   */
+  ms: number;
+  /**
+   * Why it failed, when it did: the program was told by an error it could catch.
+   */
+  failed: string | null;
 };
 
 /**

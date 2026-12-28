@@ -387,10 +387,21 @@ pub async fn fetch(
 const MOST_FILES: usize = 20_000;
 const MOST_HITS: usize = 60;
 
-/// Lines of the package at `dir` that contain `query`, as `path:line  text`: build output and
-/// vendored folders left out, a file over a megabyte or not text skipped.
+/// A line of a package's source that holds the text searched for.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct SourceLine {
+    /// The file, from the package's top.
+    pub path: String,
+    pub line: usize,
+    /// The line, trimmed and cut at 200 characters.
+    pub text: String,
+}
+
+/// Lines of the package at `dir` that contain `query`: build output and vendored folders left
+/// out, a file over a megabyte or not text skipped.
 #[must_use]
-pub fn search(dir: &Path, query: &str) -> Vec<String> {
+pub fn search(dir: &Path, query: &str) -> Vec<SourceLine> {
     let mut hits = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     let mut files = 0;
@@ -432,9 +443,11 @@ pub fn search(dir: &Path, query: &str) -> Vec<String> {
                 .display()
                 .to_string();
             for (n, line) in text.lines().enumerate().filter(|(_, l)| l.contains(query)) {
-                let line = line.trim();
-                let line: String = line.chars().take(200).collect();
-                hits.push(format!("{rel}:{}  {line}", n + 1));
+                hits.push(SourceLine {
+                    path: rel.clone(),
+                    line: n + 1,
+                    text: line.trim().chars().take(200).collect(),
+                });
                 if hits.len() >= MOST_HITS {
                     break;
                 }
@@ -569,7 +582,11 @@ mod tests {
         let serde = installed(&root, Ecosystem::Cargo, "serde", &caches).unwrap();
         assert_eq!(
             search(&serde.dir, "Serialize"),
-            ["src/lib.rs:1  pub trait Serialize {}"]
+            [SourceLine {
+                path: "src/lib.rs".into(),
+                line: 1,
+                text: "pub trait Serialize {}".into()
+            }]
         );
         assert_eq!(top(&serde.dir), ["src/"]);
     }

@@ -405,7 +405,7 @@ impl AppState {
 }
 
 /// The language server that reads a checkout's JavaScript packages.
-const TYPESCRIPT: &str = "typescript";
+pub(super) const TYPESCRIPT: &str = "typescript";
 
 /// What is wrong with the checkout's packages for the TypeScript server's types (none installed,
 /// or the main clone's while the review changes them), when that server answers for `path`.

@@ -3,150 +3,241 @@
 use std::fmt::Write;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::plan::Ask;
-use super::text::places;
+use super::text::{places, typed, Place, Said};
 use super::{At, Question};
 
+/// Where a name is declared: `symbol`'s `definition`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct Definition {
+    pub places: Vec<Place>,
+    /// A language server said so; else it is nit's own reading of imports and syntax.
+    pub exact: bool,
+}
+
 /// Where the name at `at` is declared, through imports.
-pub(super) async fn definition(ask: &Ask<'_>, at: &At) -> Result<String, String> {
+pub(super) async fn definition(ask: &Ask<'_>, at: &At) -> Result<Said, String> {
     let found = ask.intel(Question::Definition(at.clone())).await?;
-    let exact = found["source"] == "lsp";
-    Ok(match places(&found["results"]) {
-        none if none.is_empty() => format!("No declaration of {} found.", at.name),
-        list if exact => list,
+    let found = Definition {
+        places: typed(&found["results"]),
+        exact: found["source"] == "lsp",
+    };
+    let text = match places(&found.places) {
+        _ if found.places.is_empty() => format!("No declaration of {} found.", at.name),
+        list if found.exact => list,
         // A line after the answer says why, when a server is off or loading.
         list => format!("{list}(nit's own reading)\n"),
-    })
+    };
+    Ok(Said::new(&found, text))
+}
+
+/// A name's uses in code, not comments or strings: `symbol`'s `uses`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct Uses {
+    /// On lines the change touches.
+    pub changed: Vec<Place>,
+    /// Elsewhere.
+    pub untouched: Vec<Place>,
+    /// The same text in files nit has no grammar for, not checked to be the same thing.
+    pub text: Vec<Place>,
+    /// There are more than nit lists.
+    pub truncated: bool,
+}
+
+impl Uses {
+    /// The lines this change touches first.
+    fn text(&self, name: &str) -> String {
+        let mut out = String::new();
+        for (title, list) in [
+            ("Touched by this change", &self.changed),
+            ("Elsewhere", &self.untouched),
+            ("Same text, not checked to be the same thing", &self.text),
+        ] {
+            let list = places(list);
+            if !list.is_empty() {
+                let _ = write!(out, "{title}:\n{list}");
+            }
+        }
+        if self.truncated {
+            out.push_str("(more than nit lists; narrow it with scope)\n");
+        }
+        if out.is_empty() {
+            format!("No use of {name} found.")
+        } else {
+            out
+        }
+    }
 }
 
 /// Every use of `name`, the change's lines first.
-pub(super) async fn references(ask: &Ask<'_>, name: &str) -> Result<String, String> {
+pub(super) async fn references(ask: &Ask<'_>, name: &str) -> Result<Said, String> {
     let found = ask
         .intel(Question::References {
             name: name.to_owned(),
         })
         .await?;
-    Ok(uses(&found, name))
+    let uses: Uses = typed(&found);
+    Ok(Said::new(&uses, uses.text(name)))
+}
+
+/// Who calls a function: `symbol`'s `callers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct Callers {
+    /// A language server answered: `places` are exact.
+    pub exact: bool,
+    /// The callers the language server found.
+    pub places: Vec<Place>,
+    /// With no language server, or one that found none while code elsewhere calls the name:
+    /// its uses by nit's reading instead, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub by_name: Option<ByName>,
+}
+
+/// A name's uses by nit's reading, standing in for its callers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ByName {
+    /// Why no language server's answer: "the language server is still loading", "no language
+    /// server is on for this file", "the language server sees none".
+    pub why: String,
+    /// In files of the declaration's language, the declaration left out, calls first.
+    pub uses: Uses,
+    /// How many uses in files of another language were left out.
+    pub left_out: usize,
+}
+
+impl Callers {
+    fn text(&self, name: &str) -> String {
+        let Some(by_name) = &self.by_name else {
+            return if self.places.is_empty() {
+                format!("Nothing calls {name}.")
+            } else {
+                places(&self.places)
+            };
+        };
+        let mut uses = by_name.uses.text(name);
+        if by_name.left_out > 0 {
+            let _ = writeln!(
+                uses,
+                "({} uses in files of another language left out)",
+                by_name.left_out
+            );
+        }
+        format!(
+            "Callers by nit's reading ({}): {name}'s uses, the calls among them.\n{uses}",
+            by_name.why
+        )
+    }
 }
 
 /// Who calls the function at `at`: the language server's answer, or by nit's reading when it
 /// has none.
-pub(super) async fn callers(ask: &Ask<'_>, at: &At) -> Result<String, String> {
+pub(super) async fn callers(ask: &Ask<'_>, at: &At) -> Result<Said, String> {
     let found = ask.intel(Question::Callers(at.clone())).await?;
-    let list = places(&found["results"]);
+    let mut callers = Callers {
+        exact: waiting(&found).is_none(),
+        places: typed(&found["results"]),
+        by_name: None,
+    };
     // No language server to ask, or one that found none (TypeScript with no tsconfig sees only
     // the open file): the name's uses by nit's reading, the calls among them.
     let why = match waiting(&found) {
         Some(_) if found["loading"] == true => "the language server is still loading",
         Some(_) => "no language server is on for this file",
-        None if list.is_empty() => "the language server sees none",
-        None => return Ok(list),
+        None if callers.places.is_empty() => "the language server sees none",
+        None => return Ok(Said::new(&callers, callers.text(&at.name))),
     };
     let name = at.name.as_str();
-    let uses = ask
-        .intel(Question::References {
+    let uses: Uses = typed(
+        &ask.intel(Question::References {
             name: name.to_owned(),
         })
-        .await?;
-    Ok(
-        if waiting(&found).is_none() && !called_elsewhere(&uses, &at.path, name) {
-            format!("Nothing calls {name}.")
-        } else {
-            callers_by_name(why, uses, (&at.path, Some(at.line)), name)
-        },
-    )
+        .await?,
+    );
+    if waiting(&found).is_some() || called_elsewhere(&uses, &at.path, name) {
+        let (uses, left_out) = calls_first(uses, &at.path, Some(at.line), name);
+        callers.by_name = Some(ByName {
+            why: why.to_owned(),
+            uses,
+            left_out,
+        });
+    }
+    Ok(Said::new(&callers, callers.text(name)))
+}
+
+/// A name's type and docs: `symbol`'s `type`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct TypeDocs {
+    /// As the language server writes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub markdown: Option<String>,
+    /// Why there is none, when the language server is why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub why: Option<String>,
 }
 
 /// The type and docs of the name at `at`.
-pub(super) async fn hover(ask: &Ask<'_>, at: &At) -> Result<String, String> {
+pub(super) async fn hover(ask: &Ask<'_>, at: &At) -> Result<Said, String> {
     let found = ask.intel(Question::Hover(at.clone())).await?;
-    Ok(match (found["markdown"].as_str(), waiting(&found)) {
-        (Some(markdown), _) => markdown.to_owned(),
-        (None, Some(why)) => why.to_owned(),
+    let docs = TypeDocs {
+        markdown: found["markdown"].as_str().map(str::to_owned),
+        why: waiting(&found).map(str::to_owned),
+    };
+    let text = match (&docs.markdown, &docs.why) {
+        (Some(markdown), _) => markdown.clone(),
+        (None, Some(why)) => why.clone(),
         (None, None) => format!("Nothing known about {}.", at.name),
-    })
-}
-
-/// An identifier's uses: the lines this change touches first.
-pub(super) fn uses(found: &Value, name: &str) -> String {
-    let mut out = String::new();
-    for (title, key) in [
-        ("Touched by this change", "changed"),
-        ("Elsewhere", "untouched"),
-        ("Same text, not checked to be the same thing", "text"),
-    ] {
-        let list = places(&found[key]);
-        if !list.is_empty() {
-            let _ = write!(out, "{title}:\n{list}");
-        }
-    }
-    if found["truncated"] == true {
-        out.push_str("(more than nit lists; narrow it with scope)\n");
-    }
-    if out.is_empty() {
-        format!("No use of {name} found.")
-    } else {
-        out
-    }
+    };
+    Ok(Said::new(&docs, text))
 }
 
 /// A name's uses narrowed to the ones that can be a call of `name` declared on `line` of `path`:
 /// those in files of a language that shares names with it, not the declaration, calls (`name(`)
-/// first. How many other languages' it left out.
-fn calls_first(found: &mut Value, path: &str, line: Option<u64>, name: &str) -> usize {
+/// first; and how many other languages' it left out.
+fn calls_first(mut uses: Uses, path: &str, line: Option<u64>, name: &str) -> (Uses, usize) {
     let lang = nit_core::Lang::from_path(path);
     let mut left_out = 0;
-    for key in ["changed", "untouched", "text"] {
-        let Some(list) = found[key].as_array_mut() else {
-            continue;
-        };
-        list.retain(|place| !(place["path"] == path && place["line"].as_u64() == line));
+    for list in [&mut uses.changed, &mut uses.untouched, &mut uses.text] {
+        list.retain(|place| !(place.path == path && Some(place.line) == line));
         let before = list.len();
-        list.retain(|place| {
-            let theirs = place["path"].as_str().and_then(nit_core::Lang::from_path);
-            match (lang, theirs) {
+        list.retain(
+            |place| match (lang, nit_core::Lang::from_path(&place.path)) {
                 (Some(ours), Some(theirs)) => ours.shares_names_with(theirs),
                 _ => true,
-            }
-        });
+            },
+        );
         left_out += before - list.len();
         list.sort_by_key(|place| {
-            let line = place["text"]
-                .as_str()
-                .or_else(|| place["snippet"].as_str())
-                .unwrap_or("");
+            let line = if place.text.is_empty() {
+                place.snippet.as_deref().unwrap_or("")
+            } else {
+                &place.text
+            };
             !is_call(line, name)
         });
     }
-    left_out
-}
-
-/// `callers` without a language server: the name's uses by nit's reading in files of the
-/// declaration's language, calls first.
-fn callers_by_name(why: &str, mut found: Value, at: (&str, Option<u64>), name: &str) -> String {
-    let left_out = calls_first(&mut found, at.0, at.1, name);
-    let mut by_name = uses(&found, name);
-    if left_out > 0 {
-        let _ = writeln!(
-            by_name,
-            "({left_out} uses in files of another language left out)"
-        );
-    }
-    format!("Callers by nit's reading ({why}): {name}'s uses, the calls among them.\n{by_name}")
+    (uses, left_out)
 }
 
 /// Whether a name's uses hold a call of it in code outside `path`.
-fn called_elsewhere(uses: &Value, path: &str, name: &str) -> bool {
-    ["changed", "untouched"]
+fn called_elsewhere(uses: &Uses, path: &str, name: &str) -> bool {
+    uses.changed
         .iter()
-        .filter_map(|key| uses[key].as_array())
-        .flatten()
-        .any(|place| {
-            place["path"].as_str().is_some_and(|p| p != path)
-                && place["text"].as_str().is_some_and(|t| is_call(t, name))
-        })
+        .chain(&uses.untouched)
+        .any(|place| place.path != path && is_call(&place.text, name))
 }
 
 /// Whether `line` calls `name`: the name, whole, then `(`.
@@ -234,11 +325,11 @@ mod tests {
     /// means the server didn't see it; an import or the declaration's own file doesn't.
     #[test]
     fn calls_in_other_files_overrule_a_server_that_found_none() {
-        let uses = |path: &str, text: &str| {
-            json!({"changed": [], "untouched": [
+        let uses = |path: &str, text: &str| -> Uses {
+            typed(&json!({"changed": [], "untouched": [
                 {"path": "src/auth.ts", "line": 1, "text": "export function requirePermissions(user) {"},
                 {"path": path, "line": 2, "text": text},
-            ]})
+            ]}))
         };
         let name = "requirePermissions";
         let call = uses(
@@ -287,21 +378,17 @@ mod tests {
 
     #[test]
     fn callers_without_a_language_server_keep_to_the_language_and_lead_with_calls() {
-        let mut found = json!({"untouched": [
+        let found: Uses = typed(&json!({"untouched": [
             {"path": "src/occt.cc", "line": 294, "text": "static void mesh(const Shape &s) {"},
             {"path": "crates/mesh.rs", "line": 4, "text": "pub mesh: Mesh,"},
             {"path": "web/theme.ts", "line": 9, "text": "mesh: '#fff',"},
             {"path": "src/view.cc", "line": 7, "text": "auto m = shape.mesh;"},
             {"path": "src/occt.cc", "line": 325, "text": "return mesh (shape, tolerance);"},
             {"path": "src/occt.h", "line": 3, "text": "Mesh remesh(Shape s);"},
-        ]});
-        assert_eq!(calls_first(&mut found, "src/occt.cc", Some(294), "mesh"), 2);
-        let lines: Vec<_> = found["untouched"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p["line"].as_u64().unwrap())
-            .collect();
+        ]}));
+        let (found, left_out) = calls_first(found, "src/occt.cc", Some(294), "mesh");
+        assert_eq!(left_out, 2);
+        let lines: Vec<u64> = found.untouched.iter().map(|p| p.line).collect();
         assert_eq!(lines, [325, 7, 3], "the declaration isn't a caller");
         assert!(!is_call("Mesh remesh(Shape s);", "mesh"));
     }

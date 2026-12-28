@@ -155,6 +155,14 @@ pub struct SourceIn {
     pub options: Options,
 }
 
+/// `execute`'s input.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExecuteIn {
+    /// The body of an async function, in JavaScript or TypeScript: it awaits `tools.<name>(input)`
+    /// and returns what you want back.
+    pub program: String,
+}
+
 /// `guideline`'s input (a co-review's own tools only).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GuidelineIn {
@@ -174,6 +182,7 @@ pub enum Tool {
     Checks,
     Source,
     Guideline,
+    Execute,
     Comment,
     Comments,
     Reply,
@@ -261,7 +270,7 @@ fn tidy(v: &mut Value) {
 }
 
 /// The tools, in the order a review uses them.
-pub const DEFS: [Def; 12] = [
+pub const DEFS: [Def; 13] = [
     Def {
         tool: Tool::Review,
         name: "review",
@@ -367,6 +376,18 @@ pub const DEFS: [Def; 12] = [
         example: r#"{"at": "AGENTS.md"}"#,
         on: &[Run::Review],
         open_world: false,
+        read_only: true,
+        upfront: false,
+    },
+    Def {
+        tool: Tool::Execute,
+        name: "execute",
+        title: "Run a program over nit's tools",
+        description: "Run a JavaScript or TypeScript program over nit's tools that read, when a question takes many calls: every changed file's diff, then the callers of what changed in each. The program is the body of an async function: tools.diff, tools.read, tools.symbol, tools.search, tools.impact, tools.checks and tools.source each take that tool's input and resolve to its data (objects with path and line, not text), or throw why. Only what the program returns, and what console.log printed, comes back: return the fields and rows you need. return types(\"symbol\") gives a tool's data as TypeScript. No files, network, imports or timers; up to 60 tool calls, 4 at once, within 2 minutes. For one call, use the tool itself.",
+        schema: schema::<ExecuteIn>,
+        example: r#"{"program": "const { files } = await tools.diff({});\nreturn files.filter(f => f.added > 50).map(f => f.path);"}"#,
+        on: CODE,
+        open_world: true,
         read_only: true,
         upfront: false,
     },

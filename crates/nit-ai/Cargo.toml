@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 # For the tests of the crates built on this one: they write the page's TypeScript naming this
 # crate's answers (what co-review learned).
-testing = ["dep:ts-rs", "nit-app/testing"]
+testing = ["dep:ts-rs", "nit-app/testing", "nit-code/testing"]
 
 [dependencies]
 ts-rs = { workspace = true, optional = true }
@@ -32,10 +32,14 @@ schemars.workspace = true
 jsonschema.workspace = true
 rmcp.workspace = true
 async-trait.workspace = true
+psychoscript.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 # Tests never read your config.toml or your keychain.
 nit-app = { workspace = true, features = ["testing"] }
+# The data contract's TypeScript names nit-code's search answers.
+nit-code = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 ts-rs.workspace = true
 

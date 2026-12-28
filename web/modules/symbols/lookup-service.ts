@@ -253,6 +253,8 @@ export class LookupService implements ILookupService {
       results: r.results,
       source: r.source,
       signature,
+      // Why there are none, when the server can't see the package the name comes from.
+      note: r.note,
       status: "ready",
     };
     yield* this._show(peek, from, col);

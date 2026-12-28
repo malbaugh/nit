@@ -13,14 +13,21 @@ import { createServiceId } from "~/shared/state/service";
  * The first card waits 300ms so passing over code shows nothing; once one is
  * open, the next word's card follows at once. The card stays while the pointer moves into it.
  */
-export type HoverCard = {
+export type HoverCard = HoverAnswer & {
   element: Element;
   rect: DOMRect;
+  /** Put there by a click (a package's card), so resting on the word doesn't replace it. */
+  isPinned: boolean;
+};
+
+/** What the card says about a word. */
+export type HoverAnswer = {
+  /** Its type and docs; empty when the card says only `why`. */
   markdown: string;
   /** What about the checkout's packages makes this answer poor, if anything. */
   packages?: PackagesProblem | null;
-  /** Put there by a click (a package's card), so resting on the word doesn't replace it. */
-  isPinned: boolean;
+  /** Why the language server said nothing, when nit can tell (the word comes from a package it can't see). */
+  why?: string | null;
 };
 
 export interface IHoverService {
@@ -107,10 +114,7 @@ export class HoverService extends Disposable implements IHoverService {
    * nothing; `target` is where scrolling, typing and clicking are heard (the window).
    */
   constructor(
-    private readonly _fetchAnswer: (
-      at: At,
-      col: number,
-    ) => Promise<{ markdown: string; packages?: PackagesProblem | null } | null>,
+    private readonly _fetchAnswer: (at: At, col: number) => Promise<HoverAnswer | null>,
     target: EventTarget = window,
   ) {
     super();

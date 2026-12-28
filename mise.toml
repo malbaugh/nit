@@ -161,6 +161,10 @@ echo "Installed $dir/nit. A nit already running is the old one until you stop it
 description = "Time opening a review of 40 to 100,000 changed files on generated repositories, on a private nit of its own: mise bench:review -- --files 10000,100000"
 run = "bun scripts/bench-review.ts"
 
+[tasks.eval]
+description = "Whether nit's tools make an agent a better reviewer: your own cases, with and without nit and code mode. A dry run unless --run, which runs agents on your sign-in: mise eval -- --run"
+run = "bun scripts/eval/review.ts"
+
 [tasks."site:dev"]
 description = "nit.sidwebworks.com (docs/): its page and docs, with hot reload"
 dir = "docs"

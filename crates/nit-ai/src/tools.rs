@@ -10,8 +10,11 @@
 //! input. The options (`detail`, `limit`, `offset`, `scope`, `tests`) mean the same everywhere.
 
 mod checks;
+#[cfg(test)]
+mod contract;
 pub mod defs;
 mod diff;
+pub mod execute;
 pub mod first_turn;
 mod impact;
 pub mod plan;
@@ -30,6 +33,7 @@ use serde_json::Value;
 
 use crate::guidelines::Guidelines;
 use nit_app::types::SecurityScan;
+use nit_code::navigate::{FoundFile, Hits};
 
 /// Where a name is written: the place a question about its declaration, callers or type is
 /// asked from.
@@ -72,10 +76,16 @@ pub enum Question {
 /// What the tools read: the review's warm file index, its patch, and its reading of the code.
 #[async_trait]
 pub trait Engine: Send + Sync {
-    /// `None` when nothing matched.
-    async fn grep(&self, query: &str, regex: bool) -> Option<String>;
-    async fn multi_grep(&self, patterns: &[String], constraints: Option<&str>) -> String;
-    async fn find(&self, query: &str) -> String;
+    /// The lines that hold `query`; constraints (`*.ts`, `src/`, `!test/`) go before the text.
+    async fn grep(&self, query: &str, regex: bool) -> Result<Hits, String>;
+    /// The lines that hold any of `patterns`, each line with the ones it holds.
+    async fn multi_grep(
+        &self,
+        patterns: &[String],
+        constraints: Option<&str>,
+    ) -> Result<Hits, String>;
+    /// Files by a fuzzy name, recently used and changed ones first.
+    async fn find(&self, query: &str) -> Result<Vec<FoundFile>, String>;
     /// A code question, answered as the page's own request is.
     async fn intel(self: Arc<Self>, question: Question) -> Result<Value, String>;
     /// The review's patch as it is now.
@@ -112,6 +122,26 @@ pub trait Engine: Send + Sync {
     async fn reply(&self, id: &str, body: &str) -> Result<String, String> {
         let _ = (id, body);
         Err("this review has no comments for you".into())
+    }
+    /// What an answer rests on besides its input and the run's patch: the base the patch is
+    /// against, the language servers that answer (a server's answer differs from nit's own
+    /// reading), and nit's version. `None` where answers aren't kept ([`Self::remember`]).
+    async fn reading(&self) -> Option<String> {
+        None
+    }
+    /// An answer kept under `key` by [`Self::remember`]: one an earlier call gave from the same
+    /// code, read the same way.
+    async fn recall(&self, key: &str) -> Option<Value> {
+        let _ = key;
+        None
+    }
+    /// Keeps a whole answer, `{data, text}`, under `key`, which names everything it rests on.
+    async fn remember(&self, key: &str, answer: Value) {
+        let _ = (key, answer);
+    }
+    /// A program `execute` ran: what it called and how it ended, for the reviewer to look back on.
+    async fn executed(&self, run: &execute::Executed) {
+        let _ = run;
     }
 }
 
@@ -152,10 +182,18 @@ impl Toolset {
         matches!(self, Self::Standing)
     }
 
-    /// The tools this run offers, in [`defs::DEFS`]' order.
+    /// The tools this run offers, in [`defs::DEFS`]' order: `execute` only while code mode is on.
     fn surface(&self) -> impl Iterator<Item = &'static defs::Def> {
         let run = self.run();
-        defs::DEFS.iter().filter(move |d| d.on.contains(&run))
+        let code_mode = nit_app::conf::file::ConfigFile::shared()
+            .get()
+            .config
+            .ai
+            .code_mode;
+        defs::DEFS
+            .iter()
+            .filter(move |d| d.on.contains(&run))
+            .filter(move |d| code_mode || d.tool != defs::Tool::Execute)
     }
 
     /// The tool a call names: one this run serves, or `review`, which `nit mcp` answers and is
@@ -220,6 +258,7 @@ pub(crate) mod canned {
                 Question::Symbols { .. } => {
                     json!({"new": [{"name": "run", "kind": "function", "line": 3, "endLine": 9}]})
                 }
+                Question::Restated { .. } => json!([]),
                 Question::TokenDiff { .. } => {
                     json!({"noise": [[null, "layout"], ["layout"]], "moves": [{"old": [1, 4], "new": [20, 23]}],
                         "additions": {"10": [[15, 1], [17, 3]]}, "deletions": {}})
@@ -238,8 +277,18 @@ pub(crate) mod canned {
                     .concat(),
             )
         }
-        async fn grep(&self, query: &str, regex: bool) -> Option<String> {
-            Some(format!("grep {query} {regex}"))
+        async fn grep(&self, query: &str, regex: bool) -> Result<Hits, String> {
+            // What was asked as the line's text, for the tests to see it.
+            Ok(Hits {
+                hits: vec![nit_code::navigate::Hit {
+                    path: "src/a.rs".into(),
+                    line: 1,
+                    text: format!("grep {query} {regex}"),
+                    definition: false,
+                    holds: Vec::new(),
+                }],
+                ..Hits::default()
+            })
         }
         async fn github(&self) -> Value {
             json!({"status": "ready",
@@ -254,11 +303,27 @@ pub(crate) mod canned {
         fn scope(&self) -> (String, String) {
             ("feature".into(), "main".into())
         }
-        async fn multi_grep(&self, patterns: &[String], constraints: Option<&str>) -> String {
-            format!("multi {} {constraints:?}", patterns.join("|"))
+        async fn multi_grep(
+            &self,
+            patterns: &[String],
+            constraints: Option<&str>,
+        ) -> Result<Hits, String> {
+            Ok(Hits {
+                hits: vec![nit_code::navigate::Hit {
+                    path: "src/a.rs".into(),
+                    line: 1,
+                    text: format!("multi {} {constraints:?}", patterns.join("|")),
+                    definition: false,
+                    holds: patterns.to_vec(),
+                }],
+                ..Hits::default()
+            })
         }
-        async fn find(&self, query: &str) -> String {
-            format!("find {query}")
+        async fn find(&self, query: &str) -> Result<Vec<FoundFile>, String> {
+            Ok(vec![FoundFile {
+                path: format!("find {query}"),
+                status: "clean".into(),
+            }])
         }
         fn root(&self) -> &Path {
             Path::new("/nonexistent")

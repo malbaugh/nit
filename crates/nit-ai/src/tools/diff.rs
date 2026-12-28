@@ -6,12 +6,188 @@ use std::fmt::Write;
 use std::path::Path;
 use std::sync::Arc;
 
+use nit_code::patch::{FileDiff, FileDiffs, Kind};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::plan::Ask;
-use super::text::{capped, MOST_DIFF};
+use super::text::{capped, typed, Said, MOST_DIFF};
 use super::{Engine, Question, Toolset};
-use nit_code::patch::FileDiffs;
+
+/// The change, file by file: `diff`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct Diff {
+    /// With no `at`, every file the change touches, in the order to read them (migrations and
+    /// the files impact lists first, tests and docs last), without their changes; with `at`, the
+    /// files asked for, each with its changes.
+    pub files: Vec<FileChange>,
+}
+
+/// One file of the change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileChange {
+    pub path: String,
+    /// "changed", "new", "deleted" or "renamed"; "unchanged" for a file the change doesn't touch.
+    pub status: String,
+    /// The path a renamed file had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub from: Option<String>,
+    /// How many lines it adds and removes.
+    pub added: usize,
+    pub removed: usize,
+    /// Asked for by `at`: its changes, hunk by hunk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub hunks: Option<Vec<Hunk>>,
+    /// Asked for by `at`: blocks that only moved, unchanged, which the hunks leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub moves: Option<Vec<Moved>>,
+    /// Asked for by `at`, in a migration: the SQL functions and views it restates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub restated: Option<Vec<Restated>>,
+    /// nit compared it by syntax: formatting and moved blocks are set aside, and the tokens
+    /// that changed marked. Else every changed line is in its hunks as it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional = nullable))]
+    pub by_syntax: bool,
+}
+
+/// One hunk of a file's diff.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct Hunk {
+    /// Its first and last line in the file as it is now.
+    pub start: u64,
+    pub end: u64,
+    /// The kinds of formatting its other changes only are: "layout", "commas", "imports",
+    /// "formatting".
+    pub formatting: Vec<String>,
+    /// Its real changes, each one's removed lines then its added ones, moved lines left out.
+    pub lines: Vec<ChangedLine>,
+}
+
+/// A line a hunk removes or adds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct ChangedLine {
+    /// It is added; else removed.
+    pub added: bool,
+    /// Its number in the file as it is now when added, as it was when removed.
+    pub line: u64,
+    pub text: String,
+    /// The tokens that changed, as `[column, length]` in UTF-16 units; none when the whole line
+    /// did, or nit can't tell.
+    pub tokens: Vec<[u64; 2]>,
+}
+
+/// A block that only moved: its first and last line before, and after.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct Moved {
+    pub from: [u64; 2],
+    pub to: [u64; 2],
+}
+
+/// A SQL function or view a migration restates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct Restated {
+    pub name: String,
+    /// Its first and last line in the migration.
+    pub line: u64,
+    pub end: Option<u64>,
+    /// The definition it replaces; none when it is new.
+    pub earlier: Option<Earlier>,
+    /// A definition dated after this file overrides it: where that one ran, this one doesn't
+    /// take effect, and `diff` is against that one.
+    pub overridden: bool,
+    /// The lines that differ from `earlier`, as a diff (old line numbers -, new +); empty when
+    /// it restates it unchanged.
+    pub diff: String,
+    /// How many more lines of difference there are than `diff` shows.
+    pub cut: u64,
+}
+
+/// Where a definition is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct Earlier {
+    pub path: String,
+    pub line: u64,
+}
+
+impl FileChange {
+    /// A file of the patch, by what it adds and removes, its changes not read.
+    fn of(file: &FileDiff) -> Self {
+        let (mut added, mut removed) = (0, 0);
+        for c in file.changes() {
+            added += c.change.additions as usize;
+            removed += c.change.deletions as usize;
+        }
+        Self {
+            path: file.name.clone(),
+            status: match file.kind {
+                Kind::Change => "changed",
+                Kind::New => "new",
+                Kind::Deleted => "deleted",
+                Kind::RenamePure | Kind::RenameChanged => "renamed",
+            }
+            .to_owned(),
+            from: file.prev_name.clone(),
+            added,
+            removed,
+            ..Self::default()
+        }
+    }
+
+    /// A path the change doesn't touch.
+    fn unchanged(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            status: "unchanged".to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// A file of the patch with its changes, by syntax when nit has its token diff `diff`
+    /// (null when it hasn't), and what it restates.
+    fn read(file: &FileDiff, diff: &Value, restated: Vec<Restated>) -> Self {
+        let by_syntax = diff["noise"].is_array();
+        let moves: Vec<Moved> = diff["moves"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                let n = |k: &str, i: usize| m[k][i].as_u64();
+                Some(Moved {
+                    from: [n("old", 0)?, n("old", 1)?],
+                    to: [n("new", 0)?, n("new", 1)?],
+                })
+            })
+            .collect();
+        let syntax = Syntax {
+            file,
+            diff,
+            moves: &moves,
+        };
+        let hunks = (0..file.hunks.len()).map(|h| syntax.hunk(h)).collect();
+        Self {
+            hunks: Some(hunks),
+            moves: Some(moves),
+            restated: Some(restated),
+            by_syntax,
+            ..Self::of(file)
+        }
+    }
+}
 
 /// How many lines a hunk's text adds and removes, its `+++` and `---` headers left out.
 pub(super) fn changed_lines(diff: &str) -> (usize, usize) {
@@ -46,14 +222,14 @@ impl<'a> Parts<'a> {
 
 /// One changed file as `diff` shows it, read from the review's patch as it is now: by syntax,
 /// else the plain diff of the patch the run was given.
-pub(super) async fn file(tools: &Toolset, ask: &Ask<'_>, path: &str) -> Result<String, String> {
+pub(super) async fn file(tools: &Toolset, ask: &Ask<'_>, path: &str) -> Result<Said, String> {
     let now = ask.engine.patch().await;
     let given = tools.patch(ask.engine.as_ref()).await;
     file_in(ask, path, &Parts::new(&now, &given)).await
 }
 
 /// [`file`], its patches already cut.
-async fn file_in(ask: &Ask<'_>, path: &str, parts: &Parts<'_>) -> Result<String, String> {
+async fn file_in(ask: &Ask<'_>, path: &str, parts: &Parts<'_>) -> Result<Said, String> {
     let by_syntax = Question::TokenDiff {
         path: path.to_owned(),
     };
@@ -67,15 +243,33 @@ async fn file_in(ask: &Ask<'_>, path: &str, parts: &Parts<'_>) -> Result<String,
     }
     // A migration's restated functions: an empty list for any other file. First: a new
     // migration's added lines would push them past what one answer holds.
-    let restated = ask
-        .intel(Question::Restated {
+    let restated: Vec<Restated> = typed(
+        &ask.intel(Question::Restated {
             path: path.to_owned(),
         })
-        .await?;
-    match file_answer(path, changes, &diff, &restated) {
-        Some(said) => Ok(said),
-        None => Ok(plain(ask.engine.as_ref(), path, parts)),
-    }
+        .await?,
+    );
+    let Some(file) = nit_code::patch::parse(changes).pop() else {
+        // Not in the change as it is now: the patch the run was given, as it is.
+        let said = restatements(&restated);
+        let text = if said.is_empty() {
+            plain(ask.engine.as_ref(), path, parts)
+        } else {
+            format!("{said}nit can't compare {path} by syntax: it isn't changed, or nit has no grammar for it.")
+        };
+        let change = match nit_code::patch::parse(parts.given.of(path)).pop() {
+            Some(given) => FileChange::read(&given, &Value::Null, restated),
+            None => FileChange {
+                restated: Some(restated),
+                ..FileChange::unchanged(path)
+            },
+        };
+        return Ok(Said::new(&change, text));
+    };
+    let change = FileChange::read(&file, &diff, restated);
+    let text = file_answer(&file, changes, &change)
+        .unwrap_or_else(|| plain(ask.engine.as_ref(), path, parts));
+    Ok(Said::new(&change, text))
 }
 
 /// One file's raw diff in the patch the run was given, or why there is none.
@@ -93,63 +287,55 @@ fn plain(engine: &dyn Engine, path: &str, parts: &Parts<'_>) -> String {
 /// A changed file by syntax: a migration's restated functions first, then a new one's lines
 /// outside them (not the copies again), or the rest by syntax. None when there is nothing to
 /// say by syntax.
-fn file_answer(path: &str, changes: &str, diff: &Value, restated: &Value) -> Option<String> {
-    let file = nit_code::patch::parse(changes).pop();
+fn file_answer(file: &FileDiff, changes: &str, change: &FileChange) -> Option<String> {
+    let restated = change.restated.as_deref().unwrap_or_default();
     let restatements = restatements(restated);
-    match file.filter(|f| f.kind == nit_code::patch::Kind::New) {
-        Some(file) if restated_spans(restated).next().is_some() => {
-            Some(restatements + &outside(&file, restated))
-        }
-        _ => match by_syntax(path, changes, diff) {
-            Some(said) => Some(restatements + &said),
-            None if restatements.is_empty() => None,
-            None => Some(format!(
-                "{restatements}nit can't compare {path} by syntax: it isn't changed, or nit has no grammar for it."
-            )),
-        },
+    if file.kind == Kind::New && restated_spans(restated).next().is_some() {
+        return Some(restatements + &outside(file, restated));
+    }
+    match by_syntax(changes, change) {
+        Some(said) => Some(restatements + &said),
+        None if restatements.is_empty() => None,
+        None => Some(format!(
+            "{restatements}nit can't compare {} by syntax: it isn't changed, or nit has no grammar for it.",
+            change.path
+        )),
     }
 }
 
 /// A migration's restated SQL functions and views, each against the definition it replaces:
 /// the lines that differ, or that it is new.
-pub(super) fn restatements(restated: &Value) -> String {
+pub(super) fn restatements(restated: &[Restated]) -> String {
     let mut out = String::new();
-    for r in restated.as_array().into_iter().flatten() {
-        let (name, line) = (r["name"].as_str().unwrap_or("?"), &r["line"]);
-        let Some(earlier) = r["earlier"].as_object() else {
+    for r in restated {
+        let (name, line) = (&r.name, r.line);
+        let Some(earlier) = &r.earlier else {
             let _ = writeln!(out, "{name} (line {line}) is new: no earlier definition.\n");
             continue;
         };
-        let at = format!(
-            "{}:{}",
-            earlier["path"].as_str().unwrap_or("?"),
-            earlier["line"]
-        );
-        if r["overridden"] == true {
+        let at = format!("{}:{}", earlier.path, earlier.line);
+        if r.overridden {
             let _ = writeln!(
                 out,
                 "Overridden: {at} defines {name} after this file, so this definition does not take effect where that one ran; the difference below is against that one."
             );
         }
-        let diff = r["diff"].as_str().unwrap_or_default();
-        if diff.is_empty() {
+        if r.diff.is_empty() {
             let _ = writeln!(out, "{name} (line {line}) restates {at} unchanged.\n");
             continue;
         }
-        let unchanged = r["end"]
-            .as_u64()
-            .zip(line.as_u64())
-            .map(|(end, first)| (end + 1).saturating_sub(first))
-            .map_or_default(|length| {
-                let n = length.saturating_sub(changed_lines(diff).0 as u64);
-                format!("; the other {n} lines are unchanged from {at}")
-            });
+        let unchanged = r.end.map_or_default(|end| {
+            let length = (end + 1).saturating_sub(line);
+            let n = length.saturating_sub(changed_lines(&r.diff).0 as u64);
+            format!("; the other {n} lines are unchanged from {at}")
+        });
         let _ = write!(
             out,
-            "{name} (line {line}) against the definition it replaces, {at} (old line numbers -, new +{unchanged}):\n{diff}"
+            "{name} (line {line}) against the definition it replaces, {at} (old line numbers -, new +{unchanged}):\n{}",
+            r.diff
         );
-        if let Some(cut) = r["cut"].as_u64().filter(|c| *c > 0) {
-            let _ = writeln!(out, "…{cut} more lines of difference: read both.");
+        if r.cut > 0 {
+            let _ = writeln!(out, "…{} more lines of difference: read both.", r.cut);
         }
         out.push('\n');
     }
@@ -157,17 +343,15 @@ pub(super) fn restatements(restated: &Value) -> String {
 }
 
 /// The lines of the definitions a migration restates: `(first, last)`.
-fn restated_spans(restated: &Value) -> impl Iterator<Item = (u64, u64)> + '_ {
+fn restated_spans(restated: &[Restated]) -> impl Iterator<Item = (u64, u64)> + '_ {
     restated
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| r["earlier"].is_object())
-        .filter_map(|r| Some((r["line"].as_u64()?, r["end"].as_u64()?)))
+        .iter()
+        .filter(|r| r.earlier.is_some())
+        .filter_map(|r| Some((r.line, r.end?)))
 }
 
 /// A new file's lines outside the definitions it restates, numbered, blank lines left out.
-fn outside(file: &nit_code::patch::FileDiff, restated: &Value) -> String {
+fn outside(file: &FileDiff, restated: &[Restated]) -> String {
     let spans: Vec<(u64, u64)> = restated_spans(restated).collect();
     let mut out = String::new();
     let mut last = 0;
@@ -194,15 +378,9 @@ const MOST_SHOWN: usize = 400;
 
 /// A line with the token ranges `spans` (UTF-16 `[column, length]`, as the page takes them)
 /// marked «so», when they don't cover the whole line.
-fn marked(line: &str, spans: Option<&Value>) -> String {
-    let ranges: Vec<(u64, u64)> = spans
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|r| Some((r[0].as_u64()?, r[1].as_u64()?)))
-        .collect();
+fn marked(line: &str, ranges: &[[u64; 2]]) -> String {
     let width: u64 = line.encode_utf16().count().try_into().unwrap_or(u64::MAX);
-    let whole = ranges.iter().map(|(_, n)| n).sum::<u64>()
+    let whole = ranges.iter().map(|[_, n]| n).sum::<u64>()
         >= width.saturating_sub(
             line.encode_utf16()
                 .take_while(|c| *c == u16::from(b' ') || *c == u16::from(b'\t'))
@@ -213,12 +391,12 @@ fn marked(line: &str, spans: Option<&Value>) -> String {
     }
     let (mut out, mut at) = (String::new(), 0u64);
     for c in line.chars() {
-        if ranges.iter().any(|(s, _)| *s == at) {
+        if ranges.iter().any(|[s, _]| *s == at) {
             out.push('«');
         }
         out.push(c);
         at += c.len_utf16() as u64;
-        if ranges.iter().any(|(s, n)| s + n == at && *n > 0) {
+        if ranges.iter().any(|[s, n]| s + n == at && *n > 0) {
             out.push('»');
         }
     }
@@ -227,38 +405,45 @@ fn marked(line: &str, spans: Option<&Value>) -> String {
 
 /// One file's diff and nit's token diff of it, read hunk by hunk.
 struct Syntax<'a> {
-    file: nit_code::patch::FileDiff,
+    file: &'a FileDiff,
     diff: &'a Value,
-    /// Blocks that only moved: their first and last line before, and after.
-    moves: Vec<[[u64; 2]; 2]>,
-    /// Changed lines written so far, for [`MOST_SHOWN`].
-    shown: usize,
-}
-
-/// One hunk as the diff by syntax says it: its real lines, the kinds of formatting it also had,
-/// and its last line on the new side.
-struct HunkSaid {
-    body: String,
-    formatting: Vec<&'static str>,
-    end: u32,
+    moves: &'a [Moved],
 }
 
 impl Syntax<'_> {
-    fn moved(&self, line: u64, side: usize) -> bool {
-        self.moves
-            .iter()
-            .any(|m| line >= m[side][0] && line <= m[side][1])
+    fn moved(&self, line: u64, added: bool) -> bool {
+        self.moves.iter().any(|m| {
+            let [first, last] = if added { m.to } else { m.from };
+            (first..=last).contains(&line)
+        })
     }
 
     /// Lines `from..from + n` of a side not in a moved block, with their index in the side's lines.
-    fn lines(&self, side: usize, from: u32, n: u32, at: usize) -> Vec<(u64, usize)> {
+    fn lines(&self, added: bool, from: u32, n: u32, at: usize) -> Vec<ChangedLine> {
+        let (side, text) = if added {
+            ("additions", &self.file.addition_lines)
+        } else {
+            ("deletions", &self.file.deletion_lines)
+        };
         (0..n as usize)
             .map(|i| (u64::from(from) + i as u64, at + i))
-            .filter(|&(line, _)| !self.moved(line, side))
+            .filter(|&(line, _)| !self.moved(line, added))
+            .map(|(line, i)| ChangedLine {
+                added,
+                line,
+                text: text.get(i).unwrap_or_default().to_owned(),
+                tokens: self.diff[side][line.to_string()]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| Some([r[0].as_u64()?, r[1].as_u64()?]))
+                    .collect(),
+            })
             .collect()
     }
 
-    fn hunk(&mut self, h: usize) -> HunkSaid {
+    /// Hunk `h`: its real lines, and the kinds of formatting it also had.
+    fn hunk(&self, h: usize) -> Hunk {
         let kinds: Vec<Option<&'static str>> = self.diff["noise"][h]
             .as_array()
             .into_iter()
@@ -273,103 +458,69 @@ impl Syntax<'_> {
             .collect();
         let hunk = &self.file.hunks[h];
         let (start, end) = (hunk.addition_start, hunk.addition_start + hunk.new_lines());
-        let mut said = HunkSaid {
-            body: String::new(),
-            formatting: Vec::new(),
-            end: end.saturating_sub(1).max(start),
+        let mut said = Hunk {
+            start: start.into(),
+            end: end.saturating_sub(1).max(start).into(),
+            ..Hunk::default()
         };
-        let changes: Vec<nit_code::patch::Changed> = self.file.changes_in(h).collect();
-        for changed in changes {
+        for changed in self.file.changes_in(h) {
             let c = changed.change;
             match kinds.get(changed.index).copied().flatten() {
-                Some(kind) if !said.formatting.contains(&kind) => said.formatting.push(kind),
+                Some(kind) if !said.formatting.iter().any(|f| f == kind) => {
+                    said.formatting.push(kind.to_owned());
+                }
                 Some(_) => {}
                 None => {
-                    let removed = self.lines(0, changed.old_line, c.deletions, c.deletion_index);
-                    let added = self.lines(1, changed.new_line, c.additions, c.addition_index);
-                    self.write(&mut said.body, '-', &removed);
-                    self.write(&mut said.body, '+', &added);
+                    let removed =
+                        self.lines(false, changed.old_line, c.deletions, c.deletion_index);
+                    let added = self.lines(true, changed.new_line, c.additions, c.addition_index);
+                    said.lines.extend(removed);
+                    said.lines.extend(added);
                 }
             }
         }
         said
     }
-
-    /// Changed lines of one side, numbered, with their changed tokens marked.
-    fn write(&mut self, out: &mut String, sign: char, lines: &[(u64, usize)]) {
-        let (side, text) = if sign == '-' {
-            ("deletions", &self.file.deletion_lines)
-        } else {
-            ("additions", &self.file.addition_lines)
-        };
-        for &(line, i) in lines {
-            self.shown += 1;
-            if self.shown <= MOST_SHOWN {
-                let text = text.get(i).unwrap_or_default();
-                let spans = self.diff[side].get(line.to_string());
-                let _ = writeln!(out, "{line:>5}{sign} {}", marked(text, spans));
-            }
-        }
-    }
 }
 
 /// One file compared by syntax, spelled out: what to skip (hunks that only reformat, blocks
 /// that only moved, from where to where), then the real changes with their lines, the tokens
-/// that changed marked «so» and moved lines left out. `file_patch` is the file's diff, `diff`
-/// nit's token diff of it. None when it isn't changed, or nit has no grammar for it.
-fn by_syntax(path: &str, file_patch: &str, diff: &Value) -> Option<String> {
-    let (Some(_), Some(file)) = (
-        diff["noise"].as_array(),
-        nit_code::patch::parse(file_patch).pop(),
-    ) else {
+/// that changed marked «so» and moved lines left out. `file_patch` is the file's diff. None when
+/// nit didn't compare it by syntax.
+fn by_syntax(file_patch: &str, change: &FileChange) -> Option<String> {
+    let (true, Some(hunks), Some(moves)) = (change.by_syntax, &change.hunks, &change.moves) else {
         return None;
     };
-    let moves = diff["moves"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| {
-            let n = |k: &str, i: usize| m[k][i].as_u64();
-            Some([[n("old", 0)?, n("old", 1)?], [n("new", 0)?, n("new", 1)?]])
-        })
-        .collect();
-    let mut syntax = Syntax {
-        file,
-        diff,
-        moves,
-        shown: 0,
-    };
-    let (mut skip, mut real, mut real_hunks) = (Vec::new(), String::new(), 0);
-    for h in 0..syntax.file.hunks.len() {
-        let HunkSaid {
-            body,
-            formatting,
-            end,
-        } = syntax.hunk(h);
-        let lines = format!(
-            "hunk {} (lines {}-{end})",
-            h + 1,
-            syntax.file.hunks[h].addition_start
-        );
-        if body.is_empty() && !formatting.is_empty() {
+    let (mut skip, mut real, mut real_hunks, mut shown) = (Vec::new(), String::new(), 0, 0);
+    for (h, hunk) in hunks.iter().enumerate() {
+        let mut body = String::new();
+        for l in &hunk.lines {
+            shown += 1;
+            if shown <= MOST_SHOWN {
+                let sign = if l.added { '+' } else { '-' };
+                let _ = writeln!(body, "{:>5}{sign} {}", l.line, marked(&l.text, &l.tokens));
+            }
+        }
+        let lines = format!("hunk {} (lines {}-{})", h + 1, hunk.start, hunk.end);
+        if body.is_empty() && !hunk.formatting.is_empty() {
             skip.push(format!(
                 "{lines}: formatting only ({})",
-                formatting.join(", ")
+                hunk.formatting.join(", ")
             ));
         } else if !body.is_empty() {
             real_hunks += 1;
-            let also = if formatting.is_empty() {
+            let also = if hunk.formatting.is_empty() {
                 String::new()
             } else {
-                format!(", the rest formatting ({})", formatting.join(", "))
+                format!(", the rest formatting ({})", hunk.formatting.join(", "))
             };
             let _ = write!(real, "\n{lines}{also}:\n{body}");
         }
     }
-    for m in &syntax.moves {
+    for m in moves {
         skip.push(format!(
             "lines {}-{} only moved, unchanged, to {}-{}",
-            m[0][0], m[0][1], m[1][0], m[1][1]
+            m.from[0], m.from[1], m.to[0], m.to[1]
         ));
     }
     // Nothing to set aside: the syntax view would only restate the diff, so the diff it is.
@@ -377,8 +528,9 @@ fn by_syntax(path: &str, file_patch: &str, diff: &Value) -> Option<String> {
         return Some(file_patch.to_owned());
     }
     let mut out = format!(
-        "{path} by syntax: {real_hunks} of {} hunks change code.\n",
-        syntax.file.hunks.len()
+        "{} by syntax: {real_hunks} of {} hunks change code.\n",
+        change.path,
+        hunks.len()
     );
     let _ = write!(
         out,
@@ -393,8 +545,8 @@ fn by_syntax(path: &str, file_patch: &str, diff: &Value) -> Option<String> {
             "\nReal changes (old line -, new line +, changed tokens «so»):{real}"
         );
     }
-    if syntax.shown > MOST_SHOWN {
-        let more = syntax.shown - MOST_SHOWN;
+    if shown > MOST_SHOWN {
+        let more = shown - MOST_SHOWN;
         let _ = writeln!(
             out,
             "(+{more} more changed lines: read them, path:start-end)"
@@ -451,13 +603,13 @@ fn importance(path: &str, impacted: &HashSet<&str>) -> u8 {
     }
 }
 
-/// The whole change, a file at a time by [`importance`], each as `diff` shows it, within one
-/// answer, from the `from`th file; past it, the offset to go on from.
-pub(super) async fn whole(tools: &Toolset, ask: &Ask<'_>, from: usize) -> String {
+/// The whole change: every file it touches by [`importance`] as data, and as text each as `diff`
+/// shows it, within one answer, from the `from`th file; past it, the offset to go on from.
+pub(super) async fn whole(tools: &Toolset, ask: &Ask<'_>, from: usize) -> Said {
     let engine = ask.engine;
     let patch = engine.patch().await;
     if patch.trim().is_empty() {
-        return no_change(engine.as_ref());
+        return Said::new(&Diff::default(), no_change(engine.as_ref()));
     }
     let impact = Arc::clone(engine)
         .intel(Question::Impact)
@@ -469,18 +621,22 @@ pub(super) async fn whole(tools: &Toolset, ask: &Ask<'_>, from: usize) -> String
         .flatten()
         .filter_map(|s| s["path"].as_str())
         .collect();
-    let mut files: Vec<String> = nit_code::patch::parse(&patch)
-        .into_iter()
-        .map(|f| f.name)
-        .collect();
-    files.sort_by_key(|p| importance(p, &impacted));
+    let mut diff = Diff {
+        files: nit_code::patch::parse(&patch)
+            .iter()
+            .map(FileChange::of)
+            .collect(),
+    };
+    diff.files.sort_by_key(|f| importance(&f.path, &impacted));
+    let files: Vec<&str> = diff.files.iter().map(|f| f.path.as_str()).collect();
     let given = tools.patch(engine.as_ref()).await;
     let parts = Parts::new(&patch, &given);
     let mut out = String::new();
     let mut next = from;
     for path in files.iter().skip(from) {
         let text = match file_in(ask, path, &parts).await {
-            Ok(t) | Err(t) => capped(&t, MOST_DIFF, FILE_REST),
+            Ok(said) => capped(&said.text, MOST_DIFF, FILE_REST),
+            Err(why) => capped(&why, MOST_DIFF, FILE_REST),
         };
         let part = format!("=== {path}\n{}\n\n", text.trim_end());
         if next > from && out.len() + part.len() > MOST_DIFF {
@@ -496,7 +652,7 @@ pub(super) async fn whole(tools: &Toolset, ask: &Ask<'_>, from: usize) -> String
             files.len() - next
         );
     }
-    out
+    Said::new(&diff, out)
 }
 
 /// How to read what a cut file's diff leaves out.
@@ -510,6 +666,13 @@ mod tests {
     use super::*;
     use crate::tools::canned::Canned;
     use crate::tools::{defs, plan};
+    use nit_code::navigate::{FoundFile, Hits};
+
+    /// `by_syntax` of the one file in `patch`, by nit's token diff `diff` of it.
+    fn by_syntax_of(patch: &str, diff: &Value) -> Option<String> {
+        let file = nit_code::patch::parse(patch).pop()?;
+        by_syntax(patch, &FileChange::read(&file, diff, Vec::new()))
+    }
 
     /// A review of the change `patch`, with nothing for nit's reading to say about it, that
     /// counts how often the patch is asked for.
@@ -520,14 +683,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Engine for Plain {
-        async fn grep(&self, _: &str, _: bool) -> Option<String> {
-            None
+        async fn grep(&self, _: &str, _: bool) -> Result<Hits, String> {
+            Ok(Hits::default())
         }
-        async fn multi_grep(&self, _: &[String], _: Option<&str>) -> String {
-            String::new()
+        async fn multi_grep(&self, _: &[String], _: Option<&str>) -> Result<Hits, String> {
+            Ok(Hits::default())
         }
-        async fn find(&self, _: &str) -> String {
-            String::new()
+        async fn find(&self, _: &str) -> Result<Vec<FoundFile>, String> {
+            Ok(Vec::new())
         }
         async fn intel(self: Arc<Self>, question: Question) -> Result<Value, String> {
             Ok(match question {
@@ -566,13 +729,21 @@ mod tests {
         });
         let engine: Arc<dyn Engine> = Arc::clone(&plain) as Arc<dyn Engine>;
         let diff = defs::named("diff").unwrap();
-        let said = plan::answer(&Toolset::Standing, &engine, diff, &json!({}))
+        let said = plan::answer(&Arc::new(Toolset::Standing), &engine, diff, &json!({}))
             .await
             .unwrap();
-        assert!(said.matches("=== f").count() > 100, "{said}");
+        let text = &said.text;
+        assert!(text.matches("=== f").count() > 100, "{text}");
         // Once for the files' order, once as the patch the run was given.
         assert_eq!(plain.asked.load(Ordering::Relaxed), 2);
-        assert!(said.contains(" files left: diff {\"offset\": "), "{said}");
+        assert!(text.contains(" files left: diff {\"offset\": "), "{text}");
+        // The data lists every file, however many the text has room for.
+        let files = said.data["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2_000);
+        assert_eq!(
+            files[0],
+            json!({"path": "f0.ts", "status": "changed", "added": 1, "removed": 1})
+        );
     }
 
     /// A new migration that restates a 1,600-line function shows the lines that differ from the
@@ -581,8 +752,9 @@ mod tests {
     fn a_new_migration_shows_only_what_it_doesnt_restate() {
         let patch = "diff --git a/m.sql b/m.sql\nnew file mode 100644\n--- /dev/null\n+++ b/m.sql\n@@ -0,0 +1,6 @@\n+-- why\n+CREATE OR REPLACE FUNCTION f()\n+  copy;\n+$$;\n+\n+GRANT f;\n";
         let file = nit_code::patch::parse(patch).pop().unwrap();
-        let restated =
-            json!([{"name": "f", "line": 2, "end": 4, "earlier": {"path": "a.sql", "line": 1}}]);
+        let restated: Vec<Restated> = typed(
+            &json!([{"name": "f", "line": 2, "end": 4, "earlier": {"path": "a.sql", "line": 1}}]),
+        );
         assert_eq!(
             outside(&file, &restated),
             "The rest of the file, outside what it restates:\n+1  -- why\n\n+6  GRANT f;\n"
@@ -594,16 +766,16 @@ mod tests {
     fn the_diff_by_syntax_is_the_diff_when_there_is_nothing_to_set_aside() {
         let patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -3 +3 @@\n-  throw new Response(\"x\");\n+  throw new Response(\"y\");\n";
         let quiet = json!({"noise": [], "moves": [], "additions": {"3": [[22, 1]]}, "deletions": {"3": [[22, 1]]}});
-        assert_eq!(by_syntax("src/a.ts", patch, &quiet).as_deref(), Some(patch));
+        assert_eq!(by_syntax_of(patch, &quiet).as_deref(), Some(patch));
     }
 
     #[test]
     fn a_restated_sql_function_is_shown_against_the_one_it_replaces() {
-        let restated = json!([
+        let restated: Vec<Restated> = typed(&json!([
             {"name": "complete_job", "line": 97, "earlier": {"path": "m/20261117_a.sql", "line": 13},
                 "diff": "@@ -40,1 +124,1 @@\n-  SELECT 1;\n+  v := job_wip_balance(p);\n", "cut": 3},
             {"name": "job_wip_balance", "line": 52, "earlier": null, "diff": "", "cut": 0}
-        ]);
+        ]));
         assert_eq!(
             restatements(&restated),
             "complete_job (line 97) against the definition it replaces, m/20261117_a.sql:13 (old line numbers -, new +):\n@@ -40,1 +124,1 @@\n-  SELECT 1;\n+  v := job_wip_balance(p);\n…3 more lines of difference: read both.\n\njob_wip_balance (line 52) is new: no earlier definition.\n\n"
@@ -621,14 +793,14 @@ mod tests {
         // Lines 1-2 moved down to 4-5; line 3 is new.
         let patch = "diff --git a/m.ts b/m.ts\n--- a/m.ts\n+++ b/m.ts\n@@ -1,4 +1,5 @@\n-a()\n-b()\n c\n d\n+e()\n+a()\n+b()\n";
         let diff = json!({"noise": [[null, null]], "moves": [{"old": [1, 2], "new": [4, 5]}], "additions": {}, "deletions": {}});
-        let said = by_syntax("m.ts", patch, &diff).unwrap();
+        let said = by_syntax_of(patch, &diff).unwrap();
         assert!(
             said.contains("- lines 1-2 only moved, unchanged, to 4-5"),
             "{said}"
         );
         assert!(said.ends_with(":\n    3+ e()\n"), "{said}");
         assert!(!said.contains("a()"), "{said}");
-        assert_eq!(by_syntax("x.txt", "", &Value::Null), None);
+        assert_eq!(by_syntax_of("", &Value::Null), None);
     }
 
     /// A change that only adds lines has nothing to compare by token: every line is real, not
@@ -637,7 +809,7 @@ mod tests {
     fn a_change_that_only_adds_lines_is_all_real() {
         let patch = "diff --git a/s.ts b/s.ts\n--- a/s.ts\n+++ b/s.ts\n@@ -1,2 +1,4 @@\n a()\n+b()\n+c()\n d()\n";
         let empty = json!({"noise": [], "moves": [], "additions": {}, "deletions": {}});
-        let said = by_syntax("s.ts", patch, &empty).unwrap();
+        let said = by_syntax_of(patch, &empty).unwrap();
         assert!(!said.contains("isn't changed"), "{said}");
         // Every line is real and none moved: the diff itself says it.
         assert_eq!(said, patch);

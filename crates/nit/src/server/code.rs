@@ -236,6 +236,7 @@ fn unread(name: &str) -> Definitions {
         name: Some(name.to_owned()),
         results: Vec::new(),
         source: None,
+        note: None,
     }
 }
 
@@ -290,6 +291,7 @@ async fn definition_answer(s: &Shared, query: &HashMap<String, String>) -> Answe
             name: None,
             results: Vec::new(),
             source: None,
+            note: None,
         });
     };
     let text = s.patch(false).await;
@@ -312,19 +314,23 @@ async fn definition_answer(s: &Shared, query: &HashMap<String, String>) -> Answe
         .server_for(&path)
         .await
         .filter(|_| side == Side::Additions);
-    if let Some(server) = server {
+    // The server answered, and found none: not one still loading or unavailable.
+    let mut found_none = false;
+    if let Some(server) = &server {
         let col = match col {
             Some(col) => Some(col),
             None => column_of(s, &path, side, line, &name).await,
         };
         if let Some(col) = col {
             let answer = server.definition(&path, line, col).await;
+            found_none = matches!(&answer, nit_lsp::code_intel::Answer::Found(p) if p.is_empty());
             if let Some(places) = exact(answer, "Definitions") {
-                let results = placed(s, &server, places, &text, true).await;
+                let results = placed(s, server, places, &text, true).await;
                 return Ok(Definitions {
                     name: Some(name),
                     results,
                     source: Some(FoundBy::Lsp),
+                    note: None,
                 });
             }
         }
@@ -333,7 +339,20 @@ async fn definition_answer(s: &Shared, query: &HashMap<String, String>) -> Answe
         return Ok(unread(&name));
     }
     let found = s.nav.definition(&name, &path, side, line, &text).await;
-    Ok(Definitions::read(name, found))
+    // Neither found it: why, when it is a package's name the server can't see.
+    let unseen = match &server {
+        Some(server) if found_none && found.is_empty() => {
+            unseen(s, server, &path, line, &name).await
+        }
+        _ => None,
+    };
+    Ok(Definitions {
+        note: unseen.map(|u| match u.packages {
+            Some(problem) => format!("{} {}", u.why, problem.warning),
+            None => u.why,
+        }),
+        ..Definitions::read(name, found)
+    })
 }
 
 pub(super) async fn definition(State(s): State<Shared>, Query(query): Q) -> ApiResult {
@@ -393,6 +412,11 @@ pub(super) struct Definitions {
     name: Option<String>,
     results: Vec<Place>,
     source: Option<FoundBy>,
+    /// Why there are none, when nit can tell: the name comes from a package the language
+    /// server can't see from this file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    note: Option<String>,
 }
 
 impl Definitions {
@@ -402,6 +426,7 @@ impl Definitions {
             name: Some(name),
             results: labelled(found, FoundBy::TreeSitter),
             source: Some(FoundBy::TreeSitter),
+            note: None,
         }
     }
 }
@@ -607,13 +632,27 @@ async fn hover_answer(s: &Shared, query: &HashMap<String, String>) -> Answer<Hov
             source: Some(FoundBy::Lsp),
             loading: None,
             packages,
+            why: None,
         };
         match server.hover(&path, line, col).await {
             Answer::Found(Some(markdown)) => {
                 let packages = super::intel::packages_for(s, &path).await;
                 return Ok(by_server(Some(markdown), Some(packages)));
             }
-            Answer::Found(None) => return Ok(by_server(None, None)),
+            Answer::Found(None) => {
+                let name = identifier_at(s, &path, side, line, col).await;
+                let unseen = match name.filter(|n| valid_name(n)) {
+                    Some(name) => unseen(s, &server, &path, line, &name).await,
+                    None => None,
+                };
+                let Some(Unseen { why, packages }) = unseen else {
+                    return Ok(by_server(None, None));
+                };
+                return Ok(Hover {
+                    why: Some(why),
+                    ..by_server(None, Some(packages))
+                });
+            }
             Answer::NotReady => loading = true,
             Answer::Unavailable(_) => {}
         }
@@ -621,6 +660,52 @@ async fn hover_answer(s: &Shared, query: &HashMap<String, String>) -> Answer<Hov
     // nit's own reading: the declaration's first line, when exactly one is found.
     let markdown = hover_from_syntax(s, &path, side, line, col).await;
     Ok(Hover::read(markdown, Some(loading)))
+}
+
+/// Why a language server said nothing about a name, when nit can tell, and the checkout's
+/// packages as the server reads them (none wrong, or what to install).
+struct Unseen {
+    why: String,
+    packages: Option<Problem>,
+}
+
+/// Why the language server said nothing about `name` on `line` of `path`, when it comes from a
+/// package: the server can't see that package from the file. With the checkout's packages not
+/// installed, that is why, and the card offers to install them; else, for the TypeScript server,
+/// a file outside every tsconfig gets no package types. None for a name declared
+/// here or brought in from the project's own files: saying nothing is then the answer, as it is
+/// for a word that isn't a name.
+async fn unseen(
+    s: &AppState,
+    server: &nit_lsp::Lsp,
+    path: &str,
+    line: u32,
+    name: &str,
+) -> Option<Unseen> {
+    let spec = s.nav.package_of(name, path, line).await?;
+    let packages = super::intel::packages_for(s, path).await;
+    let program = server.running().await;
+    let tsconfig = server.id() == super::intel::TYPESCRIPT && packages.is_none();
+    let why = why_unseen(program.as_deref(), server.id(), name, &spec, tsconfig);
+    Some(Unseen { why, packages })
+}
+
+/// The server that can't see `spec`'s `name`, in words. With `tsconfig`, the TypeScript server
+/// with the checkout's packages installed: then the file is likely outside every tsconfig, and
+/// typescript-language-server, which gives such a file the project's package types, may see it.
+fn why_unseen(program: Option<&str>, id: &str, name: &str, spec: &str, tsconfig: bool) -> String {
+    let who = program.map_or_else(|| format!("The {id} language server"), str::to_owned);
+    let mut why = format!(
+        "{who} has nothing on `{name}` (from `{spec}`): it can't see that package from this file."
+    );
+    if tsconfig {
+        why.push_str(" A file outside every tsconfig gets no package types: add it to one");
+        if program != Some("typescript-language-server") {
+            why.push_str(", or try typescript-language-server for this repo");
+        }
+        why.push('.');
+    }
+    why
 }
 
 /// What is known of the identifier at a column (`/api/hover`), as Markdown; null when there is
@@ -644,6 +729,11 @@ pub(super) struct Hover {
         reason = "unsaid where no server answered; null where its packages are fine"
     )]
     packages: Option<Option<Problem>>,
+    /// Why the language server said nothing, when nit can tell (the name comes from a package
+    /// it can't see from this file): the card says it in place of the docs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    why: Option<String>,
 }
 
 impl Hover {
@@ -654,6 +744,7 @@ impl Hover {
             markdown,
             loading,
             packages: None,
+            why: None,
         }
     }
 }
@@ -1131,6 +1222,7 @@ async fn references_answer(s: &Shared, query: &HashMap<String, String>) -> Answe
                 }
                 if own.is_none() {
                     let found = s.nav.locations(&places, &patch, false).await;
+                    let found = declaration_marked(found, &path, line);
                     return Ok(References::by_server(name, labelled(found, FoundBy::Lsp)));
                 }
             }
@@ -1159,6 +1251,17 @@ async fn only_declaration(s: &AppState, name: &str, patch: &str) -> Option<(Stri
         return None;
     };
     Some((only.path.clone(), only.line, only.col))
+}
+
+/// A server's references with the declaration among them (it is asked for it) marked as one,
+/// as nit's own reading marks it: a use is then told from the line that declares the name.
+fn declaration_marked(mut found: Vec<Location>, path: &str, line: u32) -> Vec<Location> {
+    for at in &mut found {
+        if at.path == path && at.line == line {
+            at.kind.get_or_insert("definition");
+        }
+    }
+    found
 }
 
 /// Whether nit's reading of a name's uses finds one in code outside `path`.
@@ -1228,6 +1331,17 @@ mod outside_tests {
                 "text": [], "truncated": false, "source": "lsp",
             })
         );
+    }
+
+    /// A server's references hold the declaration, since nit asks for it: it is marked as nit's
+    /// own reading marks it, and nothing else is.
+    #[test]
+    fn the_declaration_among_a_servers_references_is_marked() {
+        let mut declared = place("a.ts", 3, false);
+        declared.kind = Some("definition");
+        let found = vec![place("a.ts", 3, false), place("a.ts", 9, false)];
+        let marked = declaration_marked(found, "a.ts", 3);
+        assert_eq!(marked, vec![declared, place("a.ts", 9, false)]);
     }
 
     /// nit's own references say who found them once, for the whole answer, and none of their
@@ -1304,10 +1418,40 @@ mod outside_tests {
             source: Some(FoundBy::Lsp),
             loading: None,
             packages: Some(None),
+            why: None,
         };
         assert_eq!(
             json!(by_server),
             json!({"markdown": "`act`", "source": "lsp", "packages": null})
+        );
+    }
+
+    /// Why a server said nothing names the program and the package, and, for the TypeScript
+    /// server with the packages installed, what would let it see the package.
+    #[test]
+    fn a_server_that_cant_see_a_package_is_named_with_what_would_help() {
+        assert_eq!(
+            why_unseen(Some("tsrs"), "typescript", "writeFileSync", "node:fs", true),
+            "tsrs has nothing on `writeFileSync` (from `node:fs`): it can't see that package from \
+             this file. A file outside every tsconfig gets no package types: add it to one, or try \
+             typescript-language-server for this repo."
+        );
+        assert_eq!(
+            why_unseen(
+                Some("typescript-language-server"),
+                "typescript",
+                "join",
+                "path",
+                true
+            ),
+            "typescript-language-server has nothing on `join` (from `path`): it can't see that \
+             package from this file. A file outside every tsconfig gets no package types: add it \
+             to one."
+        );
+        assert_eq!(
+            why_unseen(None, "go", "Println", "fmt", false),
+            "The go language server has nothing on `Println` (from `fmt`): it can't see that \
+             package from this file."
         );
     }
 

@@ -3,7 +3,11 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use super::read::read_file;
+use nit_code::source::SourceLine;
+use serde::Serialize;
+
+use super::read::{read_file, FileLines};
+use super::text::Said;
 
 /// What `source` asks: the package, and text to find in it or a file of it to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,9 +20,80 @@ pub struct Source {
     pub lines: Option<(u64, u64)>,
 }
 
+/// A dependency's own source: `source`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct Package {
+    pub name: String,
+    /// Empty when nit can't tell.
+    pub version: String,
+    /// "npm", "cargo", "go" or "pypi".
+    pub ecosystem: String,
+    /// nit fetched it from its repository; else it is the copy installed here.
+    pub fetched: bool,
+    /// Where it is on this machine.
+    pub dir: String,
+    /// Something to know first: the version is a guess, or the clone isn't at its tag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub note: Option<String>,
+    /// With `find`: the lines that hold it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub found: Option<Vec<SourceLine>>,
+    /// With `at`: the file's lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub lines: Option<FileLines>,
+    /// With neither: its folders (with `/`) and files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub top: Option<Vec<String>>,
+}
+
+impl Package {
+    /// Where it is, then what was asked of it.
+    fn text(&self, query: Option<&str>) -> String {
+        let mut out = format!(
+            "{} {} ({}, {}) at {}\n",
+            self.name,
+            if self.version.is_empty() {
+                "?"
+            } else {
+                &self.version
+            },
+            self.ecosystem,
+            if self.fetched {
+                "fetched by nit"
+            } else {
+                "installed"
+            },
+            self.dir
+        );
+        if let Some(note) = &self.note {
+            let _ = writeln!(out, "{note}");
+        }
+        if let Some(found) = &self.found {
+            if found.is_empty() {
+                let _ = writeln!(out, "No line contains {}.", query.unwrap_or_default());
+            } else {
+                for hit in found {
+                    let _ = writeln!(out, "{}:{}  {}", hit.path, hit.line, hit.text);
+                }
+            }
+        } else if let Some(lines) = &self.lines {
+            out.push_str(&lines.text());
+        } else if let Some(top) = &self.top {
+            let _ = writeln!(out, "{}", top.join("  "));
+            out.push_str("Search it with query, read a file with path.\n");
+        }
+        out
+    }
+}
+
 /// A dependency's source, found where the checkout has it installed, else fetched when that is
 /// allowed: where it is, the lines of one of its files, or the lines that contain a query.
-pub(super) async fn source(root: &Path, ask: &Source) -> Result<String, String> {
+pub(super) async fn source(root: &Path, ask: &Source) -> Result<Said, String> {
     use nit_code::source::{
         fetch, guess, installed, locked, parse, repository, search, top, Caches,
     };
@@ -39,9 +114,9 @@ pub(super) async fn source(root: &Path, ask: &Source) -> Result<String, String> 
             .ai
             .fetch_sources
         {
-            return Ok(format!(
-                    "{name} isn't installed for this checkout, and fetching sources is off (Settings → MCP, or ai.fetch-sources in config.toml)."
-                ));
+            return Err(format!(
+                "{name} isn't installed for this checkout, and fetching sources is off (Settings → MCP, or ai.fetch-sources in config.toml)."
+            ));
         }
         let card = nit_code::packages::lookup(eco, &name, "").await?;
         let from_registry = card["links"]
@@ -70,38 +145,25 @@ pub(super) async fn source(root: &Path, ask: &Source) -> Result<String, String> 
         )
         .await?
     };
-    let how = if found.fetched {
-        "fetched by nit"
-    } else {
-        "installed"
+    let query = ask.find.as_deref().filter(|q| !q.is_empty());
+    let mut package = Package {
+        name: found.name.clone(),
+        version: found.version.clone(),
+        ecosystem: eco.to_string(),
+        fetched: found.fetched,
+        dir: found.dir.display().to_string(),
+        note: found.note.clone(),
+        found: None,
+        lines: None,
+        top: None,
     };
-    let mut out = format!(
-        "{} {} ({eco}, {how}) at {}\n",
-        found.name,
-        if found.version.is_empty() {
-            "?"
-        } else {
-            &found.version
-        },
-        found.dir.display()
-    );
-    if let Some(note) = &found.note {
-        let _ = writeln!(out, "{note}");
-    }
-    if let Some(query) = ask.find.as_deref().filter(|q| !q.is_empty()) {
-        let hits = search(&found.dir, query);
-        if hits.is_empty() {
-            let _ = writeln!(out, "No line contains {query}.");
-        } else {
-            out.push_str(&hits.join("\n"));
-            out.push('\n');
-        }
+    if let Some(query) = query {
+        package.found = Some(search(&found.dir, query));
     } else if let Some(path) = &ask.path {
         let (start, end) = ask.lines.unzip();
-        out.push_str(&read_file(&found.dir, path, start, end, None).await?);
+        package.lines = Some(read_file(&found.dir, path, start, end, None).await?);
     } else {
-        let _ = writeln!(out, "{}", top(&found.dir).join("  "));
-        out.push_str("Search it with query, read a file with path.\n");
+        package.top = Some(top(&found.dir));
     }
-    Ok(out)
+    Ok(Said::new(&package, package.text(query)))
 }

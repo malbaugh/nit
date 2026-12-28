@@ -218,9 +218,9 @@ impl Drop for Mcp {
     }
 }
 
-const TOOLS: [&str; 11] = [
-    "review", "impact", "diff", "read", "symbol", "search", "checks", "source", "comment",
-    "comments", "reply",
+const TOOLS: [&str; 12] = [
+    "review", "impact", "diff", "read", "symbol", "search", "checks", "source", "execute",
+    "comment", "comments", "reply",
 ];
 
 fn names(listed: &Value) -> Vec<String> {
@@ -230,6 +230,31 @@ fn names(listed: &Value) -> Vec<String> {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect()
+}
+
+/// A tool's answer asked again is kept and given byte for byte, and a program over the tools
+/// (`execute`) gets their data and returns only what it says, but can't call one that writes.
+fn kept_and_run_as_a_program(mcp: &mut Mcp, diff: String) {
+    // diff again: kept, and given byte for byte.
+    assert_eq!(
+        mcp.call("diff", json!({"at": "src/auth.ts"})),
+        (diff, false)
+    );
+
+    // execute: a program over the tools, which gets their data and returns only what it says.
+    let program = "const [found, diff] = await Promise.all([\n  tools.search({ find: ['status: 429'] }),\n  tools.diff({}),\n]);\nreturn { hits: found.hits.length, files: diff.files.map((f) => f.path) };";
+    let (ran, failed) = mcp.call("execute", json!({"program": program}));
+    assert!(!failed, "{ran}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&ran).unwrap(),
+        json!({"hits": 1, "files": ["src/auth.ts"]}),
+        "{ran}"
+    );
+    let (refused, failed) = mcp.call(
+        "execute",
+        json!({"program": "return await tools.comment({});"}),
+    );
+    assert!(failed, "{refused}");
 }
 
 #[test]
@@ -301,6 +326,8 @@ fn the_tools_answer_a_real_change_at_both_protocol_revisions() {
         ),
         "{symbol}"
     );
+
+    kept_and_run_as_a_program(&mut old, diff);
 
     // checks: no pull request on GitHub, said so.
     let (checks, _) = old.call("checks", json!({}));

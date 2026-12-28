@@ -24,6 +24,15 @@ use super::plan::answer;
 use super::{Engine, Toolset};
 use crate::skills::{skill_parts, skill_prompt, SKILLS};
 
+/// What a panic said, when it said it in words.
+pub(super) fn panicked(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("it panicked")
+}
+
 /// What the standing tools tell an agent when it connects.
 const INSTRUCTIONS: &str = "Use for any code review: \"review this PR/branch/change\", \"is this ready to merge\", \"what does this break\", writing a PR description. Call review first, before git diff: it returns the changed files plus what a diff does not show: migrations dated out of order, SQL functions restated with their real difference, specs and code that read a status or message the change alters, the repository's rules for the changed files, and CI. Then diff instead of git diff, read instead of cat, search and symbol instead of grep. comment puts your findings in nit as drafts, when you are asked to. Asked to work through the reviewer's comments in nit: comments lists them, reply answers each once you've changed the code, and comments again waits for the next. Places are path:line in answers and inputs.";
 
@@ -194,6 +203,31 @@ struct Handler {
     locked: Option<String>,
 }
 
+impl Handler {
+    /// The tool `name`'s answer an agent reads, or why there is none.
+    async fn called(&self, name: &str, args: &Value) -> Result<String, String> {
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        if self.tools.is_standing() && name == FIRST_TURN {
+            // nit mcp's first turn: not a tool an agent lists or calls.
+            return Ok(brief(&self.engine).await.to_string());
+        }
+        let Some(def) = self.tools.answers(name) else {
+            let names: Vec<&str> = self.tools.surface().map(|d| d.name).collect();
+            return Err(format!(
+                "There is no tool {name:?} here. The tools: {}.",
+                names.join(", ")
+            ));
+        };
+        // The text only: a client that finds data beside it shows its model the data instead
+        // (Codex does), and the text is what the tools are written to say.
+        answer(&self.tools, &self.engine, def, args)
+            .await
+            .map(|said| said.text)
+    }
+}
+
 impl ServerHandler for Handler {
     fn get_info(&self) -> ServerConfig {
         // The list can change: an update brings new tools, and `nit mcp` says so when it finds a
@@ -278,20 +312,17 @@ impl ServerHandler for Handler {
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let name = request.name.as_ref();
-        let said = if let Some(why) = &self.locked {
-            Err(why.clone())
-        } else if self.tools.is_standing() && name == FIRST_TURN {
-            // nit mcp's first turn: not a tool an agent lists or calls.
-            Ok(brief(&self.engine).await.to_string())
-        } else if let Some(def) = self.tools.answers(name) {
-            answer(&self.tools, &self.engine, def, &args).await
-        } else {
-            let names: Vec<&str> = self.tools.surface().map(|d| d.name).collect();
-            Err(format!(
-                "There is no tool {name:?} here. The tools: {}.",
-                names.join(", ")
-            ))
-        };
+        let asked = std::panic::AssertUnwindSafe(self.called(name, &args));
+        // A tool that panics answers with why: the call would otherwise wait for good.
+        let said = futures_util::FutureExt::catch_unwind(asked)
+            .await
+            .unwrap_or_else(|panic| {
+                Err(format!(
+                    "{name} failed inside nit: {}. This is a bug in nit: report it at https://github.com/{}/issues. The other tools still answer.",
+                    panicked(panic.as_ref()),
+                    nit_app::REPO
+                ))
+            });
         let result = match said {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
@@ -306,6 +337,7 @@ mod tests {
     use crate::guidelines::Guidelines;
     use crate::skills::skill_files;
     use crate::tools::canned::Canned;
+    use nit_code::navigate::{FoundFile, Hits};
 
     /// nit's `/mcp/{token}` route on a real port, with canned search.
     async fn serving(runs: Runs) -> String {
@@ -313,6 +345,14 @@ mod tests {
     }
 
     async fn serving_locked(runs: Runs, locked: Option<&'static str>) -> String {
+        serving_engine(runs, locked, Arc::new(Canned)).await
+    }
+
+    async fn serving_engine(
+        runs: Runs,
+        locked: Option<&'static str>,
+        engine: Arc<dyn Engine>,
+    ) -> String {
         let app = axum::Router::new().route(
             "/mcp/{token}",
             axum::routing::any(
@@ -320,7 +360,8 @@ mod tests {
                       req: Request<Body>| {
                     let runs = runs.clone();
                     let locked = locked.map(str::to_owned);
-                    async move { serve(&runs, &token, Arc::new(Canned), "0.0.0", locked, req).await }
+                    let engine = Arc::clone(&engine);
+                    async move { serve(&runs, &token, engine, "0.0.0", locked, req).await }
                 },
             ),
         );
@@ -404,7 +445,7 @@ mod tests {
                 json!({"find": ["hello"], "scope": "src/"})
             )
             .await,
-            ("grep src/ hello false".to_owned(), false)
+            ("src/a.rs:1: grep src/ hello false".to_owned(), false)
         );
         let (outline, _) = used(&url, &run.token, "read", json!({"at": "src/a.rs"})).await;
         assert!(
@@ -443,15 +484,76 @@ mod tests {
                 "search",
                 "checks",
                 "source",
-                "guideline"
+                "guideline",
+                "execute"
             ]
+        );
+        // A program over the same tools, answered as any tool is.
+        let program =
+            "const found = await tools.search({ find: ['hello'] });\nreturn found.hits.length;";
+        assert_eq!(
+            used(&url, &run.token, "execute", json!({"program": program})).await,
+            ("1".to_owned(), false)
+        );
+        let (why, failed) = used(&url, &run.token, "execute", json!({"program": "return ("})).await;
+        assert!(
+            failed && why.starts_with("The program failed at line"),
+            "{why}"
         );
         assert_eq!(
             used(&url, &run.token, "search", json!({"find": ["src/ hello"]})).await,
-            ("grep src/ hello false".to_owned(), false)
+            ("src/a.rs:1: grep src/ hello false".to_owned(), false)
         );
         assert_eq!(review().names(), names(&url, &run.token).await);
         assert!(Toolset::Standing.names().contains(&"review".to_owned()));
+    }
+
+    /// A review whose search panics.
+    struct Panics;
+
+    #[async_trait::async_trait]
+    impl Engine for Panics {
+        async fn grep(&self, _: &str, _: bool) -> Result<Hits, String> {
+            panic!("the index is gone")
+        }
+        async fn multi_grep(&self, _: &[String], _: Option<&str>) -> Result<Hits, String> {
+            panic!("the index is gone")
+        }
+        async fn find(&self, _: &str) -> Result<Vec<FoundFile>, String> {
+            panic!("the index is gone")
+        }
+        async fn intel(self: Arc<Self>, _: crate::tools::Question) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        async fn patch(&self) -> Arc<String> {
+            Arc::default()
+        }
+        async fn github(&self) -> Value {
+            Value::Null
+        }
+        fn scope(&self) -> (String, String) {
+            ("feature".into(), "main".into())
+        }
+        fn root(&self) -> &std::path::Path {
+            std::path::Path::new("/nonexistent")
+        }
+    }
+
+    /// A tool that panics says so as a tool error, and the call doesn't wait for good.
+    #[tokio::test]
+    async fn a_tool_that_panics_answers_with_why() {
+        let runs = Runs::default();
+        let base = serving_engine(runs.clone(), None, Arc::new(Panics)).await;
+        let run = runs.open(review());
+        let url = format!("{base}/mcp/{}", run.token);
+        let call = used(&url, &run.token, "search", json!({"find": ["x"]}));
+        let (why, error) = tokio::time::timeout(std::time::Duration::from_secs(10), call)
+            .await
+            .expect("the call answered");
+        assert!(
+            error && why.starts_with("search failed inside nit: the index is gone."),
+            "{why}"
+        );
     }
 
     #[tokio::test]
@@ -506,7 +608,7 @@ mod tests {
             names(&url, token).await,
             [
                 "review", "impact", "diff", "read", "symbol", "search", "checks", "source",
-                "comment", "comments", "reply"
+                "execute", "comment", "comments", "reply"
             ]
         );
         let said = |tool: &'static str, arguments: Value| {

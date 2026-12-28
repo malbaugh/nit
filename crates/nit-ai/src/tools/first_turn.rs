@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::checks::{checks, introduced, security_item};
+use super::checks::{security_item, Ci};
 use super::diff::{changed_lines, has_extension};
-use super::impact::{out_of_order, radius};
+use super::impact::{out_of_order, radius, Backdated, Impact};
 use super::text::{capped, MOST};
 use super::{Engine, Question};
 
@@ -43,9 +43,9 @@ impl fmt::Display for FirstTurn {
 pub async fn brief(engine: &Arc<dyn Engine>) -> FirstTurn {
     let patch = engine.patch().await;
     let files = nit_code::patch::parse(&patch);
-    let (base, backdated) = out_of_order(engine.as_ref()).await;
+    let (_, base) = engine.scope();
     let mut items: Vec<String> = Vec::new();
-    for (path, newest) in backdated {
+    for Backdated { path, newest, .. } in out_of_order(engine.as_ref()).await {
         items.push(format!(
             "Migration out of order: {path} is dated before {base}'s newest, {newest}. A database that already ran the newer one runs this one out of order, or never. Fix: a later date."
         ));
@@ -82,7 +82,7 @@ pub async fn brief(engine: &Arc<dyn Engine>) -> FirstTurn {
             named.join("\n   ")
         ));
     }
-    let impact = impact.unwrap_or_default();
+    let impact = Impact::of(&impact.unwrap_or_default());
     items.extend(contract_items(&impact));
     for c in github["checks"]
         .as_array()
@@ -114,15 +114,16 @@ pub async fn brief(engine: &Arc<dyn Engine>) -> FirstTurn {
         radius(&impact).trim_end()
     );
     // CI only where there is some: a pull request's checks, or errors the change introduces.
-    let errors = local["errors"].as_array().is_some_and(|e| !e.is_empty());
-    if github["status"] == "ready" {
+    let ci = Ci::of(&github, &local, None);
+    let errors = ci.introduced.as_ref().is_some_and(|i| !i.errors.is_empty());
+    if ci.pull_request {
         let _ = writeln!(
             out,
             "\n== CI (checks)\n{}",
-            (checks(&github) + &introduced(&github, &local)).trim_end()
+            (ci.checks_text() + &ci.introduced_text()).trim_end()
         );
     } else if errors {
-        let _ = writeln!(out, "{}", introduced(&github, &local).trim_end());
+        let _ = writeln!(out, "{}", ci.introduced_text().trim_end());
     }
     FirstTurn {
         found: capped(
@@ -175,29 +176,29 @@ fn restated_items(path: &str, restated: &Value) -> Vec<String> {
 
 /// The spec lines among impact's readers: where a status, content type or message the change
 /// alters is declared (an `OpenAPI` or JSON spec, or a status written as a key in code).
-fn contract_items(impact: &Value) -> Vec<String> {
+fn contract_items(impact: &Impact) -> Vec<String> {
     static DECLARES: std::sync::LazyLock<Option<regex::Regex>> =
         std::sync::LazyLock::new(|| regex::Regex::new(r#"^\s*["']?[1-5]\d\d["']?\s*:"#).ok());
     let mut out = Vec::new();
-    for symbol in impact["symbols"].as_array().into_iter().flatten() {
-        for r in symbol["readers"].as_array().into_iter().flatten() {
+    for symbol in &impact.symbols {
+        for r in &symbol.readers {
             // A status or a content type is a contract; a message or a class is only read.
-            let what = r["what"].as_str().unwrap_or_default();
+            let what = r.what.as_str();
             if !(what.starts_with("status ") || (!what.starts_with('"') && what.contains('/'))) {
                 continue;
             }
-            for p in r["places"].as_array().into_iter().flatten() {
-                let path = p["path"].as_str().unwrap_or_default();
-                let text = p["text"].as_str().unwrap_or_default();
-                let spec = [".yaml", ".yml", ".json"].iter().any(|e| path.ends_with(e))
-                    || DECLARES.as_ref().is_some_and(|d| d.is_match(text));
+            for p in &r.places {
+                let spec = [".yaml", ".yml", ".json"]
+                    .iter()
+                    .any(|e| p.path.ends_with(e))
+                    || DECLARES.as_ref().is_some_and(|d| d.is_match(&p.text));
                 if spec {
                     out.push(format!(
-                        "Contract: {path}:{} declares {} that {} changes: `{}`. Read it and check it still says what the change does.",
-                        p["line"],
-                        r["what"].as_str().unwrap_or("?"),
-                        symbol["name"].as_str().unwrap_or("?"),
-                        text.trim()
+                        "Contract: {}:{} declares {what} that {} changes: `{}`. Read it and check it still says what the change does.",
+                        p.path,
+                        p.line,
+                        symbol.name,
+                        p.text.trim()
                     ));
                 }
             }

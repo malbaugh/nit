@@ -53,6 +53,15 @@ test("passing over a word shows nothing; resting shows its card; the next word's
   hover.dispose();
 });
 
+test("a word the server said nothing about, for a reason nit knows, gets a card that says the reason", async () => {
+  const why = "The TypeScript server has nothing on `writeFileSync`, from `node:fs`.";
+  const hover = new HoverService(async () => ({ markdown: "", why }), new EventTarget());
+  hover.enterWord(fakeWord("writeFileSync"), at(19), 46);
+  await wait(350);
+  expect(hover.card).toMatchObject({ markdown: "", why });
+  hover.dispose();
+});
+
 test("the card stays while the pointer is in it, and goes when it leaves or the page is scrolled", async () => {
   const { hover, window } = setUp();
   const word = fakeWord("word");

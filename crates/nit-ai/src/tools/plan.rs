@@ -3,14 +3,15 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use super::defs::{
     ChecksIn, Def, DiffIn, GuidelineIn, ImpactIn, ReadIn, Scope, SearchIn, SourceIn, SymbolIn, Tool,
 };
+use super::impact::Impact;
 use super::source::Source;
-use super::text::{capped, Shape, MOST, MOST_ANSWER, MOST_DIFF, SHAPE};
+use super::text::{capped, Said, Shape, MOST, MOST_ANSWER, MOST_DIFF, SHAPE};
 use super::{checks, diff, impact, read, source, symbol, At, Engine, Question, Toolset};
 use crate::comments::CommentIn;
 use crate::desk::{CommentsIn, ReplyIn};
@@ -91,6 +92,17 @@ impl Op {
         }
     }
 
+    /// The key its data goes under in `symbol`'s, which answers several things about a name.
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Definition(_) => "definition",
+            Self::References { .. } => "uses",
+            Self::Callers(_) => "callers",
+            Self::Hover(_) => "type",
+            _ => "",
+        }
+    }
+
     /// The heading its answer goes under among several.
     fn heading(&self) -> &'static str {
         match self {
@@ -165,7 +177,7 @@ pub fn plan(def: &Def, args: &Value) -> Result<Vec<Call>, String> {
             let i: GuidelineIn = input(def, args)?;
             vec![Call::new(Op::Guideline { path: i.at }, Shape::default())]
         }
-        Tool::Review | Tool::Comment | Tool::Comments | Tool::Reply => {
+        Tool::Review | Tool::Execute | Tool::Comment | Tool::Comments | Tool::Reply => {
             return Err(format!("{} reads nothing of the code", def.name))
         }
     })
@@ -359,10 +371,21 @@ fn plan_source(def: &Def, args: &Value) -> Result<Vec<Call>, String> {
 /// notes it comes with (a language server still loading, or off and why).
 pub(super) struct Ask<'a> {
     pub(super) engine: &'a Arc<dyn Engine>,
+    /// Notes the answer's text is to end with.
     notes: Mutex<Vec<String>>,
+    /// Notes the answer's text already says.
+    told: Mutex<Vec<String>>,
 }
 
 impl Ask<'_> {
+    fn new(engine: &Arc<dyn Engine>) -> Ask<'_> {
+        Ask {
+            engine,
+            notes: Mutex::new(Vec::new()),
+            told: Mutex::new(Vec::new()),
+        }
+    }
+
     pub(super) async fn intel(&self, question: Question) -> Result<Value, String> {
         let mut found = Arc::clone(self.engine).intel(question).await?;
         SHAPE.with(|shape| shape.narrow(&mut found));
@@ -374,17 +397,31 @@ impl Ask<'_> {
         }
         Ok(found)
     }
+
+    /// A note the answer's text says itself, for its data.
+    fn told(&self, note: &str) {
+        if !note.trim().is_empty() {
+            self.told
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(note.trim_end().to_owned());
+        }
+    }
 }
 
-/// One call's answer, with a line for each language server it came without, cut to its room.
-/// `Err` is a mistake in the call, shown to the agent as a tool error.
-async fn run(tools: &Toolset, engine: &Arc<dyn Engine>, call: Call) -> Result<String, String> {
-    let ask = Ask {
-        engine,
-        notes: Mutex::new(Vec::new()),
-    };
+/// One call's answer, and the notes it came with: on the reading it came from (a language
+/// server loading or off), or on the call (a line moved to where the name is).
+struct Ran {
+    said: Said,
+    notes: Vec<String>,
+}
+
+/// One call's answer, with a line for each language server it came without, its text cut to its
+/// room. `Err` is a mistake in the call, shown to the agent as a tool error.
+async fn run(tools: &Toolset, engine: &Arc<dyn Engine>, call: Call) -> Result<Ran, String> {
+    let ask = Ask::new(engine);
     let (most, rest) = call.op.room();
-    let text = SHAPE
+    let mut said = SHAPE
         .scope(call.shape, run_op(tools, &ask, call.op))
         .await?;
     let mut notes = ask
@@ -392,21 +429,46 @@ async fn run(tools: &Toolset, engine: &Arc<dyn Engine>, call: Call) -> Result<St
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
     notes.dedup();
-    let said = if notes.is_empty() {
-        text
-    } else {
-        format!("{}\n{}\n", text.trim_end(), notes.join("\n"))
-    };
-    Ok(capped(&said, most, rest))
+    if !notes.is_empty() {
+        said.text = format!("{}\n{}\n", said.text.trim_end(), notes.join("\n"));
+    }
+    said.text = capped(&said.text, most, rest);
+    let mut told = ask
+        .told
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    told.extend(notes);
+    Ok(Ran { said, notes: told })
 }
 
-async fn run_op(tools: &Toolset, ask: &Ask<'_>, op: Op) -> Result<String, String> {
+/// A symbol's answer from the place its name is written: when `at`'s line doesn't have the
+/// name, the nearest that does, said first.
+async fn on_its_line<F>(ask: &Ask<'_>, at: At, answer: F) -> Result<Said, String>
+where
+    F: AsyncFnOnce(&Ask<'_>, &At) -> Result<Said, String>,
+{
+    let (at, moved) = symbol::on_its_line(ask.engine.root(), at).await;
+    ask.told(&moved);
+    let said = answer(ask, &at).await?;
+    Ok(Said {
+        text: moved + &said.text,
+        ..said
+    })
+}
+
+async fn run_op(tools: &Toolset, ask: &Ask<'_>, op: Op) -> Result<Said, String> {
     let engine = ask.engine;
     Ok(match op {
-        Op::Impact if engine.patch().await.trim().is_empty() => diff::no_change(engine.as_ref()),
+        Op::Impact if engine.patch().await.trim().is_empty() => {
+            Said::new(&Impact::default(), diff::no_change(engine.as_ref()))
+        }
         Op::Impact => {
-            impact::backdated(engine.as_ref()).await
-                + &impact::radius(&ask.intel(Question::Impact).await?)
+            let backdated = impact::out_of_order(engine.as_ref()).await;
+            Impact {
+                backdated,
+                ..Impact::of(&ask.intel(Question::Impact).await?)
+            }
+            .said()
         }
         Op::WholeDiff { from } => diff::whole(tools, ask, from).await,
         Op::Diff { path } => diff::file(tools, ask, &path).await?,
@@ -415,24 +477,17 @@ async fn run_op(tools: &Toolset, ask: &Ask<'_>, op: Op) -> Result<String, String
                 path: path.clone(),
                 old: false,
             };
-            read::outline(&path, &ask.intel(now).await?)
+            read::Outline::of(&path, &ask.intel(now).await?).said()
         }
         Op::Read { path, start, end } => {
             let (_, base) = engine.scope();
-            read::read_file(engine.root(), &path, Some(start), Some(end), Some(&base)).await?
+            let lines =
+                read::read_file(engine.root(), &path, Some(start), Some(end), Some(&base)).await?;
+            Said::new(&lines, lines.text())
         }
-        Op::Definition(at) => {
-            let (at, moved) = symbol::on_its_line(engine.root(), at).await;
-            moved + &symbol::definition(ask, &at).await?
-        }
-        Op::Callers(at) => {
-            let (at, moved) = symbol::on_its_line(engine.root(), at).await;
-            moved + &symbol::callers(ask, &at).await?
-        }
-        Op::Hover(at) => {
-            let (at, moved) = symbol::on_its_line(engine.root(), at).await;
-            moved + &symbol::hover(ask, &at).await?
-        }
+        Op::Definition(at) => on_its_line(ask, at, symbol::definition).await?,
+        Op::Callers(at) => on_its_line(ask, at, symbol::callers).await?,
+        Op::Hover(at) => on_its_line(ask, at, symbol::hover).await?,
         Op::References { name } => symbol::references(ask, &name).await?,
         Op::Structural {
             pattern,
@@ -446,81 +501,251 @@ async fn run_op(tools: &Toolset, ask: &Ask<'_>, op: Op) -> Result<String, String
             };
             read::shaped(&pattern, ask.intel(shaped).await)?
         }
-        Op::Grep { query, regex } => read::grep(engine, &query, regex).await,
+        Op::Grep { query, regex } => read::grep(engine, &query, regex).await?,
         Op::MultiGrep {
             patterns,
             constraints,
-        } => engine.multi_grep(&patterns, constraints.as_deref()).await,
-        Op::Find { query } => engine.find(&query).await,
+        } => {
+            let hits = engine.multi_grep(&patterns, constraints.as_deref()).await?;
+            read::TextFound {
+                hits,
+                requoted: None,
+            }
+            .said(&patterns.join(" | "))
+        }
+        Op::Find { query } => read::FilesFound {
+            files: engine.find(&query).await?,
+        }
+        .said(&query),
         Op::Checks => checks::checks_and_errors(engine).await,
         Op::Source(asked) => source::source(engine.root(), &asked).await?,
-        Op::Guideline { path } => tools
-            .guidelines()
-            .and_then(|g| guideline_text(g, &path))
-            .map_or_else(
+        Op::Guideline { path } => {
+            let found = tools.guidelines().and_then(|g| guideline_text(g, &path));
+            let text = found.map_or_else(
                 || format!("No guideline at {path} applies to this change."),
                 |g| g.text.clone(),
-            ),
+            );
+            let guideline = Guideline {
+                text: found.map(|g| g.text.clone()),
+                path,
+            };
+            Said::new(&guideline, text)
+        }
     })
+}
+
+/// A guideline file as the project's rules say it: `guideline`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct Guideline {
+    pub path: String,
+    /// None when no guideline at `path` applies to this change.
+    pub text: Option<String>,
 }
 
 /// A tool's answer: its operations' answers, under headings when there are several. An
 /// operation that fails says why under its heading; the tool fails only when all of them did.
+/// Its data is one object: the one answer's, `symbol`'s keyed by what it shows, `search`'s
+/// lines in one list, `diff`'s files in one list; with the notes they came with, and why a part
+/// that failed did, in `notes`.
 ///
 /// # Errors
 /// The input's, or every operation's, why.
 pub(super) async fn answer(
-    tools: &Toolset,
+    tools: &Arc<Toolset>,
     engine: &Arc<dyn Engine>,
     def: &Def,
     args: &Value,
-) -> Result<String, String> {
+) -> Result<Said, String> {
     match def.tool {
         Tool::Review => return Err(REVIEW_ELSEWHERE.into()),
+        Tool::Execute => {
+            return super::execute::execute(Arc::clone(tools), Arc::clone(engine), def, args).await
+        }
         Tool::Comment => {
             let i: CommentIn = input(def, args)?;
-            return engine.comment(&i.comments).await;
+            return engine.comment(&i.comments).await.map(Said::words);
         }
         Tool::Comments => {
             let i: CommentsIn = input(def, args)?;
-            return engine.open_comments(i.wait != Some(false)).await;
+            return engine
+                .open_comments(i.wait != Some(false))
+                .await
+                .map(Said::words);
         }
         Tool::Reply => {
             let i: ReplyIn = input(def, args)?;
-            return engine.reply(&i.id, &i.body).await;
+            return engine.reply(&i.id, &i.body).await.map(Said::words);
         }
         _ => {}
     }
     let calls = plan(def, args)?;
+    // An answer read from the same code the same way before is the same answer: kept.
+    let key = if keeps(def.tool) {
+        kept_under(tools, engine.as_ref(), def, args).await
+    } else {
+        None
+    };
+    if let Some(key) = &key {
+        if let Some(said) = engine.recall(key).await.and_then(Said::from_kept) {
+            return Ok(said);
+        }
+    }
     let several = calls.len() > 1;
+    let mut texts = Vec::new();
     let mut parts = Vec::new();
-    let mut failed = 0;
-    let total = calls.len();
+    let mut notes = Vec::new();
     for call in calls {
         let title = call
             .heading
             .clone()
             .unwrap_or_else(|| call.op.heading().to_owned());
-        let text = run(tools, engine, call).await.unwrap_or_else(|why| {
-            failed += 1;
-            why
-        });
+        let key = call.op.key();
+        let text = match run(tools, engine, call).await {
+            Ok(Ran {
+                said,
+                notes: theirs,
+            }) => {
+                notes.extend(theirs);
+                parts.push((key, said.data));
+                said.text
+            }
+            Err(why) if several => {
+                notes.push(format!("{title}: {why}"));
+                why
+            }
+            Err(why) => {
+                notes.push(why.clone());
+                why
+            }
+        };
         if several {
-            parts.push(format!("== {title}\n{}", text.trim_end()));
+            texts.push(format!("== {title}\n{}", text.trim_end()));
         } else {
-            parts.push(text);
+            texts.push(text);
         }
     }
     let joined = capped(
-        &parts.join("\n\n"),
+        &texts.join("\n\n"),
         MOST_ANSWER,
         "ask for one part at a time (show one thing, or a narrower scope)",
     );
-    if failed == total {
-        Err(joined)
-    } else {
-        Ok(joined)
+    // Every part failed (or there was none to run).
+    if parts.is_empty() {
+        return Err(joined);
     }
+    let mut data = combined(def.tool, parts);
+    notes.dedup();
+    // Only a whole answer is kept: one with a note came from a server still loading, or lacks
+    // a part that failed.
+    let whole = notes.is_empty();
+    if let Value::Object(fields) = &mut data {
+        fields.insert("notes".into(), notes.into());
+    }
+    let said = Said { data, text: joined };
+    if let Some(key) = key.filter(|_| whole) {
+        engine.remember(&key, said.kept()).await;
+    }
+    Ok(said)
+}
+
+/// Whether a tool's answers are kept: those that take long to work out from code alone. Not
+/// `checks` or `source`, which read GitHub and registries, nor `read` and `search`, which are
+/// quick from the warm index.
+fn keeps(tool: Tool) -> bool {
+    matches!(tool, Tool::Impact | Tool::Diff | Tool::Symbol)
+}
+
+/// The key a tool's answer is kept under: everything it rests on (the engine's reading, the
+/// run's patch, the tool and its input), hashed. None where the engine keeps nothing.
+async fn kept_under(
+    tools: &Toolset,
+    engine: &dyn Engine,
+    def: &Def,
+    args: &Value,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let reading = engine.reading().await?;
+    let patch = tools.patch(engine).await;
+    let mut hash = Sha256::new();
+    for part in [reading.as_bytes(), patch.as_bytes(), def.name.as_bytes()] {
+        hash.update(part);
+        hash.update([0]);
+    }
+    hash.update(args.to_string().as_bytes());
+    Some(
+        hash.finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut hex, b| {
+                let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{b:02x}"));
+                hex
+            }),
+    )
+}
+
+/// One tool's data from its operations': see [`answer`].
+fn combined(tool: Tool, parts: Vec<(&'static str, Value)>) -> Value {
+    match tool {
+        Tool::Symbol => Value::Object(
+            parts
+                .into_iter()
+                .map(|(key, data)| (key.to_owned(), data))
+                .collect(),
+        ),
+        Tool::Diff => {
+            let mut files = Vec::new();
+            for (_, data) in parts {
+                match data {
+                    // The whole change: its files already.
+                    Value::Object(mut whole) if whole.contains_key("files") => {
+                        if let Some(Value::Array(theirs)) = whole.remove("files") {
+                            files.extend(theirs);
+                        }
+                    }
+                    file => files.push(file),
+                }
+            }
+            json!({ "files": files })
+        }
+        Tool::Search => merged(parts.into_iter().map(|(_, data)| data)),
+        _ => parts.into_iter().next().map_or(json!({}), |(_, data)| data),
+    }
+}
+
+/// One search's data from the searches of several scopes: their lines and files in one list,
+/// each text's tally summed (the scopes' files differ), more when any had more.
+fn merged(parts: impl Iterator<Item = Value>) -> Value {
+    let mut out = serde_json::Map::new();
+    for part in parts {
+        let Value::Object(part) = part else { continue };
+        for (key, value) in part {
+            match (out.get_mut(&key), value) {
+                (None, value) => {
+                    out.insert(key, value);
+                }
+                (Some(Value::Bool(more)), Value::Bool(theirs)) => *more |= theirs,
+                (Some(Value::Array(list)), Value::Array(theirs)) if key == "tallies" => {
+                    for tally in theirs {
+                        let same = list.iter_mut().find(|t| t["text"] == tally["text"]);
+                        match same {
+                            Some(t) => {
+                                for n in ["lines", "files"] {
+                                    let sum =
+                                        t[n].as_u64().unwrap_or(0) + tally[n].as_u64().unwrap_or(0);
+                                    t[n] = sum.into();
+                                }
+                            }
+                            None => list.push(tally),
+                        }
+                    }
+                }
+                (Some(Value::Array(list)), Value::Array(theirs)) => list.extend(theirs),
+                // The first scope's, for what is the same for every scope (a regex's error).
+                (Some(_), _) => {}
+            }
+        }
+    }
+    Value::Object(out)
 }
 
 #[cfg(test)]

@@ -4,10 +4,106 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::text::{typed, Said};
 use super::Engine;
 use nit_app::types::{ScannerRun, ScannerState, SecurityFinding, SecurityScan};
+
+/// CI as `checks` answers it: the pull request's checks and the lines they flag, the errors the
+/// change introduces by the language servers here, and the security scanners' scan.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct Ci {
+    /// nit can read a pull request on GitHub for this branch: without one there is no CI.
+    pub pull_request: bool,
+    /// The checks of the pull request's head commit.
+    pub checks: Vec<Check>,
+    /// The lines the checks flag, without the runner's notes about itself.
+    pub annotations: Vec<Annotation>,
+    /// The errors the change introduces, as the language servers here see them.
+    pub introduced: Option<Introduced>,
+    /// The security scanners' scan of the changed files, where they scan.
+    pub security: Option<SecurityScan>,
+}
+
+/// One check of the pull request's head commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct Check {
+    pub name: String,
+    /// "failure", "pending", "success" or "neutral".
+    pub state: String,
+    pub summary: Option<String>,
+    pub url: Option<String>,
+}
+
+/// A line a check flags.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct Annotation {
+    /// The check's name.
+    pub check: String,
+    pub path: String,
+    pub start: u64,
+    pub end: u64,
+    /// "failure", "warning" or "notice".
+    pub level: String,
+    pub title: Option<String>,
+    pub message: String,
+}
+
+impl Annotation {
+    /// The runner's note about itself, not about the code: a step's exit code ("Process
+    /// completed with exit code 1.") and its notices (a deprecated action, a runner image).
+    fn runner_noise(&self) -> bool {
+        self.path == ".github"
+            && (self.message.starts_with("Process completed with exit code")
+                || self.level == "notice")
+    }
+}
+
+/// The errors the change introduces, as the language servers here see them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(default, rename_all = "camelCase")]
+pub struct Introduced {
+    /// Why the servers' errors can't be judged the change's, when they can't (the packages
+    /// aren't installed here, or its imports don't resolve): then nothing else is said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub cant_tell: Option<String>,
+    pub errors: Vec<IntroducedError>,
+    /// Errors in these files on neither a changed line nor a use of a changed name: not the
+    /// change's.
+    pub other: u64,
+    /// Files the servers said nothing on in time: not clean, unknown.
+    pub unanswered: Vec<String>,
+    /// How many files the servers answered for.
+    pub answered: u64,
+    /// Servers loading, off, or that couldn't answer.
+    pub notes: Vec<String>,
+}
+
+/// An error that is the change's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct IntroducedError {
+    pub path: String,
+    pub line: u64,
+    pub message: String,
+    /// Why it is the change's: "changed", on a line the change touched; "use", at a use of
+    /// `name`, which the change altered.
+    pub rule: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub name: Option<String>,
+}
 
 /// How many lines of an annotation's message, after its first, a failed check shows.
 const ANNOTATION_LINES: usize = 40;
@@ -21,204 +117,202 @@ fn cut_line(line: &str) -> String {
     }
 }
 
-/// An annotation the runner makes about itself, not about the code: a step's exit code
-/// ("Process completed with exit code 1.") and its notices (a deprecated action, a runner image).
-fn runner_noise(a: &Value) -> bool {
-    let message = a["message"].as_str().unwrap_or("");
-    a["path"] == ".github"
-        && (message.starts_with("Process completed with exit code") || a["level"] == "notice")
+/// `s`, or nothing for none.
+fn or_empty(s: Option<&String>) -> &str {
+    s.map_or("", String::as_str)
 }
 
-/// The errors the change introduces, by the language servers: after CI, and only where CI's own
-/// typecheck can't say (none ran, it's still running, or there is no pull request).
-pub(super) fn introduced(github: &Value, local: &Value) -> String {
-    if local.is_null() {
-        return String::new();
-    }
-    let typecheck = github["checks"].as_array().into_iter().flatten().find(|c| {
-        let name = c["name"].as_str().unwrap_or_default().to_lowercase();
-        ["typecheck", "type check", "tsc", "types"]
-            .iter()
-            .any(|t| name.contains(t))
-    });
-    let mut out = String::from("\n== Errors the change introduces (language servers, here)\n");
-    if let Some(check) = typecheck.filter(|c| c["state"] != "pending") {
-        let _ = writeln!(
-            out,
-            "CI's {} ran on the head commit: its result above is the change's.",
-            check["name"].as_str().unwrap_or("typecheck")
-        );
-        return out;
-    }
-    let notes = local["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    if let Some(why) = local["cantTell"].as_str() {
-        let _ = writeln!(out, "Not answered: {why}");
-        for note in notes {
-            let _ = writeln!(out, "{note}");
+impl Ci {
+    /// From the pull request as the page has it (`GitHubState`), the language servers' errors
+    /// (null where there are none to ask), and the scan.
+    pub(super) fn of(github: &Value, local: &Value, security: Option<SecurityScan>) -> Self {
+        let annotations: Vec<Annotation> = typed(&github["annotations"]);
+        Self {
+            pull_request: github["status"] == "ready",
+            checks: typed(&github["checks"]),
+            annotations: annotations
+                .into_iter()
+                .filter(|a| !a.runner_noise())
+                .collect(),
+            introduced: (!local.is_null()).then(|| typed(local)),
+            security,
         }
-        return out;
     }
-    let errors = local["errors"].as_array().map_or(&[][..], Vec::as_slice);
-    for e in errors {
-        let rule = match (e["rule"].as_str(), e["name"].as_str()) {
-            (Some("use"), Some(name)) => format!("at a use of {name}, which the change altered"),
-            _ => "on a line the change touched".to_owned(),
-        };
-        let _ = writeln!(
-            out,
-            "{}:{}  [{rule}] {}",
-            e["path"].as_str().unwrap_or("?"),
-            e["line"],
-            e["message"]
-                .as_str()
-                .unwrap_or_default()
-                .lines()
-                .next()
-                .unwrap_or_default()
-        );
-    }
-    if errors.is_empty() && local["answered"].as_u64().is_some_and(|n| n > 0) {
-        out.push_str("None on the lines the change touched or at the uses of what it changed.\n");
-    }
-    let other = local["other"].as_u64().unwrap_or(0);
-    if other > 0 {
-        let (errors, are) = if other == 1 {
-            ("error", "isn't")
-        } else {
-            ("errors", "aren't")
-        };
-        let _ = writeln!(
-            out,
-            "({other} other {errors} in these files {are} on a changed line or a use of a changed name: nit doesn't count them as the change's.)"
-        );
-    }
-    let unanswered: Vec<&str> = local["unanswered"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if !unanswered.is_empty() {
-        let _ = writeln!(
-            out,
-            "The server said nothing in time on: {}.",
-            unanswered.join(", ")
-        );
-    }
-    for note in notes {
-        let _ = writeln!(out, "{note}");
-    }
-    out
-}
 
-/// The pull request's checks as an agent reads them: failures with the lines they flag and how
-/// to read their logs, then what runs and how many passed.
-pub(super) fn checks(github: &Value) -> String {
-    if github["status"] != "ready" {
-        return "No pull request on GitHub that nit can read for this branch (or nit isn't signed in to GitHub), so no CI.".to_owned();
+    /// CI's checks and the errors the change introduces; with neither, a line saying so. Then
+    /// the scan.
+    pub(super) fn said(&self) -> Said {
+        let local = self.introduced_text();
+        let ci = self.checks_text();
+        let ci = if local.is_empty() && !self.pull_request {
+            ci + " Nothing more here."
+        } else {
+            ci + &local
+        };
+        Said::new(self, ci + &security_section(self.security.as_ref()))
     }
-    let all = github["checks"].as_array().map_or(&[][..], Vec::as_slice);
-    if all.is_empty() {
-        return "The pull request's head commit has no checks.".to_owned();
-    }
-    let of = |state: &'static str| all.iter().filter(move |c| c["state"] == state);
-    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_owned();
-    let mut out = format!(
-        "{} failed, {} running, {} passed, {} other.\n",
-        of("failure").count(),
-        of("pending").count(),
-        of("success").count(),
-        of("neutral").count()
-    );
-    for c in of("failure") {
-        let name = text(c, "name");
-        let summary = text(c, "summary");
-        let _ = writeln!(
-            out,
-            "\nFailed: {name}{}",
-            if summary.is_empty() {
-                String::new()
-            } else {
-                format!(": {summary}")
-            }
-        );
-        for a in github["annotations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|a| a["check"] == name.as_str() && !runner_noise(a))
-        {
-            let title = text(a, "title");
-            // The whole message: a test's assertion names what failed on the lines after its
-            // first, which is what the agent came for.
-            let message = text(a, "message");
-            let mut lines = message.lines().filter(|l| !l.trim().is_empty());
+
+    /// The errors the change introduces, by the language servers: after CI, and only where CI's
+    /// own typecheck can't say (none ran, it's still running, or there is no pull request).
+    pub(super) fn introduced_text(&self) -> String {
+        let Some(local) = &self.introduced else {
+            return String::new();
+        };
+        let typecheck = self.checks.iter().find(|c| {
+            let name = c.name.to_lowercase();
+            ["typecheck", "type check", "tsc", "types"]
+                .iter()
+                .any(|t| name.contains(t))
+        });
+        let mut out = String::from("\n== Errors the change introduces (language servers, here)\n");
+        if let Some(check) = typecheck.filter(|c| c.state != "pending") {
             let _ = writeln!(
                 out,
-                "  {}:{} [{}] {}{}",
-                text(a, "path"),
-                a["start"],
-                text(a, "level"),
-                if title.is_empty() {
+                "CI's {} ran on the head commit: its result above is the change's.",
+                check.name
+            );
+            return out;
+        }
+        if let Some(why) = &local.cant_tell {
+            let _ = writeln!(out, "Not answered: {why}");
+            for note in &local.notes {
+                let _ = writeln!(out, "{note}");
+            }
+            return out;
+        }
+        for e in &local.errors {
+            let rule = match (e.rule.as_str(), &e.name) {
+                ("use", Some(name)) => format!("at a use of {name}, which the change altered"),
+                _ => "on a line the change touched".to_owned(),
+            };
+            let _ = writeln!(
+                out,
+                "{}:{}  [{rule}] {}",
+                e.path,
+                e.line,
+                e.message.lines().next().unwrap_or_default()
+            );
+        }
+        if local.errors.is_empty() && local.answered > 0 {
+            out.push_str(
+                "None on the lines the change touched or at the uses of what it changed.\n",
+            );
+        }
+        if local.other > 0 {
+            let (errors, are) = if local.other == 1 {
+                ("error", "isn't")
+            } else {
+                ("errors", "aren't")
+            };
+            let _ = writeln!(
+                out,
+                "({} other {errors} in these files {are} on a changed line or a use of a changed name: nit doesn't count them as the change's.)",
+                local.other
+            );
+        }
+        if !local.unanswered.is_empty() {
+            let _ = writeln!(
+                out,
+                "The server said nothing in time on: {}.",
+                local.unanswered.join(", ")
+            );
+        }
+        for note in &local.notes {
+            let _ = writeln!(out, "{note}");
+        }
+        out
+    }
+
+    /// The pull request's checks as an agent reads them: failures with the lines they flag and
+    /// how to read their logs, then what runs and how many passed.
+    pub(super) fn checks_text(&self) -> String {
+        if !self.pull_request {
+            return "No pull request on GitHub that nit can read for this branch (or nit isn't signed in to GitHub), so no CI.".to_owned();
+        }
+        if self.checks.is_empty() {
+            return "The pull request's head commit has no checks.".to_owned();
+        }
+        let of = |state: &'static str| self.checks.iter().filter(move |c| c.state == state);
+        let mut out = format!(
+            "{} failed, {} running, {} passed, {} other.\n",
+            of("failure").count(),
+            of("pending").count(),
+            of("success").count(),
+            of("neutral").count()
+        );
+        for c in of("failure") {
+            let summary = or_empty(c.summary.as_ref());
+            let _ = writeln!(
+                out,
+                "\nFailed: {}{}",
+                c.name,
+                if summary.is_empty() {
                     String::new()
                 } else {
-                    format!("{title}: ")
-                },
-                lines.next().unwrap_or("")
+                    format!(": {summary}")
+                }
             );
-            let rest: Vec<&str> = lines.collect();
-            for line in rest.iter().take(ANNOTATION_LINES) {
-                let _ = writeln!(out, "      {}", cut_line(line));
-            }
-            if rest.len() > ANNOTATION_LINES {
+            for a in self.annotations.iter().filter(|a| a.check == c.name) {
+                let title = or_empty(a.title.as_ref());
+                // The whole message: a test's assertion names what failed on the lines after its
+                // first, which is what the agent came for.
+                let mut lines = a.message.lines().filter(|l| !l.trim().is_empty());
                 let _ = writeln!(
                     out,
-                    "      ({} more lines: read the log below)",
-                    rest.len() - ANNOTATION_LINES
+                    "  {}:{} [{}] {}{}",
+                    a.path,
+                    a.start,
+                    a.level,
+                    if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{title}: ")
+                    },
+                    lines.next().unwrap_or("")
                 );
+                let rest: Vec<&str> = lines.collect();
+                for line in rest.iter().take(ANNOTATION_LINES) {
+                    let _ = writeln!(out, "      {}", cut_line(line));
+                }
+                if rest.len() > ANNOTATION_LINES {
+                    let _ = writeln!(
+                        out,
+                        "      ({} more lines: read the log below)",
+                        rest.len() - ANNOTATION_LINES
+                    );
+                }
+            }
+            let url = or_empty(c.url.as_ref());
+            let job = url
+                .rsplit_once("/job/")
+                .and_then(|(_, j)| j.split(['/', '?']).next())
+                .filter(|j| j.chars().all(|c| c.is_ascii_digit()) && !j.is_empty());
+            match job {
+                Some(job) => {
+                    let _ = writeln!(out, "  log: gh run view --log-failed --job {job}");
+                }
+                None if !url.is_empty() => {
+                    let _ = writeln!(out, "  details: {url}");
+                }
+                None => {}
             }
         }
-        let url = text(c, "url");
-        let job = url
-            .rsplit_once("/job/")
-            .and_then(|(_, j)| j.split(['/', '?']).next())
-            .filter(|j| j.chars().all(|c| c.is_ascii_digit()) && !j.is_empty());
-        match job {
-            Some(job) => {
-                let _ = writeln!(out, "  log: gh run view --log-failed --job {job}");
-            }
-            None if !url.is_empty() => {
-                let _ = writeln!(out, "  details: {url}");
-            }
-            None => {}
+        let running: Vec<&str> = of("pending").map(|c| c.name.as_str()).collect();
+        if !running.is_empty() {
+            let _ = writeln!(out, "\nRunning: {}", running.join(", "));
         }
+        out
     }
-    let running: Vec<String> = of("pending").map(|c| text(c, "name")).collect();
-    if !running.is_empty() {
-        let _ = writeln!(out, "\nRunning: {}", running.join(", "));
-    }
-    out
 }
 
-/// CI's checks and the errors the change introduces; with neither, a line saying so.
-pub(super) async fn checks_and_errors(engine: &Arc<dyn Engine>) -> String {
+/// CI's checks, the errors the change introduces, and the scan.
+pub(super) async fn checks_and_errors(engine: &Arc<dyn Engine>) -> Said {
     let (github, local, security) = tokio::join!(
         engine.github(),
         engine.introduced(),
         Arc::clone(engine).security()
     );
-    let local = introduced(&github, &local);
-    let ci = checks(&github);
-    let ci = if local.is_empty() && github["status"] != "ready" {
-        ci + " Nothing more here."
-    } else {
-        ci + &local
-    };
-    ci + &security_section(security.as_ref())
+    Ci::of(&github, &local, security).said()
 }
 
 /// How many of the scanners' findings the first answer lists; `checks` lists them all.
@@ -314,10 +408,16 @@ mod tests {
     use crate::tools::canned::Canned;
     use serde_json::json;
 
+    fn checks(github: &Value) -> String {
+        Ci::of(github, &Value::Null, None).checks_text()
+    }
+
     /// The errors the change introduces come after CI's results: not at all when CI's own
     /// typecheck ran, a setup it can't judge said as such, and "none" only when a file was read.
     #[test]
     fn the_changes_errors_follow_ci_and_never_claim_more_than_was_read() {
+        let introduced =
+            |github: &Value, local: &Value| Ci::of(github, local, None).introduced_text();
         let pr = json!({"status": "ready", "checks": [{"name": "Typecheck", "state": "success"}]});
         let found = json!({"errors": [{"path": "src/use.ts", "line": 2, "rule": "use", "name": "total", "message": "Expected 2 arguments, but got 1."}], "other": 1, "answered": 2, "unanswered": [], "notes": []});
         assert!(introduced(&pr, &found).contains("CI's Typecheck ran on the head commit"));
@@ -348,11 +448,20 @@ mod tests {
 
     #[test]
     fn checks_lead_with_failures_and_the_lines_they_flag() {
-        let said = checks(&futures_util::FutureExt::now_or_never(Canned.github()).unwrap());
+        let github = futures_util::FutureExt::now_or_never(Canned.github()).unwrap();
+        let ci = Ci::of(&github, &Value::Null, None);
         assert_eq!(
-            said,
+            ci.checks_text(),
             "1 failed, 1 running, 1 passed, 0 other.\n\nFailed: Lint: 2 errors\n  src/a.ts:526 [failure] no-raw-rounding: Use round from @shop/utils\n      more\n  log: gh run view --log-failed --job 123\n\nRunning: Build\n"
         );
+        let said = ci.said();
+        assert_eq!(said.data["pullRequest"], true);
+        assert_eq!(
+            said.data["checks"][0],
+            json!({"name": "Lint", "state": "failure", "summary": "2 errors", "url": "https://github.com/o/r/actions/runs/9/job/123"})
+        );
+        assert_eq!(said.data["annotations"][0]["start"], 526);
+        assert!(said.data["introduced"].is_null() && said.data["security"].is_null());
         assert!(checks(&json!({"status": "no-pr"})).starts_with("No pull request"));
     }
 

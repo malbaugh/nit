@@ -1,11 +1,93 @@
-//! How an answer is written: shaped by the caller's options, places as `path:line`, and cut to
-//! what an agent's context holds.
+//! How an answer is written: data a program reads, and the text an agent reads written from it,
+//! shaped by the caller's options, places as `path:line`, and cut to what an agent's context
+//! holds.
 
 use std::fmt::Write;
 
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::defs::{self, Detail, Options};
+
+/// What one operation answers: its data, as a program calling the tool reads it, and the text
+/// an agent reads, written from that data. `scope`, `tests` and `kinds` narrow both; `limit`,
+/// `offset` and `detail` only how much of it the text says, since a program pages it itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub data: Value,
+    pub text: String,
+}
+
+impl Said {
+    /// As the context store keeps it.
+    pub(super) fn kept(&self) -> Value {
+        serde_json::json!({ "data": self.data, "text": self.text })
+    }
+
+    /// One the context store kept, when it is whole.
+    pub(super) fn from_kept(kept: Value) -> Option<Self> {
+        let Value::Object(mut kept) = kept else {
+            return None;
+        };
+        let text = kept.remove("text")?.as_str()?.to_owned();
+        let data = kept.remove("data").filter(Value::is_object)?;
+        Some(Self { data, text })
+    }
+
+    /// `data`, which a tool always answers as an object, and the text written from it.
+    pub(super) fn new(data: &impl Serialize, text: String) -> Self {
+        let data = serde_json::to_value(data).unwrap_or(Value::Null);
+        debug_assert!(data.is_object(), "a tool's data is an object: {data}");
+        Self { data, text }
+    }
+
+    /// Words only: what a tool that writes, or a part with no data, answers.
+    pub(super) fn words(text: String) -> Self {
+        Self {
+            data: Value::Null,
+            text,
+        }
+    }
+}
+
+/// `value` as `T`, from an answer of nit's own reading of the code (the page's camelCase shapes):
+/// what it lacks is `T`'s default, and null or an answer of another shape is `T::default()`.
+/// Another shape fails the tests: the answer and the type disagree.
+pub(super) fn typed<T: DeserializeOwned + Default>(value: &Value) -> T {
+    if value.is_null() {
+        return T::default();
+    }
+    serde_json::from_value(value.clone()).unwrap_or_else(|e| {
+        debug_assert!(
+            false,
+            "{} doesn't read {value}: {e}",
+            std::any::type_name::<T>()
+        );
+        T::default()
+    })
+}
+
+/// A place in the code: `path:line`, what is there, and whether the change touches it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(default, rename_all = "camelCase")]
+pub struct Place {
+    pub path: String,
+    pub line: u64,
+    /// The line, trimmed.
+    pub text: String,
+    /// The change touches this line.
+    pub changed: bool,
+    /// What it is when nit knows: "definition" for a declaration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub kind: Option<String>,
+    /// A declaration's first lines, from its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub snippet: Option<String>,
+}
 
 /// The most a tool says, in characters: the agent's context is the limit. A file's diff gets
 /// more room than an answer the agent can narrow. Three answers together (review's first turn)
@@ -106,8 +188,7 @@ pub(super) fn capped(text: &str, most: usize, rest: &str) -> String {
 /// Places in the code as an agent reads them: `path:line  text` each, `*` after the line when
 /// this change touches it. A declaration stands alone as `path:line` with its first lines under
 /// it.
-pub(super) fn places(found: &Value) -> String {
-    let all = found.as_array().map_or(&[][..], Vec::as_slice);
+pub(super) fn places(all: &[Place]) -> String {
     let shape = SHAPE.try_with(Clone::clone).unwrap_or_default();
     let mut out = String::new();
     let most = shape.limit.unwrap_or(if shape.detail == Detail::Detailed {
@@ -116,17 +197,16 @@ pub(super) fn places(found: &Value) -> String {
         MOST_PLACES
     });
     for place in all.iter().skip(shape.offset).take(most) {
-        let changed = if place["changed"] == true { "*" } else { "" };
-        let path = place["path"].as_str().unwrap_or("?");
-        if let Some(snippet) = place["snippet"].as_str() {
-            let _ = writeln!(out, "{path}:{}{changed}", place["line"]);
+        let changed = if place.changed { "*" } else { "" };
+        let (path, line) = (&place.path, place.line);
+        if let Some(snippet) = &place.snippet {
+            let _ = writeln!(out, "{path}:{line}{changed}");
             for line in snippet.lines() {
                 let _ = writeln!(out, "  {line}");
             }
             continue;
         }
-        let text = place["text"].as_str().unwrap_or("");
-        let _ = writeln!(out, "{path}:{}{changed}  {text}", place["line"]);
+        let _ = writeln!(out, "{path}:{line}{changed}  {}", place.text);
     }
     let shown = shape.offset + most;
     if all.len() > shown {
@@ -173,8 +253,13 @@ mod tests {
             impact["symbols"][0]["places"],
             json!([{"path": "src/x.ts"}])
         );
-        let many: Value = (1..=5)
-            .map(|l| json!({"path": "src/a.ts", "line": l, "text": "x"}))
+        let many: Vec<Place> = (1..=5)
+            .map(|line| Place {
+                path: "src/a.ts".into(),
+                line,
+                text: "x".into(),
+                ..Place::default()
+            })
             .collect();
         let page = SHAPE
             .scope(shape(json!({"limit": 2, "offset": 1})), async {

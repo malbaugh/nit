@@ -20,7 +20,7 @@ use super::resolve;
 use nit_app::sync::lock;
 use nit_app::types::Side;
 
-pub use agent::Hidden;
+pub use agent::{FoundFile, Hidden, Hit, Hits, Tally};
 use diff::{DiffInfo, NoiseHunks, NoiseKey, PatchReading};
 pub use impact::Answered;
 use imports::Found;

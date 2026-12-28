@@ -9,6 +9,7 @@ import { Tooltip } from "~/ui/Tooltip";
 import { Card, Page, Row, Section } from "../controls/layout";
 import { ConfigSwitch } from "../controls/Setting";
 import { TrialLink } from "../LicenseSettings";
+import { ContextStore } from "./ContextStore";
 
 /**
  * How each agent is told about nit's server (the command to run once), and how it gets the skills
@@ -106,6 +107,14 @@ export function Mcp() {
             more="nit clones the package's repository at that version, once, into its own folder. Off, only installed packages are read."
             find="package library source clone node_modules dependency"
           />
+          <ConfigSwitch
+            on={isNotOff}
+            configKey="ai.code-mode"
+            label="Run a program over the tools"
+            doc="Code mode: one call in place of many, and only what it returns in the agent's context."
+            more="The agent writes JavaScript or TypeScript that calls the tools that read, in a sandbox with no files, network or timers: at most 60 calls, 4 at once, within 2 minutes. Each program is kept below, with what it called."
+            find="code mode execute program script javascript typescript sandbox psychoscript"
+          />
           <Row
             label="What the tools answer"
             find="mcp tool review blast_radius checks diff definition references callers search source read"
@@ -116,6 +125,7 @@ export function Mcp() {
           </Row>
         </Card>
       </Section>
+      <ContextStore />
     </Page>
   );
 }

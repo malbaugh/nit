@@ -29,6 +29,7 @@ import type {
   ConfigSetting,
   ConflictFile,
   Conflicts,
+  Context,
   Definitions,
   FileOwners,
   FilePeople,
@@ -365,6 +366,11 @@ export const api = {
   /** Forgets what co-review learned: the dismissals of one group of findings, or everything. */
   forgetLearned: (review?: string | null, group: FindingGroup | null = null) =>
     request<{ ok: true }>("DELETE", `${at(review)}/api/learned`, { group }),
+  /** What the context store keeps in this repository: the agents' tool answers, and the programs they ran. */
+  context: (review?: string | null) => request<Context>("GET", `${at(review)}/api/context`),
+  /** Forgets the kept answers, or the programs agents ran. */
+  forgetContext: (review: string | null, what: "answers" | "programs") =>
+    request<{ ok: true }>("DELETE", `${at(review)}/api/context`, { what }),
   asks: () => ask<AskThread[]>("/api/asks"),
   deleteAsk: (id: string) => call<{ ok: true }>("DELETE", `/api/asks/${encodeURIComponent(id)}`),
   auth: () => call<AuthStatus>("GET", "/api/auth"),

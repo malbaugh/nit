@@ -87,6 +87,8 @@ struct Running {
     open: Mutex<OpenFiles>,
     /// The commit it was started on.
     head: String,
+    /// The program it runs.
+    program: PathBuf,
     /// Set when its main loop ends: the server is gone.
     gone: Arc<std::sync::atomic::AtomicBool>,
     _main_loop: AbortOnDrop,
@@ -324,6 +326,14 @@ impl Lsp {
     #[must_use]
     pub fn id(&self) -> &str {
         self.adapter.id()
+    }
+
+    /// The program running as this server, by its file's name (`tsrs`, `gopls`): none while
+    /// none runs. A language may have several servers, so this says more than `id`.
+    pub async fn running(&self) -> Option<String> {
+        let state = self.state.lock().await;
+        let program = &state.running.as_ref()?.program;
+        Some(program.file_stem()?.to_string_lossy().into_owned())
     }
 
     /// Whether it runs `server` as declared now: a config.toml edited since says otherwise.
@@ -639,6 +649,7 @@ async fn launch(
         next_id: Mutex::new(0),
         open: Mutex::new((HashMap::new(), VecDeque::new())),
         head: commit,
+        program: command.program.clone(),
         gone,
         _main_loop: AbortOnDrop(main_loop.abort_handle()),
         _guard: connection.guard,

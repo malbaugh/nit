@@ -8,7 +8,7 @@ import type { PackagesProblem } from "~/shared/server/repo";
 import { INotificationService } from "~/shared/services/notification-service";
 import { useEvent, useService } from "~/shared/state/service";
 import { Button, IconButton } from "~/ui/Button";
-import { Enlarge, WarningTriangle, Xmark } from "~/ui/icons";
+import { Enlarge, InfoCircle, WarningTriangle, Xmark } from "~/ui/icons";
 import { Tooltip } from "~/ui/Tooltip";
 import { useWork } from "~/ui/use-work";
 import { type HoverCard as Card, HOVER_CARD_CLASS, IHoverService } from "../hover-service";
@@ -40,20 +40,47 @@ export function HoverCard() {
             hover.leaveWord(null);
           }}
         >
-          {/* Stays at the card's corner while long docs scroll under it. */}
-          <IconButton
-            label="Open in a bigger view"
-            className="hover-card-expand size-5!"
-            onClick={() => hover.expandCard()}
-          >
-            <Enlarge width={12} height={12} />
-          </IconButton>
-          <Markdown source={c.markdown} isCodeInline />
+          {c.markdown ? (
+            <>
+              {/* Stays at the card's corner while long docs scroll under it. */}
+              <IconButton
+                label="Open in a bigger view"
+                className="hover-card-expand size-5!"
+                onClick={() => hover.expandCard()}
+              >
+                <Enlarge width={12} height={12} />
+              </IconButton>
+              <Markdown source={c.markdown} isCodeInline />
+            </>
+          ) : null}
+          {c.why ? <WhyNothing why={c.why} /> : null}
           {c.packages ? <PackagesWarning problem={c.packages} /> : null}
         </div>
       ) : null}
       <ExpandedHoverCard />
     </>
+  );
+}
+
+/** Why the language server said nothing about the word, in place of its docs: names in backticks as code. */
+function WhyNothing({ why }: { why: string }) {
+  return (
+    <div className="flex items-start gap-2 px-2 py-1.5 text-caption text-ink-2">
+      <InfoCircle width={12} height={12} className="mt-0.5 shrink-0 text-ink-3" />
+      <span className="min-w-0 flex-1">
+        {/* Every other part was between backticks. */}
+        {why.split("`").map((part, i) =>
+          i % 2 ? (
+            // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one sentence, which never move
+            <code key={i} className="font-mono text-ink">
+              {part}
+            </code>
+          ) : (
+            part
+          ),
+        )}
+      </span>
+    </div>
   );
 }
 
