@@ -135,13 +135,14 @@ function FromOtherApps() {
       <Card>
         <Row
           label={s.title}
-          doc="Select a link to a pull request in any app, or copy it, then choose Services → Open in nit, or press its shortcut. An app you had open may need a restart to know a new shortcut."
+          doc="Select a pull request link in any app, then right-click → Services."
+          more="With no link selected, it opens the link you copied. Apps that were already open need a restart to pick up a new shortcut."
           find="services menu right click context shortcut keyboard hotkey slack mail link open"
         >
           <span className="flex items-center gap-3">
             <Status
               tone={s.shortcut ? "bg-green" : "bg-ink-3"}
-              text={s.shortcut ? `Shortcut ${s.shortcut}` : "In the Services menu"}
+              text={s.shortcut ?? "No shortcut"}
             />
             {s.shortcut ? null : (
               <Button size="sm" onClick={() => attempt(give, `Couldn't give it ${s.suggested}`)}>
@@ -152,7 +153,7 @@ function FromOtherApps() {
               size="sm"
               onClick={() => attempt(() => api.openShortcutSettings(), "Couldn't open System Settings")}
             >
-              {s.shortcut ? "Change" : "Choose another"}
+              {s.shortcut ? "Change" : "Other…"}
             </Button>
           </span>
         </Row>

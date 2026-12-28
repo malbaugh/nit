@@ -44,7 +44,7 @@ The Open in nit bookmark, in Settings → Connections, does this from the page y
 
 nit's app puts **Open in nit** in every app's Services menu. In Slack, a mail or any page, select a link to a pull request, or a message with one in it, then right-click and choose Services → Open in nit. Its review opens, and nit starts first if it isn't running.
 
-Give it a shortcut in Settings → Connections: **Use ⌃⌥⌘O**, or **Choose another** to set your own in System Settings → Keyboard → Keyboard Shortcuts → Services. A shortcut works on what you've selected, and an app you already had open may need a restart before it knows a new one.
+Give it a shortcut in Settings → Connections: **Use ⌃⌥⌘O**, or **Other…** to set your own in System Settings → Keyboard → Keyboard Shortcuts → Services. A shortcut works on what you've selected, and an app you already had open may need a restart before it knows a new one.
 
 Slack, Chrome and other apps built on Chromium hand a service only a link's words, not its address. A link shown as its address works. For one shown as words, such as `acme/shop#7`, right-click it, choose Copy Link, then Open in nit: when what you selected has no link, nit opens the one you copied. On Linux, nit's server adds nit to your applications and makes it what opens them, so they work once nit has run once. `nit uninstall` takes that away again. Windows doesn't open them yet.
 
