@@ -398,6 +398,8 @@ pub struct Prefs {
     pub minimap: bool,
     /// The function or class you're in stays at the top as you scroll.
     pub sticky_scroll: bool,
+    /// Each line of a diff says who last changed it and when.
+    pub blame: bool,
     /// Claude Code's model, by the name Claude Code lists it under; `default` is its own choice.
     pub model: String,
     #[cfg_attr(
@@ -484,6 +486,7 @@ impl Default for Prefs {
             inline_changes: "syntax".into(),
             minimap: true,
             sticky_scroll: true,
+            blame: false,
             model: "default".into(),
             effort: "default".into(),
             nits: true,

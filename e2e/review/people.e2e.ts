@@ -34,13 +34,36 @@ test("a file's owners show in its header, and People suggests reviewers and says
   await expect(suggested.getByRole("listitem").nth(1)).toContainText("Bea");
   await expect(suggested.getByRole("listitem").nth(1)).toContainText("changed 1 of these files lately");
 
-  // Of this file: who wrote the line the review changes, then Ann, marked as its author.
-  const file = page.getByRole("list", { name: "Who knows this file" });
-  await expect(file.getByRole("listitem").first()).toContainText("Bea");
-  await expect(file.getByRole("listitem").first()).toContainText("wrote most of these lines");
-  await expect(file.getByRole("listitem").nth(1)).toContainText("Ann");
-  await expect(file.getByRole("listitem").nth(1)).toContainText("Author");
+  // Of this file: who last changed each line the diff shows, on both sides. Ann, the change's
+  // author, wrote the four unchanged lines and the new line 2; Bea wrote the line 2 it replaces.
+  const file = page.getByRole("list", { name: "Who wrote these lines" });
+  await expect(file.getByRole("listitem").first()).toContainText("Ann");
+  await expect(file.getByRole("listitem").first()).toContainText("Author");
+  await expect(file.getByRole("listitem").first()).toContainText("5 lines of 6 here");
+  await expect(file.getByRole("listitem").nth(1)).toContainText("Bea");
+  await expect(file.getByRole("listitem").nth(1)).toContainText("1 line of 6 here");
   await expect(page.getByRole("region", { name: "People" })).toContainText("by /src/");
+
+  // Picking people: their @-names (else their names) are copied together, and Esc lets them go.
+  const bea = file.getByRole("button", { name: "Bea", exact: true });
+  await bea.click();
+  await expect(bea).toHaveAttribute("aria-pressed", "true");
+  await suggested.getByRole("button", { name: "@acme/shop", exact: true }).click();
+  await expect(page.getByText("2 people picked")).toBeVisible();
+  await page.getByRole("button", { name: "Copy @-names" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Bea @acme/shop");
+  await page.keyboard.press("Escape");
+  await expect(bea).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByText("2 people picked")).toBeHidden();
+
+  // A suggestion opens to the files that make it one, and a file opens in the review.
+  await fileRow(page, "notes.md").click();
+  await suggested.getByRole("button", { name: "Show Bea's files" }).click();
+  const files = page.getByRole("list", { name: "Bea's files" });
+  await expect(files).toContainText("price.ts");
+  await expect(files).toContainText(/changed (just now|.* ago)/);
+  await files.getByRole("button", { name: /price\.ts/ }).click();
+  await expect(page.getByRole("navigation", { name: "File path" })).toContainText("price.ts");
 
   // A file no rule owns has no owners in its header, and the tab says why.
   await fileRow(page, "notes.md").click();

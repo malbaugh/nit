@@ -118,6 +118,13 @@
   --orange-ink: color-mix(in oklab, var(--orange) var(--a-label), var(--ink));
   --red-ink: color-mix(in oklab, var(--red) var(--a-label), var(--ink));
   --blue-ink: color-mix(in oklab, var(--blue) var(--a-label), var(--ink));
+  /* The people picked in People, in the order picked: their mark there and their lines in the diff. */
+  --who-0: var(--blue);
+  --who-1: var(--orange);
+  --who-2: var(--symbol-function);
+  --who-3: var(--green);
+  --who-4: var(--red);
+  --who-5: var(--wait);
 }
 
 /* Pierre Light, and the wash strengths of every light theme. */

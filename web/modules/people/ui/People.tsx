@@ -1,18 +1,25 @@
+import type { FileDiffMetadata } from "@pierre/diffs";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo, useState } from "react";
+import { rows } from "~/modules/review/lines";
+import { INavigationService } from "~/modules/review/navigation-service";
 import { currentFileOf } from "~/modules/review/review-service";
-import { basename } from "~/shared/lib/words";
+import { ago } from "~/shared/lib/date";
+import { basename, counted } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
 import type { FileOwners, FilePeople } from "~/shared/server/nit";
-import { filePeopleQuery, ownersQuery, suggestionsQuery } from "~/shared/server/query";
-import type { Expert, SuggestedReviewer, Suggestions } from "~/shared/server/repo";
+import { filePeopleQuery, lineAuthorsQuery, ownersQuery, suggestionsQuery } from "~/shared/server/query";
+import type { SuggestedFile, SuggestedReviewer, Suggestions } from "~/shared/server/repo";
 import { showPane } from "~/shared/sheets";
+import { useService } from "~/shared/state/service";
 import { useStore } from "~/shared/state/state";
-import { Button } from "~/ui/Button";
+import { Button, IconButton } from "~/ui/Button";
 import { EmptyLine } from "~/ui/EmptyState";
 import { Clock, Users } from "~/ui/icons";
-import { Chip, Waiting } from "~/ui/marks";
+import { Disclosure, Waiting } from "~/ui/marks";
 import { Tooltip } from "~/ui/Tooltip";
+import { isSamePerson, linesByPerson, whoOf } from "../line-authors";
+import { PersonRow, PickedBar } from "./PersonRow";
 
 /** Owners a header names before it counts the rest. */
 const HEADER_OWNERS = 2;
@@ -50,24 +57,27 @@ export function noSuggestions({ codeowners, slow }: Suggestions) {
 const handleOf = (p: { name: string; handle: string | null }) =>
   p.handle && p.handle.toLowerCase() !== p.name.toLowerCase() ? p.handle : null;
 
-/** Beside the code: who to ask for a review, then who knows the file you are on. nit asks no one itself. */
+/** Beside the code: who to ask for a review, then who wrote the lines of the file you are on. nit asks no one itself. */
 export function PeoplePane() {
   const rev = useStore((s) => s.rev);
-  const path = useStore((s) => (s.page === "files" && !s.browse ? currentFileOf(s)?.name : undefined));
+  const file = useStore((s) => (s.page === "files" && !s.browse ? currentFileOf(s) : undefined));
   return (
-    <section aria-label="People" className="min-h-0 flex-1 scrolls px-1 pb-3">
-      <Group title="Suggested reviewers">
-        <Suggested rev={rev} />
-      </Group>
-      {path ? (
-        <Group title={basename(path)}>
-          <FileExperts rev={rev} path={path} />
+    <section aria-label="People" className="flex min-h-0 flex-1 flex-col">
+      <div className="min-h-0 flex-1 scrolls px-1 pb-3">
+        <Group title="Suggested reviewers">
+          <Suggested rev={rev} />
         </Group>
-      ) : (
-        <Group title="This file">
-          <EmptyLine>Open a changed file to see who knows it.</EmptyLine>
-        </Group>
-      )}
+        {file ? (
+          <Group title={basename(file.name)}>
+            <FileAuthors rev={rev} file={file} />
+          </Group>
+        ) : (
+          <Group title="This file">
+            <EmptyLine>Open a changed file to see who wrote it.</EmptyLine>
+          </Group>
+        )}
+      </div>
+      <PickedBar />
     </section>
   );
 }
@@ -78,20 +88,6 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
       <h4 className="truncate px-2 pb-0.5 text-micro font-medium text-ink-3">{title}</h4>
       {children}
     </section>
-  );
-}
-
-/** One person or team: their name, what marks them, and why, under it. */
-function PersonRow({ name, handle, tag, why }: { name: string; handle: string | null; tag?: string; why: string }) {
-  return (
-    <li className="rounded-chip px-2 py-1 text-caption leading-5">
-      <p className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate font-medium text-ink">{name}</span>
-        {handle ? <span className="truncate text-ink-3">{handle}</span> : null}
-        {tag ? <Chip className="ml-auto">{tag}</Chip> : null}
-      </p>
-      <p className="text-ink-2">{why}</p>
-    </li>
   );
 }
 
@@ -118,13 +114,7 @@ function Suggested({ rev }: { rev: string }) {
     <>
       <ul aria-label="Suggested reviewers">
         {data.people.map((p: SuggestedReviewer) => (
-          <PersonRow
-            key={p.handle ?? p.email ?? p.name}
-            name={p.name}
-            handle={handleOf(p)}
-            tag={p.team ? "Team" : undefined}
-            why={p.why.join(" · ")}
-          />
+          <SuggestedRow key={p.handle ?? p.email ?? p.name} suggested={p} />
         ))}
       </ul>
       {data.codeowners ? null : <EmptyLine>No CODEOWNERS file: these come from git history.</EmptyLine>}
@@ -133,38 +123,126 @@ function Suggested({ rev }: { rev: string }) {
   );
 }
 
-function FileExperts({ rev, path }: { rev: string; path: string }) {
-  const { data, error, refetch } = useQuery(filePeopleQuery(rev, path));
-  if (error) return <Failed what="who knows this file" error={error} retry={refetch} />;
-  if (!data) return <Waiting className="px-2 py-1.5 text-caption text-ink-3">Reading who changed these lines</Waiting>;
-  const { owners, experts } = data;
-  const tagOf = (e: Expert) => (e.role === "you" ? "You" : e.role === "author" ? "Author" : undefined);
+/** Files a suggestion lists before "and N more". */
+const FILES_SHOWN = 8;
+
+/** A suggested reviewer: picked like anyone, and opened to the files that make them one. */
+function SuggestedRow({ suggested: p }: { suggested: SuggestedReviewer }) {
+  const [isOpen, setOpen] = useState(false);
+  const navigation = useService(INavigationService);
+  const more = p.files.length - FILES_SHOWN;
+  const toggle = p.files.length ? (
+    <IconButton
+      size="sm"
+      label={isOpen ? `Hide ${p.name}'s files` : `Show ${p.name}'s files`}
+      aria-expanded={isOpen}
+      className="mt-0.5 mr-0.5"
+      onClick={() => setOpen((o) => !o)}
+    >
+      <Disclosure open={isOpen} />
+    </IconButton>
+  ) : null;
+  return (
+    <PersonRow
+      who={whoOf(p)}
+      handle={handleOf(p)}
+      tag={p.team ? "Team" : undefined}
+      why={p.why.join(" · ")}
+      after={toggle}
+    >
+      {isOpen ? (
+        <ul aria-label={`${p.name}'s files`} className="mb-1 ml-6">
+          {p.files.slice(0, FILES_SHOWN).map((f) => (
+            <li key={f.path}>
+              <button
+                type="button"
+                onClick={() => navigation.openPath(f.path)}
+                className="flex w-full min-w-0 items-center gap-2 rounded-chip px-2 py-0.5 text-left text-caption hover:bg-hover"
+              >
+                <span className="min-w-0 flex-1 truncate text-ink-2" title={f.path}>
+                  {basename(f.path)}
+                </span>
+                <span className="shrink-0 text-ink-3">{fileWhy(f)}</span>
+              </button>
+            </li>
+          ))}
+          {more > 0 ? <li className="px-2 py-0.5 text-caption text-ink-3">and {more} more</li> : null}
+        </ul>
+      ) : null}
+    </PersonRow>
+  );
+}
+
+/** What a suggested reviewer has to do with a file, in a few words. */
+export function fileWhy(f: SuggestedFile) {
+  const changed = f.changed === null ? null : `changed ${ago(f.changed)}`;
+  if (f.owned) return changed ? `owns · ${changed}` : "owns";
+  return changed ?? "";
+}
+
+/**
+ * Who wrote the lines of the file on screen, from blame on both sides, each with their share
+ * (picked, their lines are marked in the diff); then who else keeps the file by its recent commits.
+ */
+function FileAuthors({ rev, file }: { rev: string; file: FileDiffMetadata }) {
+  const path = file.name;
+  const authors = useQuery(lineAuthorsQuery(rev, path));
+  const people = useQuery(filePeopleQuery(rev, path));
+  const shown = useMemo(() => (authors.data ? linesByPerson(authors.data, rows(file)) : null), [authors.data, file]);
+  const owners = people.data?.owners;
+  const tagOf = (role: "you" | "author" | null) => (role === "you" ? "You" : role === "author" ? "Author" : undefined);
+  const wrote = (shown?.people ?? []).map(({ person, lines }) => ({ author: authors.data!.people[person], lines }));
+  // Who keeps it by its commits, and wrote none of these lines.
+  const keepers = (people.data?.experts.people ?? []).filter(
+    (e) => e.commits > 0 && !wrote.some((w) => isSamePerson(whoOf(w.author), whoOf(e))),
+  );
   return (
     <>
-      <p className="px-2 py-1 text-caption leading-5">
-        <span className="mr-1.5 font-medium text-ink">Owners</span>
-        <span className={owners.owners.length ? "text-ink-2" : "text-ink-3"}>{ownersLine(owners)}</span>
-        {owners.rule && owners.owners.length ? <span className="ml-1.5 text-ink-3">by {owners.rule}</span> : null}
-      </p>
-      {experts.people.length ? (
-        <ul aria-label="Who knows this file">
-          {experts.people.map((e) => (
-            <PersonRow key={e.email} name={e.name} handle={handleOf(e)} tag={tagOf(e)} why={e.why} />
+      {owners ? (
+        <p className="px-2 py-1 text-caption leading-5">
+          <span className="mr-1.5 font-medium text-ink">Owners</span>
+          <span className={owners.owners.length ? "text-ink-2" : "text-ink-3"}>{ownersLine(owners)}</span>
+          {owners.rule && owners.owners.length ? <span className="ml-1.5 text-ink-3">by {owners.rule}</span> : null}
+        </p>
+      ) : null}
+      {authors.error ? (
+        <Failed what="who wrote these lines" error={authors.error} retry={authors.refetch} />
+      ) : !shown ? (
+        <Waiting className="px-2 py-1.5 text-caption text-ink-3">Reading who wrote these lines</Waiting>
+      ) : wrote.length ? (
+        <ul aria-label="Who wrote these lines">
+          {wrote.map(({ author, lines }) => (
+            <PersonRow
+              key={author.email}
+              who={whoOf(author)}
+              handle={handleOf(author)}
+              tag={tagOf(author.role)}
+              why={`${counted(lines, "line")} of ${shown.lines} here`}
+              share={lines / shown.lines}
+            />
           ))}
         </ul>
       ) : (
-        <EmptyLine>{noExperts(experts)}</EmptyLine>
+        <EmptyLine>
+          {shown.uncommitted ? "None of these lines is committed yet." : "git has no history for these lines."}
+        </EmptyLine>
       )}
-      {experts.cut ? <EmptyLine>Read the first {experts.lines} lines the change touches.</EmptyLine> : null}
-      {experts.slow && experts.people.length ? (
-        <EmptyLine>git took too long: this is part of the history.</EmptyLine>
+      {shown?.uncommitted && wrote.length ? (
+        <EmptyLine>{counted(shown.uncommitted, "line")} not committed yet.</EmptyLine>
       ) : null}
-      {experts.slow ? (
-        <div className="px-2">
-          <Button tone="secondary" size="sm" onClick={() => refetch()}>
-            Try again
-          </Button>
-        </div>
+      {authors.data?.slow ? <EmptyLine>git took too long: this is part of the history.</EmptyLine> : null}
+      {keepers.length ? (
+        <>
+          <h5 className="px-2 pt-2 pb-0.5 text-micro text-ink-3">Also keeps it</h5>
+          <ul aria-label="Who keeps this file">
+            {keepers.map((e) => (
+              <PersonRow key={e.email} who={whoOf(e)} handle={handleOf(e)} tag={tagOf(e.role)} why={e.why} />
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {people.data && !people.data.experts.people.length && !wrote.length && !shown?.uncommitted ? (
+        <EmptyLine>{noExperts(people.data.experts)}</EmptyLine>
       ) : null}
     </>
   );

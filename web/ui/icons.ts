@@ -42,6 +42,7 @@ export { ChatTextIcon as ChatLines } from "@phosphor-icons/react/dist/csr/ChatTe
 export { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
 export { CheckCircleIcon as CheckCircle } from "@phosphor-icons/react/dist/csr/CheckCircle";
 export { ClockCounterClockwiseIcon as Clock } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
+export { ClockUserIcon as Blame } from "@phosphor-icons/react/dist/csr/ClockUser";
 export { CodeIcon as Code } from "@phosphor-icons/react/dist/csr/Code";
 export { ColumnsIcon as ViewColumns2 } from "@phosphor-icons/react/dist/csr/Columns";
 export { CommandIcon as KeyCommand } from "@phosphor-icons/react/dist/csr/Command";

@@ -30,3 +30,20 @@ test("a comment is written, previewed and kept from the keyboard, its suggestion
   await expect(box).toBeHidden();
   await expect(page.getByText("Is two right?")).toBeVisible();
 });
+
+test("the bar under a range of lines starts a comment on them with a click", async ({ shop, page }) => {
+  await shop.open(
+    { "a.ts": "const a = 1;\nconst b = 1;\nconst c = 1;\n" },
+    { "a.ts": "const a = 2;\nconst b = 2;\nconst c = 2;\n" },
+  );
+  await newLine(page, 1).click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(page.getByText("3 lines", { exact: true })).toBeVisible();
+
+  // Pressing the button keeps the lines selected: the click lands, and the comment is on all three.
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  const box = page.getByRole("group", { name: "Comment draft" });
+  await expect(box.getByRole("textbox", { name: "Comment" })).toBeFocused();
+  await expect(box).toContainText("Lines 1–3");
+});

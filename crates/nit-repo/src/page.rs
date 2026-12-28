@@ -16,6 +16,7 @@ pub fn declarations() -> Declarations {
         .add::<config::CommandSettings>()
         .add::<people::FileExperts>()
         .add::<people::Suggestions>()
+        .add::<people::LineAuthors>()
         .add::<merge::Conflict>()
         .add::<lockfile::Changes>()
         .add::<packages::Problem>()

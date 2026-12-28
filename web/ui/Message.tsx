@@ -16,6 +16,8 @@ import { Disclosure } from "./marks";
  *
  * Both run the whole width of the code, as an editor's own notes do: a hairline over and under,
  * no box, no corners and no gap round them. Where you are, the two hairlines take the accent.
+ * Stacked under one line, each one's hairline over lies on the one under the message above
+ * (`isStacked`): one line between them, never two. The first keeps off the code.
  *
  * - 12px from a message's edge to what it holds, on both sides and in every part (head, words,
  *   foot, composer). A control with a box of its own (an icon button, a ghost button) has that
@@ -247,6 +249,19 @@ function level([a, b]: Span["halves"]) {
   for (const { row } of [a, b]) row.style.setProperty("--diffs-annotation-min-height", `${tall}px`);
 }
 
+/**
+ * Whether a message is drawn under another one on its line. The library gives each of a line's
+ * messages its own element, all put in the line's one slot in order, so it is one when an element
+ * before its own holds a message.
+ */
+export function isStacked(el: HTMLElement) {
+  const own = el.closest<HTMLElement>("[slot]");
+  const before = own?.assignedSlot?.assignedElements() ?? [];
+  const at = own ? before.indexOf(own) : -1;
+  if (own?.querySelector("[data-message-slot]") !== el && own?.contains(el)) return true;
+  return before.slice(0, Math.max(0, at)).some((e) => e.querySelector("[data-message-slot]"));
+}
+
 /** The messages drawn over each diff, by the layer they are in. */
 const placed = new WeakMap<HTMLElement, Set<() => void>>();
 
@@ -288,6 +303,7 @@ function follow(el: HTMLDivElement, holder: HTMLDivElement) {
   };
   /** Puts the message over its row; whether that moved it. */
   const place = (): boolean => {
+    holder.toggleAttribute("data-stacked", isStacked(el));
     const was = span;
     if (!span?.halves.every((h) => h.row.isConnected)) span = spanOf(el);
     if (!span) {
@@ -322,6 +338,10 @@ function follow(el: HTMLDivElement, holder: HTMLDivElement) {
   place();
   resized.observe(el);
   resized.observe(holder);
+  // A message coming or going above this one on its line makes it the first there, or not.
+  const stacking = new MutationObserver(placeNow);
+  const line = el.closest("[slot]")?.parentElement;
+  if (line) stacking.observe(line, { childList: true });
   const scrolling = onDom(document, "scroll", following.wake, { capture: true, passive: true });
   return {
     dispose() {
@@ -330,6 +350,7 @@ function follow(el: HTMLDivElement, holder: HTMLDivElement) {
       sideways.dispose();
       scrolling.dispose();
       redrawn.disconnect();
+      stacking.disconnect();
       if (span) placed.get(span.layer)?.delete(place);
       holder.remove();
     },
@@ -347,12 +368,22 @@ export function MessageSlot({ children }: { children: ReactNode }) {
   const here = useRef<HTMLDivElement>(null);
   // What the message is drawn in: one element for its whole life, moved between its own place
   // and the layer, so what it holds (a composer's text, an open fold) is never mounted again.
-  const [holder] = useState(() => document.createElement("div"));
+  const [holder] = useState(() => {
+    const div = document.createElement("div");
+    div.className = "group/message";
+    return div;
+  });
   useLayoutEffect(() => {
     const el = here.current;
     if (!el) return;
     const following = follow(el, holder);
     return () => following.dispose();
   }, [holder]);
-  return <div ref={here}>{createPortal(<div className="font-sans">{children}</div>, holder)}</div>;
+  // Under another message, a pixel up: its hairline over lies on that one's hairline under, so the
+  // two share one line between them (`isStacked`). The first under its line keeps off the code.
+  return (
+    <div ref={here} data-message-slot="">
+      {createPortal(<div className="font-sans group-data-[stacked]/message:-mt-px">{children}</div>, holder)}
+    </div>
+  );
 }

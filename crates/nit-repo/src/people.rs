@@ -16,6 +16,9 @@ use serde::Serialize;
 
 use crate::git;
 
+mod lines;
+pub use lines::{line_authors, LineAuthor, LineAuthors, LineCommit, LineRun};
+
 /// Where GitHub looks for the file, in its order: the first one there is the one that counts.
 const CODEOWNERS_PLACES: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 
@@ -32,6 +35,8 @@ const GIT_LIMIT: Duration = Duration::from_secs(8);
 const FILE_PEOPLE: usize = 5;
 /// Reviewers suggested for a review.
 const SUGGESTED: usize = 3;
+/// The files listed for one suggested reviewer.
+const SUGGESTED_FILES: usize = 50;
 /// Paths a review's log is given at most; past it, their folders ([`pathspecs`]).
 const MOST_PATHSPECS: usize = 100;
 
@@ -688,7 +693,7 @@ fn blamed_people(said: &str) -> Vec<(Person, u32)> {
 
 /// The author of each commit of a `--format=%x1e%aN%x1f%aE` log, newest first.
 fn commit_people(said: &str) -> Vec<Person> {
-    changes_of(said).into_iter().map(|(p, _)| p).collect()
+    changes_of(said).into_iter().map(|c| c.person).collect()
 }
 
 /// A reviewer to ask, and why: a person, or a team CODEOWNERS names.
@@ -707,6 +712,20 @@ pub struct Suggestion {
     pub team: bool,
     /// Why, in a few words each.
     pub why: Vec<String>,
+    /// The review's files they own or changed lately, the latest changed first, then those they
+    /// only own; at most [`SUGGESTED_FILES`].
+    pub files: Vec<SuggestedFile>,
+}
+
+/// One of the review's files, and what a suggested reviewer has to do with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+pub struct SuggestedFile {
+    pub path: String,
+    /// CODEOWNERS gives it to them.
+    pub owned: bool,
+    /// When they last changed it, in milliseconds, in the commits read.
+    pub changed: Option<i64>,
 }
 
 /// The reviewers to suggest for a review.
@@ -736,6 +755,9 @@ struct Candidate {
     /// The review's files they changed lately, and in how many commits.
     touched: usize,
     commits: usize,
+    /// The review's files they own, and those they changed with when they last did.
+    owned: Vec<String>,
+    changed: HashMap<String, i64>,
 }
 
 /// Two or three reviewers for the review's `paths`, from who owns them (`owners`) and who changed
@@ -759,6 +781,7 @@ pub async fn suggest(
                     .entry(owner.to_lowercase())
                     .or_insert_with(|| owner_candidate(owner));
                 c.owns += 1;
+                c.owned.push(path.clone());
                 if !c.rules.iter().any(|r| r == owned.rule) {
                     c.rules.push(owned.rule.to_owned());
                 }
@@ -777,7 +800,12 @@ pub async fn suggest(
         keys.push(key.clone());
     }
     let mut seen: HashMap<String, HashSet<&str>> = HashMap::new();
-    for (person, files) in &history {
+    for Change {
+        person,
+        at: when,
+        files,
+    } in &history
+    {
         let hit: Vec<&str> = files
             .iter()
             .map(String::as_str)
@@ -809,6 +837,10 @@ pub async fn suggest(
         }
         by.add(at, &c.who);
         c.commits += 1;
+        // The log is newest first: a file's first commit here is when they last changed it.
+        for file in &hit {
+            c.changed.entry((*file).to_owned()).or_insert(*when);
+        }
         seen.entry(key).or_default().extend(hit);
     }
     for (key, files) in seen {
@@ -889,25 +921,50 @@ fn rank(mut candidates: Vec<Candidate>, files: usize) -> Vec<Suggestion> {
                     format!("changed {} of these files lately", c.touched)
                 });
             }
+            let files = suggested_files(&c);
             Suggestion {
                 name: c.who.name,
                 handle: c.who.handle,
                 email: c.email,
                 team: c.team,
                 why,
+                files,
             }
         })
+        .collect()
+}
+
+/// A suggestion's files: those they changed, the latest first, then those they only own, by path.
+fn suggested_files(c: &Candidate) -> Vec<SuggestedFile> {
+    let mut changed: Vec<(&String, &i64)> = c.changed.iter().collect();
+    changed.sort_unstable_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let mut only_owned: Vec<&String> = c
+        .owned
+        .iter()
+        .filter(|p| !c.changed.contains_key(*p))
+        .collect();
+    only_owned.sort_unstable();
+    only_owned.dedup();
+    changed
+        .into_iter()
+        .map(|(path, at)| SuggestedFile {
+            path: path.clone(),
+            owned: c.owned.contains(path),
+            changed: Some(*at),
+        })
+        .chain(only_owned.into_iter().map(|path| SuggestedFile {
+            path: path.clone(),
+            owned: true,
+            changed: None,
+        }))
+        .take(SUGGESTED_FILES)
         .collect()
 }
 
 /// The authors of the newest [`REVIEW_COMMITS`] commits at `commit` that changed any of `paths`,
 /// each with the ones of them it changed; and whether git took too long. The paths go to git on
 /// its input, as a review can change more than a command line holds.
-async fn recent_changes(
-    root: &Path,
-    commit: &str,
-    paths: &[String],
-) -> (Vec<(Person, Vec<String>)>, bool) {
+async fn recent_changes(root: &Path, commit: &str, paths: &[String]) -> (Vec<Change>, bool) {
     // A name with a line end in it can't be given one a line.
     let listed: Vec<&str> = paths
         .iter()
@@ -922,7 +979,7 @@ async fn recent_changes(
     let args = [
         "log",
         "--no-merges",
-        "--format=%x1e%aN%x1f%aE",
+        "--format=%x1e%aN%x1f%aE%x1f%at",
         "--name-only",
         "-z",
         &max,
@@ -968,21 +1025,36 @@ fn pathspecs(paths: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
-/// The commits of a `--format=%x1e%aN%x1f%aE` log: each one's author, and with `--name-only -z`
+/// One commit of a log: its author, when they made it (in ms; 0 when the log didn't say) and
 /// the files it changed of those the log was asked about.
-fn changes_of(said: &str) -> Vec<(Person, Vec<String>)> {
+struct Change {
+    person: Person,
+    at: i64,
+    files: Vec<String>,
+}
+
+/// The commits of a `--format=%x1e%aN%x1f%aE[%x1f%at]` log, with `--name-only -z` their files.
+fn changes_of(said: &str) -> Vec<Change> {
     said.split('\u{1e}')
         .filter_map(|c| {
             let (name, rest) = c.split_once('\u{1f}')?;
             let mut fields = rest.split('\0');
-            let email = fields.next()?.trim().to_owned();
+            let head = fields.next()?;
+            let (email, at) = match head.split_once('\u{1f}') {
+                Some((email, at)) => (email, at.trim().parse::<i64>().unwrap_or(0) * 1000),
+                None => (head, 0),
+            };
+            let email = email.trim().to_owned();
             let files = fields
                 .map(|f| f.trim_start_matches('\n'))
                 .filter(|f| !f.is_empty())
                 .map(str::to_owned)
                 .collect();
-            let name = name.to_owned();
-            (!email.is_empty()).then_some((Person { name, email }, files))
+            let person = Person {
+                name: name.to_owned(),
+                email,
+            };
+            (!person.email.is_empty()).then_some(Change { person, at, files })
         })
         .collect()
 }
@@ -1244,6 +1316,25 @@ mod tests {
         );
         assert_eq!(found.people[0].handle.as_deref(), Some("@bob"));
         assert!(found.people[2].team);
+        // Each with the files behind it: owned, changed and when, the latest first.
+        let files = |at: usize| {
+            found.people[at]
+                .files
+                .iter()
+                .map(|f| (f.path.as_str(), f.owned, f.changed.is_some()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            files(0),
+            [("api/a.rs", true, true), ("api/b.rs", true, true)]
+        );
+        assert_eq!(
+            files(1),
+            [("lib/d.rs", false, true), ("web/c.ts", false, true)]
+        );
+        assert_eq!(files(2), [("web/c.ts", true, false)]);
+        let when = found.people[0].files[0].changed.unwrap();
+        assert!(when > 1_600_000_000_000, "in milliseconds: {when}");
         assert_eq!(
             (found.codeowners.as_deref(), found.files, found.commits),
             (Some("CODEOWNERS"), 4, 4)

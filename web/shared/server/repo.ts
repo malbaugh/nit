@@ -221,6 +221,78 @@ export type FileExperts = {
 };
 
 /**
+ * Someone who last changed a line of the file.
+ */
+export type LineAuthor = {
+  /**
+   * The email of the first of their commits read.
+   */
+  email: string;
+  /**
+   * They are you, or an author of the change.
+   */
+  role: Role | null;
+  name: string;
+  /**
+   * Their GitHub login, with its `@`, where one of their emails says it.
+   */
+  handle: string | null;
+};
+
+/**
+ * Who last changed each line of a file, read for the review that changes it.
+ */
+export type LineAuthors = {
+  /**
+   * Everyone who last changed a line here, on either side.
+   */
+  people: Array<LineAuthor>;
+  commits: Array<LineCommit>;
+  /**
+   * The checkout's lines, as runs of lines one commit last changed.
+   */
+  new: Array<LineRun>;
+  /**
+   * The base's lines that the review removes, likewise.
+   */
+  old: Array<LineRun>;
+  /**
+   * More lines were removed than were read.
+   */
+  cut: boolean;
+  /**
+   * git took too long on a side: what it did say is all there is.
+   */
+  slow: boolean;
+};
+
+/**
+ * A commit that last changed lines of the file.
+ */
+export type LineCommit = {
+  sha: string;
+  subject: string;
+  /**
+   * When its author made it, in milliseconds.
+   */
+  at: number;
+  /**
+   * Its author, in `people`.
+   */
+  person: number;
+};
+
+/**
+ * Lines in a row that one commit last changed: `lines` of them from `line`. No commit: they
+ * aren't committed yet.
+ */
+export type LineRun = {
+  line: number;
+  lines: number;
+  commit: number | null;
+};
+
+/**
  * A package on one side only, at the versions it is pinned to.
  */
 export type LockedPackage = {
@@ -328,6 +400,21 @@ export type StagedFile = {
 };
 
 /**
+ * One of the review's files, and what a suggested reviewer has to do with it.
+ */
+export type SuggestedFile = {
+  path: string;
+  /**
+   * CODEOWNERS gives it to them.
+   */
+  owned: boolean;
+  /**
+   * When they last changed it, in milliseconds, in the commits read.
+   */
+  changed: number | null;
+};
+
+/**
  * A reviewer to ask, and why: a person, or a team CODEOWNERS names.
  */
 export type SuggestedReviewer = {
@@ -345,6 +432,11 @@ export type SuggestedReviewer = {
    * Why, in a few words each.
    */
   why: Array<string>;
+  /**
+   * The review's files they own or changed lately, the latest changed first, then those they
+   * only own; at most [`SUGGESTED_FILES`].
+   */
+  files: Array<SuggestedFile>;
 };
 
 /**

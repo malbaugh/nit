@@ -23,6 +23,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/owners", get(owners))
         .route("/api/people", get(suggested))
         .route("/api/people/file", get(file_people))
+        .route("/api/people/lines", get(line_authors))
 }
 
 /// Files whose people are kept at most; past it the one asked for longest ago is let go, and read
@@ -191,6 +192,37 @@ async fn read_file_people(
     Ok(people)
 }
 
+/// Who last changed each line of one file of the review (`/api/people/lines`): the checkout's
+/// lines, and the base's lines the change removes. Read when blame is shown or a person is
+/// picked, for the open file only; the page keeps it for the patch it was read for.
+pub(super) async fn line_authors(State(s): State<Shared>, Query(query): Q) -> ApiResult {
+    let path = s.path_in(&query)?;
+    let files = s.files(false).await;
+    let part = super::review::parts_for(&s, &files, &[path.to_owned()])
+        .await
+        .remove(path)
+        .unwrap_or_else(|| Arc::from(""));
+    let Some(diff) = nit_code::patch::parse(&part).into_iter().next() else {
+        return Err(fail(404, "This file isn't part of the review."));
+    };
+    let at_base = match diff.kind {
+        Kind::New => None,
+        _ => Some(diff.prev_name.clone().unwrap_or_else(|| diff.name.clone())),
+    };
+    let base = s.merge_base();
+    let (known, removed) = (known(&s).await, removed(&diff));
+    let read = people::line_authors(&s.root, &base, path, at_base.as_deref(), &removed, &known);
+    ok(read.await)
+}
+
+/// The base's lines the change removes, as ranges.
+fn removed(diff: &nit_code::patch::FileDiff) -> Ranges {
+    diff.changes()
+        .filter(|c| c.change.deletions > 0)
+        .map(|c| (c.old_line, c.old_line + c.change.deletions - 1))
+        .collect()
+}
+
 /// The base's lines the change touches, as ranges: the lines it removes or replaces, and for
 /// lines it only adds, the base's lines on either side of them.
 fn touched(diff: &nit_code::patch::FileDiff) -> Ranges {
@@ -239,6 +271,12 @@ mod tests {
 
     fn ranges_of(patch: &str) -> Ranges {
         touched(&nit_code::patch::parse(patch)[0])
+    }
+
+    #[test]
+    fn the_removed_lines_are_those_the_change_takes_out_or_replaces() {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,6 +1,7 @@\n one\n-two\n-three\n+2\n four\n five\n+new\n six\n";
+        assert_eq!(removed(&nit_code::patch::parse(patch)[0]), [(2, 3)]);
     }
 
     #[test]

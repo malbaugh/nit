@@ -216,6 +216,7 @@ pub(super) const PREFS: &[(&str, &str)] = &[
     ("inlineChanges", "diff.inline-changes"),
     ("minimap", "diff.minimap"),
     ("stickyScroll", "diff.sticky-scroll"),
+    ("blame", "diff.blame"),
     ("model", "ai.claude.model"),
     ("effort", "ai.claude.effort"),
     ("nits", "ai.nits"),

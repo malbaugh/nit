@@ -662,6 +662,10 @@ export type Prefs = {
    */
   stickyScroll: boolean;
   /**
+   * Each line of a diff says who last changed it and when.
+   */
+  blame: boolean;
+  /**
    * Claude Code's model, by the name Claude Code lists it under; `default` is its own choice.
    */
   model: string;
@@ -1062,6 +1066,7 @@ export const DEFAULT_PREFS: Prefs = {
   "inlineChanges": "syntax",
   "minimap": true,
   "stickyScroll": true,
+  "blame": false,
   "model": "default",
   "effort": "default",
   "nits": true,

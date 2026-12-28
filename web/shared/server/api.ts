@@ -62,6 +62,7 @@ import type {
   Commit,
   CommitSize,
   ConflictChecks,
+  LineAuthors,
   LockfileChanges,
   StagedFile,
   Suggestions,
@@ -524,6 +525,8 @@ export const api = {
   filePeople: (path: string) => ask<FilePeople>(`/api/people/file?${q({ path })}`),
   /** The reviewers nit suggests, and why. */
   suggestions: () => ask<Suggestions>("/api/people"),
+  /** Who last changed each line of a file of the review, on both sides. */
+  lineAuthors: (path: string) => ask<LineAuthors>(`/api/people/lines?${q({ path })}`),
   files: (query: string) => ask<string[]>(`/api/files?${q({ q: query })}`),
   tokenDiff: (path: string) => ask<TokenDiff | null>(`/api/token-diff?${q({ path })}`),
   impact: (signal?: AbortSignal) => ask<Impact>("/api/impact", signal),

@@ -27,6 +27,7 @@ function closeNearest(navigation: INavigationService, lookups: ILookupService) {
   else if (s.asking) setState({ asking: null });
   else if (s.peek) lookups.closePeek();
   else if (s.marking) setState({ marking: false });
+  else if (s.picked.length) setState({ picked: [], pointedAt: null });
   else if (s.browse) navigation.goBack();
   else if (s.view === "agent" || s.view === "conflicts") setState({ view: "review" });
   else if (s.anchor || s.focused) setState({ anchor: null, focused: null });

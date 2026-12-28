@@ -185,6 +185,7 @@ impl Default for Appearance {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Diff {
     /// Side by side, or one column.
     pub layout: Layout,
@@ -197,6 +198,8 @@ pub struct Diff {
     pub minimap: bool,
     /// Keep the function or class you're in at the top as you scroll.
     pub sticky_scroll: bool,
+    /// Each line of a diff says who last changed it and when, after its code.
+    pub blame: bool,
     /// Follow the reading guide's file order.
     pub guide_order: bool,
     pub hide: Hide,
@@ -210,6 +213,7 @@ impl Default for Diff {
             line_markers: Markers::Bars,
             minimap: true,
             sticky_scroll: true,
+            blame: false,
             guide_order: true,
             hide: Hide::default(),
         }

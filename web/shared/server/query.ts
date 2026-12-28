@@ -192,6 +192,13 @@ export const ownersQuery = (rev: string, path: string) =>
 export const filePeopleQuery = (rev: string, path: string) =>
   queryOptions({ queryKey: ["people", rev, path], queryFn: () => api.filePeople(path), ...FIXED });
 
+/**
+ * Who last changed each line of a file, for People and the diff. Read again when looked at anew:
+ * committing what you have changes who wrote lines, and not the review's version.
+ */
+export const lineAuthorsQuery = (rev: string, path: string) =>
+  queryOptions({ queryKey: ["line-authors", rev, path], queryFn: () => api.lineAuthors(path), staleTime: 30_000 });
+
 /** The reviewers nit suggests for this version of the review. */
 export const suggestionsQuery = (rev: string) =>
   queryOptions({ queryKey: ["people", rev], queryFn: () => api.suggestions(), ...FIXED });

@@ -118,6 +118,9 @@ export type ConflictSession = {
   undo: { path: string; picks: (ConflictPick | null)[] }[];
 };
 
+/** A person as People knows them: by their GitHub login, an email or their name. */
+export type Who = { name: string; handle: string | null; email: string | null };
+
 export type State = {
   data: ReviewData | null;
   /** The first load's steps so far; the last one is running until it is done. */
@@ -156,6 +159,10 @@ export type State = {
   peek: Peek | null;
   /** The review's version (a hash of its diff): what cached server data is keyed by. */
   rev: string;
+  /** The people picked in People: their lines are marked in the diff, and their @-names copied. */
+  picked: Who[];
+  /** The person under the pointer in People: their lines are marked while it is. */
+  pointedAt: Who | null;
   outlineOpen: boolean;
   /** The window is too narrow for side panels: the file tree and the outline open over the code. */
   narrow: boolean;
@@ -284,6 +291,8 @@ const initialState: State = {
   palette: null,
   peek: null,
   rev: "",
+  picked: [],
+  pointedAt: null,
   beside: null,
   ...placeOfPanel(address.panel),
   reviewSummary: "",
