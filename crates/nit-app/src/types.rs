@@ -48,6 +48,43 @@ pub struct Proposal {
     /// GitHub: never posted, and there to come back to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissed: bool,
+    /// Why the reviewer dismissed it, when they said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "testing"), ts(optional))]
+    pub reason: Option<DismissReason>,
+}
+
+/// Why the reviewer dismissed a finding. Only `Wrong` says co-review was mistaken; `Handled`
+/// says nothing about it at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum DismissReason {
+    /// It isn't so: the code doesn't fail the way it says.
+    Wrong,
+    /// It may be so, but it isn't worth raising.
+    Noise,
+    /// It is so, and it is taken care of already, elsewhere or later.
+    Handled,
+}
+
+impl DismissReason {
+    /// As the wire and the store spell it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Wrong => "wrong",
+            Self::Noise => "noise",
+            Self::Handled => "handled",
+        }
+    }
+
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        [Self::Wrong, Self::Noise, Self::Handled]
+            .into_iter()
+            .find(|r| r.word() == word)
+    }
 }
 
 impl Proposal {
@@ -62,6 +99,7 @@ impl Proposal {
             guideline: None,
             kind: None,
             dismissed: false,
+            reason: None,
         }
     }
 }

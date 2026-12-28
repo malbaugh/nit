@@ -39,6 +39,11 @@ What each release brings, newest first. nit shows it after it updates, and befor
 - `nit --attach` comes back after your terminal restarts, in a terminal that supports the Program Resume Protocol, once you trust nit there. Leave with q and it doesn't.
 - Fix: a comment on lines could land on another line when the pull request moved and nit couldn't fetch its new commit. Now it isn't sent: it stays pending, saying why, with Fetch and try again. File comments and replies still post.
 - Fix: a co-review with an Agent Client Protocol agent no longer stops when the agent asks to run a command. nit says no, and the agent goes on with the review.
+- Co-review learns from what you do with its findings, not only from what you dismiss. Accepting one, as it is or edited, counts for findings like it. A dismissed finding asks **Why?**: Wrong, Not worth raising or Already handled. Already handled teaches nothing.
+- Co-review is told about a kind of finding only once you've dismissed two as wrong, or three in all, and more than you accepted, in the last 90 days. One dismissal used to quiet every finding of its label across the repository. Minor kinds are raised less. An important kind is checked harder, never dropped.
+- A kind of finding is now its label, its severity and its file type, so dismissing a nitpick in a `.ts` file doesn't quiet nitpicks in `.rs` files.
+- Settings → AI shows each kind of finding you dismissed with its counts, whether co-review is told about it, what you did with proposals in the last 30 days, and the exact words co-review is told. Forget one kind, or everything.
+- Fix: a security scanner that was scanning, or waiting for its database, offered to install it. Only one that isn't installed does.
 
 ## 1.19.1
 

@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use super::api::{fail, internal, ok, valid_node_id, ApiResult};
 use super::state::{AppState, Shared};
+use nit_ai::learned::Change;
 use nit_app::types::{now_ms, Draft, Side};
 use nit_repo::git;
 
@@ -47,32 +48,33 @@ fn parse_draft(s: &AppState, v: &Value) -> Option<Draft> {
 }
 
 /// The proposal a saved draft keeps: the one nit stored for it, as long as the page sends one.
-/// Accepting or changing it sends none, and taking that back sends it again. Of what the page sends, only whether the reviewer
-/// dismissed it is taken: the rest is the co-review's, not the page's to write.
+/// Accepting or changing it sends none, and taking that back sends it again. Of what the page
+/// sends, only whether the reviewer dismissed it, and why, is taken: the rest is the co-review's,
+/// not the page's to write.
 fn kept_proposal(
     stored: Option<nit_app::types::Proposal>,
     from_page: &Value,
 ) -> Option<nit_app::types::Proposal> {
     let mut proposal = stored.filter(|_| from_page.is_object())?;
     proposal.dismissed = from_page["dismissed"] == true;
+    proposal.reason = from_page["reason"]
+        .as_str()
+        .filter(|_| proposal.dismissed)
+        .and_then(nit_app::types::DismissReason::named);
     Some(proposal)
 }
 
 pub(super) async fn save_draft(State(s): State<Shared>, Json(body): Json<Value>) -> ApiResult {
     let d = parse_draft(&s, &body).ok_or_else(|| fail(400, "invalid draft"))?;
-    // A proposal the reviewer just dismissed: later co-reviews raise fewer like it.
-    let was_dismissed = s
-        .store
-        .proposal(&d.id)
-        .ok()
-        .flatten()
-        .is_some_and(|p| p.dismissed);
-    if d.proposal.as_ref().is_some_and(|p| p.dismissed) && !was_dismissed {
-        if let Some(dismissal) = nit_ai::learned::dismissal(&d, now_ms()) {
-            s.store
-                .remember_dismissal(&super::learned::repo_key(&s), &dismissal)
-                .map_err(internal)?;
-        }
+    // What the reviewer just did with a proposal, if anything: what later co-reviews learn from.
+    let before = s.store.draft(&d.id).map_err(internal)?;
+    match nit_ai::learned::on_save(before.as_ref(), &d, now_ms()) {
+        Change::Record(outcome) => s
+            .store
+            .record_outcome(&super::learned::repo_key(&s), &outcome)
+            .map_err(internal)?,
+        Change::Forget => s.store.forget_outcome(&d.id).map_err(internal)?,
+        Change::Keep => {}
     }
     s.store.save_draft(&d).map_err(internal)?;
     // The draft as the page sent it, checked: a reply's thread only when it named one.
@@ -90,14 +92,10 @@ pub(super) async fn delete_draft(
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult {
     // A proposal deleted outright counts as dismissed too, unless it already was.
-    let stored = s
-        .store
-        .draft(&id)
-        .map_err(internal)?
-        .filter(|d| !d.proposal.as_ref().is_some_and(|p| p.dismissed));
-    if let Some(d) = stored.and_then(|d| nit_ai::learned::dismissal(&d, now_ms())) {
+    let stored = s.store.draft(&id).map_err(internal)?;
+    if let Some(outcome) = stored.and_then(|d| nit_ai::learned::on_delete(&d, now_ms())) {
         s.store
-            .remember_dismissal(&super::learned::repo_key(&s), &d)
+            .record_outcome(&super::learned::repo_key(&s), &outcome)
             .map_err(internal)?;
     }
     s.store.delete_draft(&id).map_err(internal)?;
@@ -263,6 +261,29 @@ mod tests {
         assert!(dismissed.dismissed);
         let back = kept_proposal(Some(dismissed), &json!({"dismissed": false})).unwrap();
         assert!(!back.dismissed);
+        // And why it was dismissed, when it was, in words nit knows.
+        let wrong = kept_proposal(
+            Some(stored.clone()),
+            &json!({"dismissed": true, "reason": "wrong"}),
+        );
+        assert_eq!(
+            wrong.unwrap().reason,
+            Some(nit_app::types::DismissReason::Wrong)
+        );
+        let odd = kept_proposal(
+            Some(stored.clone()),
+            &json!({"dismissed": true, "reason": "boring"}),
+        );
+        assert_eq!(odd.unwrap().reason, None);
+        let waiting = kept_proposal(
+            Some(stored.clone()),
+            &json!({"dismissed": false, "reason": "wrong"}),
+        );
+        assert_eq!(
+            waiting.unwrap().reason,
+            None,
+            "only a dismissal has a reason"
+        );
         // Accepted or edited: the page sends none, and it is the reviewer's comment.
         assert_eq!(kept_proposal(Some(stored), &Value::Null), None);
         // The page can't make one.

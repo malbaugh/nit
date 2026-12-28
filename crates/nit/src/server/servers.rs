@@ -16,6 +16,20 @@ use nit_repo::git;
 pub struct Pool(Mutex<HashMap<(PathBuf, String), Weak<Lsp>>>);
 
 impl Pool {
+    /// Stops the servers no question has needed for `after`: a language server left running after
+    /// its last question holds project indexes and memory for nothing. The next question starts it
+    /// again. A server that is off (`off` set): turned off for the repository) stays off.
+    pub async fn stop_idle(&self, after: std::time::Duration) {
+        let alive: Vec<Arc<Lsp>> = {
+            let mut kept = lock(&self.0);
+            kept.retain(|_, l| l.strong_count() > 0);
+            kept.values().filter_map(Weak::upgrade).collect()
+        };
+        for l in alive {
+            l.stop_if_idle(after).await;
+        }
+    }
+
     /// The servers for a checkout: yours, and nit's own, each with only the server you chose
     /// for its language when you chose one of nit's (`pins`). Making one starts nothing: a server
     /// starts on a question, once turned on.

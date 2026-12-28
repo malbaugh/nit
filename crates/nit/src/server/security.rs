@@ -242,9 +242,11 @@ fn plans(
             (false, Some(_)) => ScannerState::Running,
         };
         let mut run = run_of(k.id, k.name, ScannerSource::Nit, state);
-        run.link = Some(k.link.to_owned());
+        // How to install it goes to one that isn't installed only: its runs that scan, wait for a
+        // database, end or fail all start from this one, and each of those is installed.
         if state == ScannerState::Missing {
             run.fix = k.install.map(str::to_owned);
+            run.link = Some(k.link.to_owned());
         }
         let command = found.map_or_else(Vec::new, |program| {
             let mut c = vec![program.to_string_lossy().into_owned()];

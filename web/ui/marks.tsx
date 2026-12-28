@@ -48,7 +48,9 @@ export const Waiting = ({ children, className = "" }: { children: ReactNode; cla
 export function Elapsed({ since, className = "" }: { since: number; className?: string }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const ticking = disposableInterval(() => setNow(Date.now()), 1000);
+    const ticking = disposableInterval(() => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    }, 1000);
     return () => ticking.dispose();
   }, []);
   const s = Math.max(0, Math.floor((now - since) / 1000));

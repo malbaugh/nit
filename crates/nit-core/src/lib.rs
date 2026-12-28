@@ -22,7 +22,7 @@ mod wand;
 
 pub use diff_lang::{diff_language, diff_syntax, DiffLang, DiffSyntax};
 pub use entries::{merge_entries, Entries, Format};
-pub use facts::{keep as keep_facts, Kept as KeptFacts, Written};
+pub use facts::{clear as clear_facts, keep as keep_facts, Kept as KeptFacts, Written};
 pub use finder::{
     is_member, stamp, Definition, FileHit, Finder, GrepOptions, Match, Page, Reference, References,
     Words,

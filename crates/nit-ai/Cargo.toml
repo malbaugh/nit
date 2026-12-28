@@ -7,7 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# For the tests of the crates built on this one: they write the page's TypeScript naming this
+# crate's answers (what co-review learned).
+testing = ["dep:ts-rs", "nit-app/testing"]
+
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 nit-app.workspace = true
 nit-repo.workspace = true
 nit-agents.workspace = true
@@ -31,6 +37,7 @@ async-trait.workspace = true
 # Tests never read your config.toml or your keychain.
 nit-app = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+ts-rs.workspace = true
 
 [lints]
 workspace = true

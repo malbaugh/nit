@@ -30,7 +30,7 @@ pub use spec::{specs, Spec};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::header;
@@ -182,6 +182,13 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
 
 /// How long the warm-up on opening waits for a page's first screen before it starts anyway.
 const WARM_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+/// Reviews warming up at once, at most: warm-up reads the whole patch, parses, rates and reads
+/// the checkout. A couple at once bounds the memory and CPU spike when many reviews open.
+static WARM_UPS: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(2));
+/// Fully opened reviews kept at once, at most: opening another closes the one asked about
+/// longest ago that no page is connected to and no agent is using.
+const MAX_OPEN_REVIEWS: usize = 4;
 
 impl Daemon {
     /// # Errors
@@ -347,10 +354,15 @@ impl Daemon {
         // The page asks what the change can break as soon as it shows a file, and an agent
         // asks first of all: worked out early, the answer is there (or under way) when they do.
         // Not before the first screen: reading the whole patch then slows the page it is for.
-        // An agent opens no page: after a few seconds the warm-up starts anyway.
+        // An agent opens no page: after a few seconds the warm-up starts anyway. At most
+        // [`WARM_UPS`] reviews warm up at once, so opening several at once doesn't parse the
+        // same machine's repos all at the same moment.
         let warm = Arc::clone(&state);
         tokio::spawn(async move {
             let _ = tokio::time::timeout(WARM_AFTER, warm.shown.notified()).await;
+            let Ok(_turn) = WARM_UPS.acquire().await else {
+                return;
+            };
             let patch = warm.patch(false).await;
             // With its rating, kept for the Launchpad: a kept one asks for neither. The
             // checkout's watch reads it once now, so a save is read again by its path.
@@ -383,10 +395,52 @@ impl Daemon {
             state,
             spec,
         };
+        let closed = self.trim_open();
         lock(&self.reviews).insert(open.spec.id.clone(), open.clone());
         Self::notify_ai_of(&open);
         Self::cancel_plugins_on_close(&open);
+        for o in &closed {
+            let (branch, _) = o.spec.shown();
+            term::log(
+                &term::color::dim(&format!(
+                    "○ Closed {} {branch}: keeping room for the review you opened",
+                    folder(&o.spec.root)
+                )),
+                &[],
+            );
+        }
+        if !closed.is_empty() {
+            for o in &closed {
+                let _ = o.state.stopping.send(true);
+            }
+            drop(closed);
+            crate::memory::release_pages();
+        }
         Ok(open)
+    }
+
+    /// Takes the least recently asked review that no page is connected to and no agent is busy
+    /// with, while opening another would go past [`MAX_OPEN_REVIEWS`].
+    fn trim_open(&self) -> Vec<Open> {
+        let mut reviews = lock(&self.reviews);
+        let mut closed = Vec::new();
+        while reviews.len() >= MAX_OPEN_REVIEWS {
+            let victim = reviews
+                .iter()
+                .filter(|(_, o)| {
+                    o.state.sockets.load(std::sync::atomic::Ordering::SeqCst) == 0
+                        && !o.state.agent.busy()
+                })
+                .min_by_key(|(_, o)| *lock(&o.state.last_used))
+                .map(|(id, _)| id.clone());
+            let Some(id) = victim else {
+                break;
+            };
+            if let Some(o) = reviews.remove(&id) {
+                closed.push(o);
+            }
+        }
+        closed
     }
 
     /// What a review is read with, from its folder as it is now. Nothing watches it yet, and no
@@ -538,6 +592,12 @@ impl Daemon {
                 &[],
             );
         }
+        if !closed.is_empty() {
+            // The states are dropped at the end of this block; pages they held are the allocator's
+            // to keep until asked back.
+            drop(closed);
+            crate::memory::release_pages();
+        }
         let keep_running = nit_app::conf::file::ConfigFile::shared()
             .get()
             .config
@@ -570,6 +630,7 @@ impl Daemon {
         }
         drop(open);
         nit_lsp::stop_all();
+        crate::memory::release_pages();
     }
 }
 
@@ -727,6 +788,60 @@ fn start_background(d: &Arc<Daemon>, takeover: bool) {
     file.write_schema();
     tokio::spawn(stop_when_idle(Arc::clone(d)));
     tokio::spawn(stop_on_signal(Arc::clone(d)));
+    tokio::spawn(keep_servers(Arc::clone(&d.intel), d.stopping.subscribe()));
+    tokio::spawn(prune_snapshots(d.stopping.subscribe()));
+    crate::memory::watch_pressure();
+}
+
+/// How often old shadow snapshot repositories are looked for, and how long an unused one is kept.
+const SNAPSHOT_SWEEP: Duration = Duration::from_hours(24);
+const SNAPSHOT_KEPT: Duration = Duration::from_hours(24 * 30);
+
+/// Prunes snapshot repositories an agent hasn't touched in [`SNAPSHOT_KEPT`], once a day.
+async fn prune_snapshots(mut stopping: watch::Receiver<bool>) {
+    let mut tick = tokio::time::interval(SNAPSHOT_SWEEP);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let removed = tokio::task::spawn_blocking(|| {
+                    nit_repo::snapshot::prune(SNAPSHOT_KEPT)
+                })
+                .await
+                .unwrap_or(0);
+                if removed > 0 {
+                    term::log(
+                        &term::color::dim(&format!("○ Removed {removed} old snapshots")),
+                        &[],
+                    );
+                }
+            }
+            changed = stopping.changed() => {
+                if changed.is_err() || *stopping.borrow() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// How long a language server runs after the last question needed it before it is stopped.
+const LSP_IDLE: Duration = Duration::from_mins(10);
+/// How often idle language servers are looked for.
+const LSP_SWEEP: Duration = Duration::from_secs(60);
+
+/// Stops a checkout's language servers once no question has needed them for [`LSP_IDLE`].
+async fn keep_servers(pool: Arc<server::servers::Pool>, mut stopping: watch::Receiver<bool>) {
+    let mut tick = tokio::time::interval(LSP_SWEEP);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => pool.stop_idle(LSP_IDLE).await,
+            changed = stopping.changed() => {
+                if changed.is_err() || *stopping.borrow() {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Stops the daemon once [`Daemon::sweep`] finds nothing left to keep it.

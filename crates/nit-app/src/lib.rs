@@ -6,6 +6,8 @@
 //! and secrets go to stand-ins in the temp folder, never to your config.toml or your keychain,
 //! as they always do in this crate's own tests.
 
+pub mod background;
+pub mod clone;
 pub mod conf;
 pub mod env;
 pub mod error;

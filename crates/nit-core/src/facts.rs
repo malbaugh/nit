@@ -16,7 +16,9 @@ use crate::locals::Locals;
 use crate::{identifiers, lang, symbols, Lang, Symbol};
 
 /// Bytes of facts kept, at most. A typical file's are a few kilobytes.
-const BUDGET: usize = 24 * 1024 * 1024;
+const BUDGET: usize = 8 * 1024 * 1024;
+/// Files at least this large are parsed from a read-only mapping instead of a heap copy.
+const MMAP_FROM: u64 = 256 * 1024;
 
 /// How a name is written where it stands: what syntax alone says about what it can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +247,13 @@ static CACHE: LazyLock<moka::sync::Cache<Key, Arc<Facts>>> = LazyLock::new(|| {
         .build()
 });
 
+/// Drops every file's facts kept in memory. The next question parses those files again; a kept
+/// store on disk still answers for content already parsed.
+pub fn clear() {
+    CACHE.invalidate_all();
+    CACHE.run_pending_tasks();
+}
+
 /// A file's text as it is on disk; undecodable bytes are replaced, as a browser would.
 pub(crate) fn read_text(root: &Path, path: &str) -> Option<String> {
     let bytes = std::fs::read(root.join(path)).ok()?;
@@ -255,7 +264,46 @@ pub(crate) fn read_text(root: &Path, path: &str) -> Option<String> {
 }
 
 fn read(root: &Path, path: &str, lang: Lang) -> Option<Facts> {
+    let full = root.join(path);
+    #[cfg(not(target_os = "windows"))]
+    if std::fs::metadata(&full).is_ok_and(|m| m.is_file() && m.len() >= MMAP_FROM) {
+        if let Mapped::Done(parsed) = mapped(&full, |source| read_source(source, lang)) {
+            return parsed;
+        }
+    }
     let source = read_text(root, path)?;
+    read_source(&source, lang)
+}
+
+/// What reading a file mapped produced: `Fallback` when it couldn't be mapped or wasn't UTF-8,
+/// so the caller reads it into a string as before; `Done` once `work` saw its text.
+#[cfg(not(target_os = "windows"))]
+enum Mapped {
+    Fallback,
+    Done(Option<Facts>),
+}
+
+/// Reads the file mapped, handing its text to `work`, for a file large enough that copying it
+/// onto the heap would cost more than faulting its pages in.
+#[cfg(not(target_os = "windows"))]
+#[allow(unsafe_code)]
+fn mapped(path: &Path, work: impl FnOnce(&str) -> Option<Facts>) -> Mapped {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Mapped::Fallback;
+    };
+    // SAFETY: `file` stays open while the mapping is only read here, and the map is dropped
+    // before returning. A source file truncated mid-read is the same risk as fff's own maps of
+    // the checkpoint's files; as there, the file watcher invalidates on change.
+    let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else {
+        return Mapped::Fallback;
+    };
+    let Ok(text) = std::str::from_utf8(&map) else {
+        return Mapped::Fallback;
+    };
+    Mapped::Done(work(text))
+}
+
+fn read_source(source: &str, lang: Lang) -> Option<Facts> {
     let kept = KEPT.get();
     let known = kept
         .and_then(|k| k.get(source.as_bytes(), lang.name()))
@@ -263,7 +311,7 @@ fn read(root: &Path, path: &str, lang: Lang) -> Option<Facts> {
     if known.is_some() {
         return known;
     }
-    let facts = parse(&source, lang)?;
+    let facts = parse(source, lang)?;
     if let Some(kept) = kept {
         kept.put(source.as_bytes(), lang.name(), &facts.encode());
     }

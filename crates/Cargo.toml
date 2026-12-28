@@ -18,16 +18,16 @@ nit-repo = { path = "nit-repo" }
 nit-code = { path = "nit-code" }
 nit-ai = { path = "nit-ai" }
 nit-plugins = { path = "nit-plugins" }
-tree-sitter = "0.25"
+tree-sitter = "0.27"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-javascript = "0.25.0"
 tree-sitter-python = "0.25.0"
 tree-sitter-go = "0.25.0"
 tree-sitter-rust = "0.24"
 tree-sitter-java = "0.23.5"
-tree-sitter-c-sharp = "0.23"
+tree-sitter-c-sharp = "0.24"
 tree-sitter-ruby = "0.23.1"
-tree-sitter-php = "0.24.2"
+tree-sitter-php = "0.25"
 tree-sitter-cpp = "0.23"
 # SQL as PostgreSQL writes it. Shell and CSS are the grammars ast-grep already builds.
 tree-sitter-sequel = "0.3"
@@ -47,11 +47,10 @@ tree-sitter-language = "0.1"
 cc = "1"
 thiserror = "2"
 # The file index and grep nit searches with (the engine behind @ff-labs/fff-bun).
-fff-search = { version = "0.11.0", features = ["definitions"] }
-# The last release on tree-sitter 0.25.
-ast-grep-core = "=0.40.1"
+fff-search = { version = "0.12.1", features = ["definitions"] }
+ast-grep-core = "=0.51.4"
 # Grammars and file-type detection for the 25 languages ast-grep supports (same crates as above).
-ast-grep-language = "=0.40.1"
+ast-grep-language = "=0.51.4"
 rayon = "1"
 # A fast hash for the diff search (already built for fff-search).
 ahash = "0.8"
@@ -65,11 +64,11 @@ insta = "1"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 # The binary: server, store, keychain, GitHub.
 axum = { version = "0.8", features = ["ws"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "gzip"] }
 # nit's own AI engine talks to model providers through it (nit-agents/src/api/wire.rs, the one
 # file that uses it). MIT OR Apache-2.0. Its TLS is reqwest's, above: no second HTTP client.
-genai = { version = "=0.7.5", default-features = false }
+genai = { version = "=0.7.7", default-features = false }
 # vendored: libdbus is built into nit, so Linux needs no system package for the keychain.
 keyring = { version = "3", features = ["apple-native", "linux-native-sync-persistent", "crypto-rust", "vendored"] }
 # What keyring talks to on Linux, to read the secrets Bun.secrets saved under other attributes.
@@ -79,7 +78,7 @@ toml = "0.9"
 toml_edit = "0.25"
 # Reading repositories in-process (HEAD, refs, ancestry, merge bases); the git program still does
 # everything that talks to a remote or changes a checkout. MIT OR Apache-2.0; only what is used.
-gix = { version = "0.90", default-features = false, features = ["revision", "sha1", "pack-cache-lru-dynamic", "parallel"] }
+gix = { version = "0.91", default-features = false, features = ["revision", "sha1", "pack-cache-lru-dynamic", "parallel"] }
 rust-embed = { version = "8", features = ["include-exclude"] }
 sha1 = "0.10"
 sha2 = "0.10"
@@ -88,6 +87,7 @@ sha2 = "0.10"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # Splitting a patch into its files (`review.rs`): the version regex already builds in.
 memchr = "2"
+memmap2 = "0.9"
 # The ids and secrets nit makes (`id.rs`): the version gix and others already build in.
 rand = "0.10"
 crossterm = "0.29"
@@ -106,9 +106,9 @@ jsonschema = { version = "0.61", default-features = false }
 # The page's TypeScript wire types, written by a test from the Rust ones (web/shared/server/wire.ts).
 ts-rs = { version = "12", features = ["no-serde-warnings"] }
 # What nit reads from files' syntax, kept on disk between runs by the text's git blob id.
-redb = "4.6"
+redb = "5.0.1"
 # nit's tools for an agent, served over MCP's streamable HTTP on nit's own server.
-rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -8,7 +8,7 @@ import { canPostNow, IReviewPostService, onPullRequest } from "~/modules/pull-re
 import { INavigationService } from "~/modules/review/navigation-service";
 import { disposableTimeout } from "~/shared/lib/async";
 import { ago } from "~/shared/lib/date";
-import type { Draft, Proposal } from "~/shared/server/wire";
+import type { DismissReason, Draft, Proposal } from "~/shared/server/wire";
 import { openSettings } from "~/shared/sheets";
 import { useService } from "~/shared/state/service";
 import { type NotPosted as Reason, setState, useStore } from "~/shared/state/state";
@@ -280,6 +280,7 @@ function DismissedFinding({ draft, proposal }: { draft: Draft; proposal: Proposa
   const navigation = useService(INavigationService);
   const [open, setOpen] = useState(false);
   const { rest } = splitLabel(draft.body);
+  const why = REASONS.find((r) => r.id === proposal.reason);
   return (
     <MessageLine
       mark={<Sparks />}
@@ -288,11 +289,23 @@ function DismissedFinding({ draft, proposal }: { draft: Draft; proposal: Proposa
       open={open}
       onToggle={() => setOpen((o) => !o)}
       trailing={
-        <Button tone="ghost" size="sm" className="-mr-1" onClick={() => draftsService.restoreFinding(draft.id)}>
-          Restore
-        </Button>
+        <>
+          {why ? (
+            <Chip>{why.label}</Chip>
+          ) : open ? null : (
+            <Tooltip label="Say why, and co-review learns from it" side="top">
+              <Button tone="ghost" size="sm" onClick={() => setOpen(true)}>
+                Why?
+              </Button>
+            </Tooltip>
+          )}
+          <Button tone="ghost" size="sm" className="-mr-1" onClick={() => draftsService.restoreFinding(draft.id)}>
+            Restore
+          </Button>
+        </>
       }
     >
+      <WhyDismissed id={draft.id} reason={proposal.reason ?? null} />
       <Markdown
         source={rest}
         suggestionBase={draft.anchor}
@@ -301,6 +314,39 @@ function DismissedFinding({ draft, proposal }: { draft: Draft; proposal: Proposa
       {draft.suggestion !== null ? <SuggestionDiff before={draft.anchor} after={draft.suggestion.split("\n")} /> : null}
       <ProposalFacts proposal={proposal} said={draft.body} />
     </MessageLine>
+  );
+}
+
+/** Why a finding was dismissed, as you can say it. Only Wrong says co-review was mistaken. */
+const REASONS: { id: DismissReason; label: string; says: string }[] = [
+  { id: "wrong", label: "Wrong", says: "It isn't so: co-review checks findings like it harder" },
+  {
+    id: "noise",
+    label: "Not worth raising",
+    says: "It may be so, but not worth a comment: co-review raises fewer like it",
+  },
+  { id: "handled", label: "Already handled", says: "It is so, and taken care of: co-review learns nothing from it" },
+];
+
+/** Why you dismissed it, to say or change: what co-review learns from. A second click takes it back. */
+function WhyDismissed({ id, reason }: { id: string; reason: DismissReason | null }) {
+  const draftsService = useService(IDraftsService);
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-1">
+      <span className="mr-1 text-caption text-ink-3">Why</span>
+      {REASONS.map((r) => (
+        <Tooltip key={r.id} label={r.says} side="top">
+          <Button
+            tone={reason === r.id ? "secondary" : "ghost"}
+            size="sm"
+            aria-pressed={reason === r.id}
+            onClick={() => draftsService.sayWhyDismissed(id, reason === r.id ? null : r.id)}
+          >
+            {r.label}
+          </Button>
+        </Tooltip>
+      ))}
+    </div>
   );
 }
 

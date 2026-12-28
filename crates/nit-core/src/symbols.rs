@@ -1,6 +1,8 @@
 //! Symbols from a tags-style query: definitions (for navigation) and the outline.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+use ahash::AHashMap as HashMap;
 
 use tree_sitter::{Node, QueryCursor, StreamingIterator};
 
@@ -112,7 +114,7 @@ impl<'s> Exported<'s> {
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(&exports.query, root, source.as_bytes());
         while let Some(m) = matches.next() {
-            for capture in m.captures {
+            for capture in m.captures() {
                 if Some(capture.index) == exports.node {
                     found.nodes.insert(capture.node.id());
                 } else if Some(capture.index) == exports.name {
@@ -233,7 +235,7 @@ pub(crate) fn collect(
     let mut out: Vec<Symbol> = Vec::new();
     while let Some(m) = matches.next() {
         let (mut symbol, mut name, mut callee) = (None, None, None);
-        for capture in m.captures {
+        for capture in m.captures() {
             match tags.roles.get(capture.index as usize) {
                 Some(Role::Symbol(kind)) if symbol.is_none() => {
                     symbol = Some((capture.node, *kind));

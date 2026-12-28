@@ -12,7 +12,9 @@ const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
 function Elapsed({ from }: { from: number }) {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
-    const ticking = disposableInterval(() => setNow(performance.now()), 100);
+    const ticking = disposableInterval(() => {
+      if (document.visibilityState === "visible") setNow(performance.now());
+    }, 250);
     return () => ticking.dispose();
   }, []);
   return <span className="loader-time">{seconds(now - from)}</span>;

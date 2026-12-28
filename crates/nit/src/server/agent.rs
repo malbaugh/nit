@@ -501,9 +501,8 @@ pub(super) async fn coreview(
     let posted = posted_threads(&s).await;
     let nits = prefs_now().nits;
     let gaps = test_gaps(&tested(&s, &patch, &categories).await);
-    // What this reviewer dismissed before here, for the agent to raise less of.
-    let dismissed = super::learned::summary(&s)
-        .map_or_default(|(lines, _)| nit_ai::learned::prompt_block(&lines));
+    // What this reviewer kept dismissing here, for the agent to raise fewer of or check harder.
+    let dismissed = super::learned::learned_now(&s).map_or_default(|l| l.prompt);
     let head = git::head(&s.root).await;
     let since = if body["scope"] == "all" {
         None

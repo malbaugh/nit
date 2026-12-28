@@ -99,7 +99,9 @@ function Progress() {
   const latest = useOffer()?.latest ?? "";
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const tick = disposableInterval(() => setNow(Date.now()), 1000);
+    const tick = disposableInterval(() => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    }, 1000);
     return () => tick.dispose();
   }, []);
   if (!updating) return null;

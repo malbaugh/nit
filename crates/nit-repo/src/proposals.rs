@@ -104,6 +104,11 @@ pub struct Remade {
 static REMADE: LazyLock<moka::future::Cache<(PathBuf, String, String), Option<Remade>>> =
     LazyLock::new(|| moka::future::Cache::new(512));
 
+/// Drops the merge histories kept in memory, for memory pressure.
+pub fn clear_cache() {
+    REMADE.invalidate_all();
+}
+
 /// The merges looked at, at most; a file needs this many of them to be said anything about.
 const MOST_MERGES: &str = "12";
 const FEWEST_MERGES: usize = 5;

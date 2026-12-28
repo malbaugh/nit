@@ -61,7 +61,13 @@ pub async fn mcp(repo: Option<PathBuf>) -> anyhow::Result<()> {
     };
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
+    loop {
+        let line = match tokio::time::timeout(MCP_IDLE, lines.next_line()).await {
+            Ok(Ok(Some(line))) => line,
+            Ok(Err(e)) => return Err(e.into()),
+            // An agent's finished session shouldn't keep a process alive for the rest of the day.
+            Ok(Ok(None)) | Err(_) => break,
+        };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -108,6 +114,8 @@ pub async fn mcp(repo: Option<PathBuf>) -> anyhow::Result<()> {
 
 /// How often a caller with a progress token hears that a call is still being answered.
 const PROGRESS_EVERY: Duration = Duration::from_secs(3);
+/// How long the bridge waits for a message before ending: the client starts another on demand.
+const MCP_IDLE: Duration = Duration::from_mins(30);
 
 /// What `nit mcp` keeps between messages: the review the tools answer for, and how to reach it.
 struct Session {

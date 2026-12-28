@@ -6,7 +6,7 @@
 //! confirms which are real definitions and which are identifiers rather than text in comments
 //! or strings.
 
-use std::collections::HashMap;
+use ahash::AHashMap as HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -34,7 +34,7 @@ const SNIPPET_LINES: u32 = 15;
 /// or compared by token.
 const MAX_FILE_CHARS: usize = 1_500_000;
 /// Parsed files keep their source, so the cache is bounded by how much source it holds.
-const MAX_PARSED_CHARS: u64 = 8_000_000;
+const MAX_PARSED_CHARS: u64 = 4_000_000;
 
 fn cores() -> usize {
     std::thread::available_parallelism().map_or(4, std::num::NonZero::get)

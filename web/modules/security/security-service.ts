@@ -4,6 +4,7 @@ import { counted } from "~/shared/lib/words";
 import {
   reasonOf,
   type ScannerRun,
+  type ScannerState,
   type SecurityFinding,
   type SecurityLevel,
   type SecurityScan,
@@ -202,6 +203,27 @@ export function scannersShown(scan: SecurityScan) {
   const missing = scan.scanners.filter((s) => s.state === "missing");
   const off = scan.scanners.filter((s) => s.state === "off");
   return { shown, missing, off };
+}
+
+/**
+ * What a scanner's link is called, by its state: none for one that is scanning, waiting for its
+ * database, done or failed. Each of those is installed, and a failure's error says the way on.
+ */
+const WAY_OUT: Record<ScannerState, string | null> = {
+  missing: "Install",
+  disabled: "Turn on",
+  no_access: "Tokens",
+  off: null,
+  needs_database: null,
+  running: null,
+  done: null,
+  failed: null,
+};
+
+/** The link a scanner's line offers as its way on, with its words; null when its state has none. */
+export function wayOut(run: ScannerRun) {
+  const words = WAY_OUT[run.state];
+  return words && run.link ? { words, href: run.link } : null;
 }
 
 const verdictKey = (v: Pick<SecurityVerdict, "scanner" | "path" | "rule">) => `${v.scanner}\0${v.path}\0${v.rule}`;

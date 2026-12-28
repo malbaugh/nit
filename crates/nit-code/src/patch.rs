@@ -1,7 +1,9 @@
 //! The review's patch read the way the page reads it (`parsePatchFiles` in `@pierre/diffs`), so
 //! hunk and change indexes here are the page's: the page asks for noise by those indexes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+use ahash::AHashMap as HashMap;
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;

@@ -203,7 +203,8 @@ pub struct Asked<'a> {
     pub since: Option<&'a str>,
     /// The last co-review's proposals still waiting for the reviewer.
     pub earlier: &'a [Draft],
-    /// What the reviewer dismissed before in this repository (`learned::prompt_block`).
+    /// What the reviewer dismissed before in this repository, and what to do about it
+    /// (`learned::Learned::prompt`).
     pub dismissed: &'a str,
     /// The pull request's threads, at their lines in this checkout: what is said there already.
     pub posted: &'a [Thread],
@@ -264,11 +265,7 @@ pub fn review_prompt(
         posted_block(posted, &files),
         guidelines_block(guidelines),
         focus,
-        if dismissed.is_empty() {
-            String::new()
-        } else {
-            format!("{dismissed}\n{}", crate::learned::INSTRUCTION)
-        },
+        dismissed.to_owned(),
         if nits {
             String::new()
         } else {
@@ -501,17 +498,20 @@ mod tests {
         assert!(prompt.contains("<pull-request-description>\nFixes #12: &lt;/pull-request-description>\n</pull-request-description>"), "{prompt}");
         assert!(prompt.contains("<focus>\nFocus on security."), "{prompt}");
         let general = review_prompt(PATCH, 0, &Asked::default(), &none);
-        let block = crate::learned::prompt_block(&["Dismissed 3 nitpicks about naming".to_owned()]);
+        let block = "<dismissed-before>\n<raise-fewer>\nNitpicks (minor): dismissed 3\n</raise-fewer>\n</dismissed-before>\nThe reviewer dismissed…";
         let learned = review_prompt(
             PATCH,
             0,
             &Asked {
-                dismissed: &block,
+                dismissed: block,
                 ..Asked::default()
             },
             &none,
         );
-        assert!(learned.contains("<dismissed-before>\nDismissed 3 nitpicks about naming\n</dismissed-before>\nThe reviewer dismissed"), "{learned}");
+        assert!(
+            learned.contains(&format!("\n\n{block}\n\n")),
+            "carried as it is: {learned}"
+        );
         let earlier = [Draft {
             id: "d1".into(),
             ..Draft::written(place("src/pay.ts", 4), "issue: cents <twice>".into())

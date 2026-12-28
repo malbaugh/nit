@@ -15,6 +15,7 @@ import {
   summaryOf,
   verdictOf,
   verdictsSaid,
+  wayOut,
 } from "./security-service";
 
 const finding = (over: Partial<SecurityFinding> = {}): SecurityFinding => ({
@@ -227,6 +228,19 @@ test("scanners that ran get a line each; the missing and the off are counted apa
   expect(shown.map((r) => r.id)).toEqual(["trivy", "code-scanning"]);
   expect(missing.map((r) => r.id)).toEqual(["semgrep"]);
   expect(off.map((r) => r.id)).toEqual(["grype"]);
+});
+
+test("only a scanner that isn't installed offers to install it: one scanning, waiting, done or failed offers nothing", () => {
+  const guide = "https://trivy.dev/docs/latest/getting-started/installation/";
+  for (const state of ["running", "needs_database", "done", "failed", "off"] as const) {
+    expect(wayOut(run({ state, link: guide }))).toBeNull();
+  }
+  expect(wayOut(run({ state: "missing", link: guide }))).toEqual({ words: "Install", href: guide });
+  expect(wayOut(run({ state: "missing", link: null }))).toBeNull();
+  const github = (state: ScannerRun["state"]) =>
+    wayOut(run({ id: "dependabot", source: "github", state, link: "https://github.com/o/r/settings" }))?.words;
+  expect(github("disabled")).toBe("Turn on");
+  expect(github("no_access")).toBe("Tokens");
 });
 
 test("a scan of 50,000 findings, each judged, is ordered, counted and placed in one pass each", () => {

@@ -486,8 +486,8 @@ fn near(rows: &[(usize, usize)], first: usize, last: usize) -> bool {
     rows.get(at).is_some_and(|&(a, _)| a <= last)
 }
 
-struct Frame {
-    kind: &'static str,
+struct Frame<'a> {
+    kind: &'a str,
     named: usize,
     children: Vec<u32>,
 }

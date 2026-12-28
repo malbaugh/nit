@@ -152,6 +152,7 @@ const PART_RANK: Record<string, number> = {
   "app/hosts": 0,
   "app/forge_link": 0,
   "app/help": 0,
+  memory: 0,
   opener: 0,
   resume: 0,
   this_nit: 1,

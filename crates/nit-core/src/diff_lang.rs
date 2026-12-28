@@ -180,7 +180,12 @@ pub(crate) fn config(lang: DiffSyntax) -> Config {
             ],
             &[],
         ),
-        L::Haskell => (&[], &[]),
+        L::Haskell | L::Markdown => (&[], &[]),
+        L::Dart => (&["string_literal"], &["character_literal"]),
+        L::Zig => (
+            &["string", "multiline_string"],
+            &["character", "builtin_identifier"],
+        ),
     };
     let delimiters: &[(&str, &str)] = match lang {
         L::Html => &[

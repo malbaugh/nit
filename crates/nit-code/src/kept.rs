@@ -7,16 +7,18 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use redb::{Database, ReadableDatabase, TableDefinition};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 
 const FACTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("facts");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The file starts again past this size.
 // One size limit, no eviction; evict by last use if a reset is ever felt.
-const MOST_BYTES: u64 = 512 * 1024 * 1024;
+const MOST_BYTES: u64 = 128 * 1024 * 1024;
 /// How often what was parsed lately is written.
 const EVERY: Duration = Duration::from_secs(2);
+/// redb's page cache holds what it has read; the facts are a cache themselves.
+const CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 type Pending = Arc<Mutex<Vec<(Vec<u8>, Vec<u8>)>>>;
 
@@ -34,13 +36,22 @@ fn key(source: &[u8], lang: &str) -> Option<Vec<u8>> {
 fn written_by(db: &Database, build: &str) -> bool {
     let known = || {
         let table = db.begin_read().ok()?.open_table(META).ok()?;
-        Some(table.get("build").ok()??.value() == build)
+        let value = table.get("build").ok()??;
+        Some(value.value() == build)
     };
     known().unwrap_or(false)
 }
 
+fn create(path: &Path) -> Result<Database, redb::DatabaseError> {
+    let mut builder = redb::Builder::new();
+    builder.set_cache_size(CACHE_BYTES);
+    builder.create(path)
+}
+
 fn write(db: &Database, entries: &[(Vec<u8>, Vec<u8>)], build: Option<&str>) -> Option<()> {
-    let txn = db.begin_write().ok()?;
+    let mut txn = db.begin_write().ok()?;
+    // A cache, not a record: what a crash loses is parsed again once.
+    txn.set_durability(Durability::None).ok()?;
     {
         let mut facts = txn.open_table(FACTS).ok()?;
         for (key, value) in entries {
@@ -59,9 +70,15 @@ impl Kept {
     #[must_use]
     pub fn open(path: &Path, build: &str) -> Option<Self> {
         if std::fs::metadata(path).is_ok_and(|m| m.len() > MOST_BYTES) {
-            let _ = std::fs::remove_file(path);
+            // Compacting keeps what was parsed; only a file still too big is started over.
+            if let Ok(mut db) = create(path) {
+                let _ = db.compact(redb::CompactionMode::Maximum);
+            }
+            if std::fs::metadata(path).is_ok_and(|m| m.len() > MOST_BYTES) {
+                let _ = std::fs::remove_file(path);
+            }
         }
-        let mut db = match Database::create(path) {
+        let mut db = match create(path) {
             // Another nit has it: that one keeps the facts.
             Err(redb::DatabaseError::DatabaseAlreadyOpen) => return None,
             opened => opened.ok(),
@@ -70,22 +87,25 @@ impl Kept {
             // Another build's facts, or not a file redb reads: start again.
             drop(db.take());
             let _ = std::fs::remove_file(path);
-            db = Database::create(path).ok();
+            db = create(path).ok();
             write(db.as_ref()?, &[], Some(build))?;
         }
         let (db, pending) = (Arc::new(db?), Pending::default());
         let (writer, queue) = (Arc::downgrade(&db), Arc::clone(&pending));
         // One commit for everything parsed in the last moments: a commit per file would wait
         // on the disk hundreds of times while a repository is first read.
-        std::thread::spawn(move || loop {
-            std::thread::sleep(EVERY);
-            let Some(db) = writer.upgrade() else {
-                break;
-            };
-            let entries =
-                std::mem::take(&mut *queue.lock().unwrap_or_else(PoisonError::into_inner));
-            if !entries.is_empty() {
-                let _ = write(&db, &entries, None);
+        std::thread::spawn(move || {
+            nit_app::background::set_thread_background();
+            loop {
+                std::thread::sleep(EVERY);
+                let Some(db) = writer.upgrade() else {
+                    break;
+                };
+                let entries =
+                    std::mem::take(&mut *queue.lock().unwrap_or_else(PoisonError::into_inner));
+                if !entries.is_empty() {
+                    let _ = write(&db, &entries, None);
+                }
             }
         });
         Some(Self { db, pending })

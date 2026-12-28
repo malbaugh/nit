@@ -15,7 +15,8 @@ fn last_name(node: Node, source: &str) -> Option<String> {
     if node.named_child_count() == 0 {
         return Some(text(node, source).to_owned()).filter(|s| !s.is_empty());
     }
-    let last = node.named_child(node.named_child_count().checked_sub(1)?)?;
+    let count = u32::try_from(node.named_child_count()).ok()?;
+    let last = node.named_child(count.checked_sub(1)?)?;
     last_name(last, source)
 }
 
@@ -52,6 +53,7 @@ fn alias(node: Node<'_>, lang: Lang) -> Option<(Node<'_>, Node<'_>)> {
             let value = node
                 .named_child_count()
                 .checked_sub(1)
+                .and_then(|last| u32::try_from(last).ok())
                 .and_then(|last| node.named_child(last));
             let member = value
                 .filter(|v| v.kind() == "field_expression")

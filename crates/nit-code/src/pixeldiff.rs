@@ -495,7 +495,7 @@ type Answer = Arc<Result<Compared, Unreadable>>;
 /// again, in this review or another, is not worked out again.
 static COMPARED: LazyLock<moka::future::Cache<Key, Answer>> = LazyLock::new(|| {
     moka::future::Cache::builder()
-        .max_capacity(64 * 1024 * 1024)
+        .max_capacity(16 * 1024 * 1024)
         .weigher(|_: &Key, a: &Answer| {
             a.as_ref()
                 .as_ref()
@@ -503,6 +503,11 @@ static COMPARED: LazyLock<moka::future::Cache<Key, Answer>> = LazyLock::new(|| {
         })
         .build()
 });
+
+/// Drops the comparisons kept in memory: asking again compares the images again.
+pub fn clear() {
+    COMPARED.invalidate_all();
+}
 
 fn blob_id(bytes: &[u8]) -> Option<gix::ObjectId> {
     gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, bytes).ok()

@@ -341,7 +341,7 @@ type Ruled = Arc<Vec<Option<Proposal>>>;
 /// way, and the page asks for the list again every few seconds while a merge is stopped.
 static MERGES: LazyLock<moka::future::Cache<[String; 3], Merged>> = LazyLock::new(|| {
     moka::future::Cache::builder()
-        .max_capacity(64_000_000)
+        .max_capacity(16_000_000)
         .weigher(|_, merged: &Merged| {
             let chars = merged
                 .iter()
@@ -361,6 +361,12 @@ static MERGES: LazyLock<moka::future::Cache<[String; 3], Merged>> = LazyLock::ne
 /// depend on what kind of file it is.
 static RULED: LazyLock<moka::future::Cache<(String, [String; 3]), Ruled>> =
     LazyLock::new(|| moka::future::Cache::new(256));
+
+/// Drops the merges and rules kept in memory, for memory pressure.
+pub fn clear_cache() {
+    MERGES.invalidate_all();
+    RULED.invalidate_all();
+}
 
 fn ids(path: &Unmerged) -> [String; 3] {
     path.stages

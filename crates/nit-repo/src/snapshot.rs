@@ -101,14 +101,14 @@ impl Snapshots {
         )?;
         std::fs::create_dir_all(dir.join("info"))?;
         if common.join("info/exclude").exists() {
-            std::fs::copy(common.join("info/exclude"), dir.join("info/exclude"))?;
+            nit_app::clone::copy(&common.join("info/exclude"), &dir.join("info/exclude"))?;
         }
         // Start from the real index: it carries file stats, so the first snapshot only hashes
         // what changed instead of the whole checkout.
         if !dir.join("index").exists() {
             let index = self.real(&["rev-parse", "--git-path", "index"]).await?;
             if index.exists() {
-                std::fs::copy(index, dir.join("index"))?;
+                nit_app::clone::copy(&index, &dir.join("index"))?;
             }
         }
         Ok(())
@@ -201,10 +201,74 @@ impl Snapshots {
     }
 }
 
+/// Removes shadow snapshot repositories whose index or folder hasn't been written for
+/// `older_than`, and returns how many were removed. Called by the daemon's daily upkeep.
+#[must_use]
+pub fn prune(older_than: std::time::Duration) -> usize {
+    prune_in(&nit_app::store::data_dir().join("snapshot"), older_than)
+}
+
+fn prune_in(root: &Path, older_than: std::time::Duration) -> usize {
+    let now = std::time::SystemTime::now();
+    let Ok(projects) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for project in projects.flatten() {
+        if !project.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(dirs) = std::fs::read_dir(project.path()) else {
+            continue;
+        };
+        for dir in dirs.flatten() {
+            if !dir.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let at = dir.path();
+            let touched = std::fs::metadata(at.join("index"))
+                .and_then(|m| m.modified())
+                .or_else(|_| std::fs::metadata(&at).and_then(|m| m.modified()));
+            let old = touched
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age > older_than);
+            if old && std::fs::remove_dir_all(&at).is_ok() {
+                removed += 1;
+            }
+        }
+        let _ = std::fs::remove_dir(project.path());
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::git::tests::git;
+
+    #[test]
+    fn old_snapshot_repos_are_pruned_and_recent_ones_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("snapshot");
+        let make = |project: &str, hash: &str| {
+            let at = root.join(project).join(hash);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("index"), "x").unwrap();
+            at
+        };
+        let old = make("p", "old");
+        let young = make("p", "young");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(old.join("index"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(24 * 60))
+            .unwrap();
+        assert_eq!(prune_in(&root, std::time::Duration::from_hours(24 * 30)), 1);
+        assert!(!old.exists());
+        assert!(young.exists());
+    }
 
     fn change(status: &str, path: &str) -> ChangedFile {
         ChangedFile {

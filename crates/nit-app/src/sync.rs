@@ -92,6 +92,12 @@ impl<K: Eq + Hash + Clone, V> Recent<K, V> {
         Some(value)
     }
 
+    /// Lets go of every value kept.
+    pub fn clear(&mut self) {
+        self.kept.clear();
+        self.weight = 0;
+    }
+
     /// Keeps `value` for `key`, letting go of the least recently used past the bounds.
     pub fn insert(&mut self, key: K, value: V) {
         self.clock += 1;

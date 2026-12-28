@@ -38,6 +38,7 @@ ts-rs = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus-secret-service.workspace = true
+libc = "0.2"
 
 [dev-dependencies]
 # A stand-in for the licence server.

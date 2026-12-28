@@ -10,8 +10,9 @@ use crate::cols::{to_u32, utf16_at};
 use crate::{facts, EngineError, Lang, Symbol, Written};
 use aho_corasick::AhoCorasick;
 use fff_search::{
-    FilePicker, FilePickerOptions, FuzzySearchOptions, GrepMode, GrepResult, GrepSearchOptions,
-    PaginationArgs, QueryParser, SharedFilePicker, SharedFrecency,
+    ContentCacheBudget, DefinitionMode, FilePicker, FilePickerOptions, FuzzySearchOptions,
+    GrepMode, GrepResult, GrepSearchOptions, PaginationArgs, QueryParser, SharedFilePicker,
+    SharedFrecency,
 };
 use rayon::prelude::*;
 use regex::Regex;
@@ -28,6 +29,11 @@ const WORDS_PAGE: usize = 20_000;
 const WORD_BUDGET_MS: u64 = 2000;
 /// The bytes of a matched line fff keeps, at most; it cuts the rest at a character boundary.
 const FFF_LINE_BYTES: usize = 512;
+/// Files whose content fff keeps mmapped for one review: fff's own budget (512 MB for a repo of
+/// this size) is sized for one long-lived editor, not one index per open review.
+const FFF_CACHE_FILES: usize = 2_000;
+/// Bytes of file content fff keeps mmapped for one review.
+const FFF_CACHE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// One page of a grep.
 #[derive(Debug, Clone, Copy)]
@@ -245,7 +251,11 @@ fn search_options(o: GrepOptions) -> GrepSearchOptions {
         time_budget_ms: u64::from(o.time_budget_ms),
         before_context: o.context as usize,
         after_context: o.context as usize,
-        classify_definitions: o.classify_definitions,
+        classify_definitions: if o.classify_definitions {
+            DefinitionMode::Classify
+        } else {
+            DefinitionMode::Off
+        },
         ..GrepSearchOptions::default()
     }
 }
@@ -394,8 +404,13 @@ impl Finder {
             SharedFrecency::default(),
             FilePickerOptions {
                 base_path: self.root.to_string_lossy().into_owned(),
-                enable_mmap_cache: true,
+                enable_mmap_cache: false,
                 enable_content_indexing: true,
+                cache_budget: Some(ContentCacheBudget {
+                    max_files: FFF_CACHE_FILES,
+                    max_bytes: FFF_CACHE_BYTES,
+                    ..ContentCacheBudget::default()
+                }),
                 ..FilePickerOptions::default()
             },
         )?;
@@ -553,7 +568,7 @@ impl Finder {
                 page_limit: WORD_PAGE,
                 mode: GrepMode::Regex,
                 time_budget_ms: WORD_BUDGET_MS,
-                classify_definitions: true,
+                classify_definitions: DefinitionMode::Classify,
                 ..GrepSearchOptions::default()
             };
             Ok(hits(&picker.grep(&parsed, &options), picker))
@@ -609,7 +624,7 @@ impl Finder {
                     page_limit: WORDS_PAGE,
                     mode: GrepMode::Regex,
                     time_budget_ms: WORD_BUDGET_MS,
-                    classify_definitions: true,
+                    classify_definitions: DefinitionMode::Classify,
                     ..GrepSearchOptions::default()
                 };
                 let result = picker.grep(&fff_search::parse_grep_query(&query), &options);

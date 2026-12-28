@@ -4,6 +4,8 @@
 //! from these in [`crate::assemble`].
 
 use std::collections::{HashMap, HashSet};
+
+use ahash::AHashMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -693,8 +695,8 @@ pub(crate) async fn check_attr(
     root: &Path,
     paths: &[String],
     asked: &[&str],
-) -> HashMap<String, HashMap<String, String>> {
-    let mut attrs: HashMap<String, HashMap<String, String>> = HashMap::new();
+) -> AHashMap<String, AHashMap<String, String>> {
+    let mut attrs: AHashMap<String, AHashMap<String, String>> = AHashMap::new();
     let input = paths.join("\0") + "\0";
     let args = ["check-attr", "-z", "--stdin"].iter().chain(asked);
     let Some(out) = with_input(root, args, input.as_bytes()).await else {
@@ -780,6 +782,11 @@ static AT_REF: LazyLock<moka::future::Cache<String, Option<String>>> = LazyLock:
 static FULL_SHA: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new("^[0-9a-f]{40}([0-9a-f]{24})?$").unwrap_or_else(|_| unreachable!())
 });
+
+/// Drops the file texts read at commits kept in memory, for memory pressure.
+pub fn clear_cache() {
+    AT_REF.invalidate_all();
+}
 
 /// The dated files among `added` (a migration's `20261117234701_…`) that are older than the
 /// newest dated file in their folder on `base`: `(added, newest)`. Whatever runs a folder's files

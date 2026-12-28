@@ -7,6 +7,7 @@ mod daemon;
 mod desktop;
 mod link;
 mod login_service;
+mod memory;
 #[cfg(target_os = "macos")]
 mod menubar;
 mod notes;
@@ -53,6 +54,9 @@ fn main() {
         menubar::run(icon);
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .thread_name("nit")
+        .max_blocking_threads(64)
+        .thread_keep_alive(std::time::Duration::from_secs(30))
         .enable_all()
         .build()
     {

@@ -5,7 +5,9 @@
 //! linguist-documentation, and the review-test / review-documentation attributes Linear reads);
 //! common conventions fill in the rest.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+use ahash::AHashMap as HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;

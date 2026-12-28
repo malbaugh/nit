@@ -30,5 +30,6 @@ pub(crate) fn declare(types: &mut Declarations) {
         .add::<super::conflicts::Conflicts>()
         .add::<super::conflicts::ConflictFile>()
         .add::<super::search::Removed>()
-        .add::<super::drafts::Revert>();
+        .add::<super::drafts::Revert>()
+        .add::<nit_ai::learned::Learned>();
 }

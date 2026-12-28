@@ -33,9 +33,8 @@ sha2.workspace = true
 base64 = "0.22"
 xxhash-rust.workspace = true
 memchr.workspace = true
-# The working tree's file events (`watch.rs`): the versions fff-search and ast-grep already
-# build into nit, so nothing new is compiled in. Before rc.6 starting a watch could hang on
-# macOS; from rc.9 on fff-search doesn't build.
+# The working tree's file events (`watch.rs`): notify 9 is the version fff-search 0.12 already
+# builds into nit, so nothing new is compiled in.
 gix.workspace = true
 anyhow.workspace = true
 futures-util.workspace = true
@@ -43,6 +42,9 @@ mime_guess.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 async-trait.workspace = true
+# Watching config.toml for changes made elsewhere (`server/settings.rs`); the version
+# fff-search and nit-repo already build into nit.
+notify = "9.0.1"
 # Stops a security scanner's whole process group (`server/security/sarif.rs`).
 rustix.workspace = true
 # Hands a request to the review it names (`daemon.rs`).
@@ -53,6 +55,7 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 # nit. Each crate with only the classes used.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std", "block2", "objc2-core-foundation", "NSData", "NSDictionary", "NSError", "NSFileHandle",
@@ -76,6 +79,7 @@ nit-app = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 # The page's TypeScript for the server's own answers (`server/typescript.rs`).
 nit-agents = { workspace = true, features = ["testing"] }
+nit-ai = { workspace = true, features = ["testing"] }
 nit-repo = { workspace = true, features = ["testing"] }
 nit-code = { workspace = true, features = ["testing"] }
 nit-plugins = { workspace = true, features = ["testing"] }

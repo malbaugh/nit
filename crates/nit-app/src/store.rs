@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
-use crate::types::{AgentRun, AskThread, Draft, Proposal, Side};
+use crate::types::{AgentRun, AskThread, DismissReason, Draft, Proposal, Side};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -48,13 +48,46 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_default(PathBuf::from)
 }
 
-/// How many dismissed proposals nit remembers for one repository: the newest.
-const DISMISSALS_KEPT: usize = 200;
+/// How many outcomes of proposals nit remembers for one repository: the newest.
+const OUTCOMES_KEPT: usize = 500;
 
-/// A proposed comment the reviewer dismissed, by the kind of finding it was: what later
-/// co-reviews of the repository raise less of.
+/// What the reviewer did with a proposed comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// Taken as it was written.
+    Accepted,
+    /// Taken, with its words changed.
+    Edited,
+    /// Dismissed, and why when the reviewer said.
+    Dismissed(Option<DismissReason>),
+}
+
+impl Fate {
+    /// As the store keeps it: the fate, and the reason of a dismissal.
+    fn words(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::Accepted => ("accepted", None),
+            Self::Edited => ("edited", None),
+            Self::Dismissed(reason) => ("dismissed", reason.map(DismissReason::word)),
+        }
+    }
+
+    fn from_words(fate: &str, reason: Option<&str>) -> Self {
+        match fate {
+            "accepted" => Self::Accepted,
+            "edited" => Self::Edited,
+            _ => Self::Dismissed(reason.and_then(DismissReason::named)),
+        }
+    }
+}
+
+/// What became of one proposed comment, by the kind of finding it was: what later co-reviews of
+/// the repository learn from. A proposal has one outcome, its latest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Dismissal {
+pub struct Outcome {
+    /// The draft the proposal was.
+    pub draft: String,
+    pub fate: Fate,
     /// The body's label: `blocking`, `issue`, `suggestion`, `question` or `nit`.
     pub label: String,
     /// The proposal's severity: `important` or `nit`.
@@ -101,6 +134,26 @@ fn write_ahead(db: &Connection) -> rusqlite::Result<()> {
     }
 }
 
+/// What nit before outcomes remembered, dismissals alone, moved into `outcome` as dismissals with
+/// no reason. At every open, so the rows an older nit still running writes move too; in one
+/// transaction, so two nits opening at once don't move them twice.
+fn move_dismissals(db: &mut Connection) -> rusqlite::Result<()> {
+    let any: bool = db.query_row("select exists (select 1 from dismissal)", [], |row| {
+        row.get(0)
+    })?;
+    if !any {
+        return Ok(());
+    }
+    let moving = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    moving.execute_batch(
+        "insert into outcome (draft, repo, fate, reason, label, severity, gist, file_kind, at)
+           select 'dismissal-' || lower(hex(randomblob(8))), repo, 'dismissed', null, label, severity, gist, file_kind, at
+           from dismissal;
+         delete from dismissal;",
+    )?;
+    moving.commit()
+}
+
 impl Store {
     /// # Errors
     /// When the data folder or the database cannot be opened.
@@ -111,10 +164,14 @@ impl Store {
     /// # Errors
     /// When the database cannot be opened or migrated.
     pub fn at(file: &std::path::Path, review: &str) -> Result<Self, StoreError> {
-        let db = Connection::open(file)?;
+        let mut db = Connection::open(file)?;
         db.pragma_update(None, "busy_timeout", BUSY)?;
         write_ahead(&db)?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        // A small database read often: map it rather than copy pages per read, and keep temporary
+        // tables off the disk. Neither changes what is written.
+        let _ = db.pragma_update(None, "mmap_size", 64 * 1024 * 1024i64);
+        let _ = db.pragma_update(None, "temp_store", 2i64);
         db.execute_batch(
             "create table if not exists draft (
                 id text primary key,
@@ -145,6 +202,18 @@ impl Store {
                 primary key (review, id)
             );
             create table if not exists agent_run (review text primary key, value text not null);
+            create table if not exists outcome (
+                draft text primary key,
+                repo text not null,
+                fate text not null,
+                reason text,
+                label text not null,
+                severity text not null,
+                gist text not null,
+                file_kind text not null,
+                at integer not null
+            );
+            create index if not exists outcome_repo on outcome (repo, at);
             create table if not exists dismissal (
                 repo text not null,
                 label text not null,
@@ -178,6 +247,7 @@ impl Store {
                 }
             }
         }
+        move_dismissals(&mut db)?;
         Ok(Self {
             db: Mutex::new(db),
             review: review.to_owned(),
@@ -201,7 +271,12 @@ impl Store {
              where proposal is null and (trim(body) != '' or suggestion is not null)
              group by review",
         )?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = statement.query_map([], |row| {
+            let count: i64 = row.get(1)?;
+            let count = usize::try_from(count)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, count))?;
+            Ok((row.get(0)?, count))
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -457,55 +532,119 @@ impl Store {
         Ok(())
     }
 
-    /// Remembers a dismissed proposal for the repository `repo`, keeping its newest
-    /// [`DISMISSALS_KEPT`].
+    /// Remembers what became of a proposal in the repository `repo`, in place of what was
+    /// remembered of it before, keeping the repository's newest [`OUTCOMES_KEPT`].
     ///
     /// # Errors
     /// On a database error.
-    pub fn remember_dismissal(&self, repo: &str, d: &Dismissal) -> Result<(), StoreError> {
+    pub fn record_outcome(&self, repo: &str, o: &Outcome) -> Result<(), StoreError> {
+        let (fate, reason) = o.fate.words();
         let db = self.db();
         db.execute(
-            "insert into dismissal (repo, label, severity, gist, file_kind, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![repo, d.label, d.severity, d.gist, d.file_kind, d.at],
+            "insert into outcome (draft, repo, fate, reason, label, severity, gist, file_kind, at)
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             on conflict (draft) do update set repo = excluded.repo, fate = excluded.fate,
+               reason = excluded.reason, label = excluded.label, severity = excluded.severity,
+               gist = excluded.gist, file_kind = excluded.file_kind, at = excluded.at",
+            params![
+                o.draft,
+                repo,
+                fate,
+                reason,
+                o.label,
+                o.severity,
+                o.gist,
+                o.file_kind,
+                o.at
+            ],
         )?;
         db.execute(
-            "delete from dismissal where repo = ?1 and rowid not in
-               (select rowid from dismissal where repo = ?1 order by at desc, rowid desc limit ?2)",
-            params![repo, DISMISSALS_KEPT],
+            "delete from outcome where repo = ?1 and rowid not in
+               (select rowid from outcome where repo = ?1 order by at desc, rowid desc limit ?2)",
+            params![repo, i64::try_from(OUTCOMES_KEPT).unwrap_or(0)],
         )?;
         Ok(())
     }
 
-    /// The repository's remembered dismissals, newest first.
+    /// Forgets what became of the proposal `draft`: it waits for the reviewer again.
     ///
     /// # Errors
     /// On a database error.
-    pub fn dismissals(&self, repo: &str) -> Result<Vec<Dismissal>, StoreError> {
+    pub fn forget_outcome(&self, draft: &str) -> Result<(), StoreError> {
+        self.db()
+            .execute("delete from outcome where draft = ?1", [draft])?;
+        Ok(())
+    }
+
+    /// The repository's remembered outcomes, newest first.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn outcomes(&self, repo: &str) -> Result<Vec<Outcome>, StoreError> {
         let db = self.db();
         let mut query = db.prepare_cached(
-            "select label, severity, gist, file_kind, at from dismissal
+            "select draft, fate, reason, label, severity, gist, file_kind, at from outcome
              where repo = ?1 order by at desc, rowid desc",
         )?;
         let rows = query.query_map([repo], |row| {
-            Ok(Dismissal {
-                label: row.get(0)?,
-                severity: row.get(1)?,
-                gist: row.get(2)?,
-                file_kind: row.get(3)?,
-                at: row.get(4)?,
+            let fate: String = row.get(1)?;
+            let reason: Option<String> = row.get(2)?;
+            Ok(Outcome {
+                draft: row.get(0)?,
+                fate: Fate::from_words(&fate, reason.as_deref()),
+                label: row.get(3)?,
+                severity: row.get(4)?,
+                gist: row.get(5)?,
+                file_kind: row.get(6)?,
+                at: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Forgets every dismissal remembered for the repository.
+    /// Forgets every outcome remembered for the repository.
     ///
     /// # Errors
     /// On a database error.
-    pub fn forget_dismissals(&self, repo: &str) -> Result<(), StoreError> {
+    pub fn forget_outcomes(&self, repo: &str) -> Result<(), StoreError> {
         self.db()
-            .execute("delete from dismissal where repo = ?1", [repo])?;
+            .execute("delete from outcome where repo = ?1", [repo])?;
         Ok(())
+    }
+
+    /// Forgets the repository's dismissals of one group of findings. What was accepted stays:
+    /// it is what says findings like them are wanted.
+    ///
+    /// # Errors
+    /// On a database error.
+    pub fn forget_dismissals(&self, repo: &str, group: &FindingGroup) -> Result<(), StoreError> {
+        self.db().execute(
+            "delete from outcome where repo = ?1 and fate = 'dismissed'
+               and label = ?2 and severity = ?3 and file_kind = ?4",
+            params![repo, group.label, group.severity, group.file_kind],
+        )?;
+        Ok(())
+    }
+}
+
+/// The findings co-review learns about together: of one label and severity, in one kind of file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(any(test, feature = "testing"), derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FindingGroup {
+    pub label: String,
+    pub severity: String,
+    pub file_kind: String,
+}
+
+impl Outcome {
+    #[must_use]
+    pub fn group(&self) -> FindingGroup {
+        FindingGroup {
+            label: self.label.clone(),
+            severity: self.severity.clone(),
+            file_kind: self.file_kind.clone(),
+        }
     }
 }
 
@@ -639,7 +778,8 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         let count = |sql: &str, review: &str| -> usize {
-            raw.query_row(sql, [review], |r| r.get(0)).unwrap()
+            let found: i64 = raw.query_row(sql, [review], |r| r.get(0)).unwrap();
+            usize::try_from(found).unwrap_or(0)
         };
         for review in &reviews {
             let store = Store::at(&file, review).unwrap();
@@ -731,36 +871,112 @@ mod tests {
         assert_eq!(s.viewed().unwrap().len(), 0);
     }
 
-    #[test]
-    fn dismissals_are_per_repository_newest_first_and_only_the_last_200() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("nit.db");
-        let s = Store::at(&file, "p:a").unwrap();
-        let other = Store::at(&file, "p:b").unwrap();
-        let one = |at: i64| Dismissal {
+    fn outcome(draft: &str, fate: Fate, at: i64) -> Outcome {
+        Outcome {
+            draft: draft.into(),
+            fate,
             label: "nit".into(),
             severity: "nit".into(),
             gist: format!("gist {at}"),
             file_kind: ".ts".into(),
             at,
-        };
-        for at in 0..210 {
-            s.remember_dismissal("repo", &one(at)).unwrap();
         }
-        other.remember_dismissal("elsewhere", &one(1)).unwrap();
+    }
 
-        let kept = s.dismissals("repo").unwrap();
-        assert_eq!(kept.len(), DISMISSALS_KEPT);
-        assert_eq!(kept[0], one(209));
+    #[test]
+    fn outcomes_are_per_repository_newest_first_and_only_the_last_500() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("nit.db");
+        let s = Store::at(&file, "p:a").unwrap();
+        let other = Store::at(&file, "p:b").unwrap();
+        let dismissed = Fate::Dismissed(None);
+        for at in 0..510 {
+            s.record_outcome("repo", &outcome(&format!("d{at}"), dismissed, at))
+                .unwrap();
+        }
+        other
+            .record_outcome("elsewhere", &outcome("e", Fate::Accepted, 1))
+            .unwrap();
+
+        let kept = s.outcomes("repo").unwrap();
+        assert_eq!(kept.len(), OUTCOMES_KEPT);
+        assert_eq!(kept[0], outcome("d509", dismissed, 509));
         assert_eq!(kept.last().unwrap().at, 10, "the oldest go first");
-        assert_eq!(s.dismissals("elsewhere").unwrap(), [one(1)]);
-
-        s.forget_dismissals("repo").unwrap();
-        assert_eq!(s.dismissals("repo").unwrap(), []);
         assert_eq!(
-            s.dismissals("elsewhere").unwrap().len(),
+            s.outcomes("elsewhere").unwrap(),
+            [outcome("e", Fate::Accepted, 1)]
+        );
+
+        s.forget_outcomes("repo").unwrap();
+        assert_eq!(s.outcomes("repo").unwrap(), []);
+        assert_eq!(
+            s.outcomes("elsewhere").unwrap().len(),
             1,
             "another repository's stay"
         );
+    }
+
+    #[test]
+    fn a_proposal_has_one_outcome_its_latest_and_can_wait_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::at(&dir.path().join("nit.db"), "p:a").unwrap();
+        s.record_outcome("repo", &outcome("d", Fate::Dismissed(None), 1))
+            .unwrap();
+        let wrong = Fate::Dismissed(Some(DismissReason::Wrong));
+        s.record_outcome("repo", &outcome("d", wrong, 2)).unwrap();
+        assert_eq!(s.outcomes("repo").unwrap(), [outcome("d", wrong, 2)]);
+        s.forget_outcome("d").unwrap();
+        assert_eq!(s.outcomes("repo").unwrap(), []);
+    }
+
+    #[test]
+    fn forgetting_a_group_forgets_its_dismissals_and_keeps_what_was_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::at(&dir.path().join("nit.db"), "p:a").unwrap();
+        s.record_outcome("repo", &outcome("a", Fate::Dismissed(None), 1))
+            .unwrap();
+        s.record_outcome("repo", &outcome("b", Fate::Accepted, 2))
+            .unwrap();
+        let elsewhere = Outcome {
+            file_kind: ".rs".into(),
+            ..outcome("c", Fate::Dismissed(None), 3)
+        };
+        s.record_outcome("repo", &elsewhere).unwrap();
+        s.forget_dismissals("repo", &outcome("a", Fate::Accepted, 0).group())
+            .unwrap();
+        assert_eq!(
+            s.outcomes("repo").unwrap(),
+            [elsewhere, outcome("b", Fate::Accepted, 2)]
+        );
+    }
+
+    /// The dismissals an older nit remembered become outcomes, at every open: one still running
+    /// may write more.
+    #[test]
+    fn an_older_nits_dismissals_move_into_outcomes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("nit.db");
+        drop(Store::at(&file, "p:a").unwrap());
+        let older = Connection::open(&file).unwrap();
+        older
+            .execute(
+                "insert into dismissal (repo, label, severity, gist, file_kind, at) values ('repo', 'issue', 'important', 'It breaks.', '.tsx', 4)",
+                [],
+            )
+            .unwrap();
+        let s = Store::at(&file, "p:a").unwrap();
+        let moved = s.outcomes("repo").unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].fate, Fate::Dismissed(None));
+        assert_eq!(
+            (moved[0].label.as_str(), moved[0].gist.as_str(), moved[0].at),
+            ("issue", "It breaks.", 4)
+        );
+        let left: i64 = older
+            .query_row("select count(*) from dismissal", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+        drop(Store::at(&file, "p:a").unwrap());
+        assert_eq!(s.outcomes("repo").unwrap().len(), 1, "moved once");
     }
 }

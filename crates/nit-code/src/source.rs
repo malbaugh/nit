@@ -4,6 +4,7 @@
 //! repository at that version's tag, cloned once into nit's own folder.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::packages::{go_escaped, Ecosystem};
 
@@ -242,6 +243,74 @@ fn kept(cache: &Path, eco: Ecosystem, name: &str, version: &str) -> PathBuf {
         .join(format!("{}@{}", safe(name), safe(version)))
 }
 
+/// The most the fetched-source cache keeps, in bytes; the oldest entries go first past it.
+const MOST_CACHED: u64 = 256 * 1024 * 1024;
+/// An entry not asked for in this long is removed, whatever the total.
+const OLDEST: Duration = Duration::from_hours(60 * 24);
+
+/// The bytes under `path`, not following symlinks.
+fn size_of(path: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![path.to_owned()];
+    while let Some(at) = stack.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&at) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&at) {
+                stack.extend(entries.flatten().map(|e| e.path()));
+            }
+        } else if meta.is_file() {
+            total += meta.len();
+        }
+    }
+    total
+}
+
+/// Removes fetched sources past the cache's size or age, least recently asked first.
+fn prune(cache: &Path) {
+    prune_with(cache, MOST_CACHED, OLDEST);
+}
+
+fn prune_with(cache: &Path, most: u64, oldest: Duration) {
+    let now = SystemTime::now();
+    let mut entries: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    let Ok(ecos) = std::fs::read_dir(cache) else {
+        return;
+    };
+    for eco in ecos.flatten() {
+        if !eco.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(dirs) = std::fs::read_dir(eco.path()) else {
+            continue;
+        };
+        for dir in dirs.flatten() {
+            if !dir.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let marker = dir.path().join(".nit-fetched");
+            let touched = std::fs::metadata(&marker)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            entries.push((touched, size_of(&dir.path()), dir.path()));
+        }
+    }
+    let mut total: u64 = entries.iter().map(|(_, bytes, _)| *bytes).sum();
+    entries.sort_by_key(|(touched, _, _)| *touched);
+    for (touched, bytes, path) in entries {
+        let stale = now.duration_since(touched).unwrap_or_default() > oldest;
+        if !stale && total <= most {
+            break;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+        total = total.saturating_sub(bytes);
+    }
+}
+
 /// The package's repository at `version`'s tag, cloned shallow into `cache` (once: a second ask
 /// finds it there). The default branch, said so, when no tag is found.
 ///
@@ -263,8 +332,14 @@ pub async fn fetch(
         fetched: true,
         note,
     };
-    if dir.join(".nit-fetched").exists() {
-        let note = read(&dir.join(".nit-fetched")).filter(|n| !n.trim().is_empty());
+    let marker = dir.join(".nit-fetched");
+    if marker.exists() {
+        let raw = read(&marker);
+        let note = raw.clone().filter(|n| !n.trim().is_empty());
+        // Asking for it again makes it the newest entry for the cache's prune.
+        if let Some(raw) = raw {
+            let _ = tokio::fs::write(&marker, raw).await;
+        }
         return Ok(located(note));
     }
     let parent = dir.parent().ok_or("no folder for it")?;
@@ -301,7 +376,10 @@ pub async fn fetch(
             "{repo} has no tag for {version}: this is its default branch, which may be newer."
         ));
     }
-    let _ = tokio::fs::write(dir.join(".nit-fetched"), note.as_deref().unwrap_or("")).await;
+    let _ = tokio::fs::write(&marker, note.as_deref().unwrap_or("")).await;
+    // Clones are large and rare: keeping the cache bounded costs one walk after a fetch.
+    let cached = cache.to_owned();
+    let _ = tokio::task::spawn_blocking(move || prune(&cached)).await;
     Ok(located(note))
 }
 
@@ -513,5 +591,35 @@ mod tests {
             kept(Path::new("/c"), Ecosystem::Npm, "@a/b", "1.0.0"),
             Path::new("/c/npm/@a+b@1.0.0")
         );
+    }
+
+    #[test]
+    fn fetched_sources_past_the_cache_age_or_size_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path();
+        let make = |name: &str, body: &str, age: Duration| {
+            let at = kept(cache, Ecosystem::Npm, name, "1.0.0");
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("index.js"), body).unwrap();
+            let marker = at.join(".nit-fetched");
+            std::fs::write(&marker, "").unwrap();
+            let then = SystemTime::now() - age;
+            let file = std::fs::File::options().write(true).open(&marker).unwrap();
+            file.set_modified(then).unwrap();
+            at
+        };
+        let stale = make("stale", "x", Duration::from_hours(24 * 100));
+        let newest = make("newest", "12345", Duration::ZERO);
+        let older = make("older", "12345", Duration::from_secs(60));
+        prune_with(cache, u64::MAX, OLDEST);
+        assert!(
+            !stale.exists(),
+            "an entry no one asked for in 100 days goes"
+        );
+        assert!(newest.exists() && older.exists());
+        // A total limit drops the least recently asked first.
+        prune_with(cache, 8, OLDEST);
+        assert!(!older.exists());
+        assert!(newest.exists());
     }
 }

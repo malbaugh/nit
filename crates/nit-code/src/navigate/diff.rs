@@ -1,6 +1,8 @@
 //! The diff as the page reads it: its files, the lines it changed, token diffs and noise.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+
+use ahash::AHashMap as HashMap;
 use std::sync::Arc;
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
@@ -40,8 +42,8 @@ pub(super) struct DiffInfo {
 
 /// The most highlighted ranges the token diffs kept for one patch hold, and the most places
 /// kept of the language servers' answers.
-pub(super) const MOST_KEPT_SPANS: u64 = 2_000_000;
-pub(super) const MOST_KEPT_PLACES: u64 = 200_000;
+pub(super) const MOST_KEPT_SPANS: u64 = 500_000;
+pub(super) const MOST_KEPT_PLACES: u64 = 100_000;
 
 /// A patch being read, or read: the reading every ask for it shares.
 #[derive(Clone)]

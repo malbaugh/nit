@@ -112,6 +112,8 @@ pub struct Lsp {
     state: Arc<tokio::sync::Mutex<State>>,
     /// The server program's version, asked once.
     version: tokio::sync::OnceCell<Option<String>>,
+    /// When a question last needed this server.
+    last_used: Mutex<Instant>,
 }
 
 /// What a language server is doing, as [`Lsp::status`] reports it.
@@ -211,7 +213,33 @@ impl Lsp {
             head: Arc::new(|root| Box::pin(head(root))),
             state: Arc::default(),
             version: tokio::sync::OnceCell::new(),
+            last_used: Mutex::new(Instant::now()),
         }
+    }
+
+    /// Records that a question needed this server just now.
+    fn touch(&self) {
+        *lock(&self.last_used) = Instant::now();
+    }
+
+    /// How long since a question last needed this server.
+    #[must_use]
+    pub fn idle_for(&self) -> Duration {
+        lock(&self.last_used).elapsed()
+    }
+
+    /// Stops a running or starting server that no question has needed for `after`. Returns whether
+    /// it stopped one; the next question starts it again.
+    pub async fn stop_if_idle(&self, after: Duration) -> bool {
+        if self.idle_for() < after {
+            return false;
+        }
+        let mut state = self.state.lock().await;
+        if state.running.is_none() && state.starting.is_none() {
+            return false;
+        }
+        *state = State::default();
+        true
     }
 
     /// Reads the checked-out commit with `head` instead of starting git for it.
@@ -343,6 +371,7 @@ impl Lsp {
     /// The running server, starting it (or again, after a crash or a new checkout) as needed.
     /// The start runs in the background; this waits for it only up to `within`.
     async fn server(&self, within: Duration) -> Result<Arc<Running>, Unanswered> {
+        self.touch();
         // Outside the lock: git takes a while to start, and a status waits for no question.
         let head = (self.head)(self.root.clone()).await;
         let next = self.next(&mut *self.state.lock().await, &head)?;

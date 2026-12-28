@@ -292,6 +292,15 @@ export type FilePeople = {
 };
 
 /**
+ * The findings co-review learns about together: of one label and severity, in one kind of file.
+ */
+export type FindingGroup = {
+  label: string;
+  severity: string;
+  fileKind: string;
+};
+
+/**
  * Who found a place: a language server, or nit's own reading.
  */
 export type FoundBy = "lsp" | "tree-sitter";
@@ -532,6 +541,53 @@ export type LanguageServersSaved = { saved: boolean };
 export type Launchpad = {
   reviews: Array<RecentReview>;
   version: string;
+};
+
+/**
+ * What co-review has learned in a repository, for Settings to show and the co-review prompt
+ * to carry.
+ */
+export type Learned = {
+  /**
+   * The groups of findings the reviewer dismissed, the ones co-review is told about first.
+   */
+  groups: Array<LearnedGroup>;
+  /**
+   * Exactly what the co-review prompt carries: empty when it is told nothing.
+   */
+  prompt: string;
+  /**
+   * How many proposals were dismissed, of those that count.
+   */
+  dismissed: number;
+  /**
+   * What became of the proposals of the last 30 days.
+   */
+  recent: RecentOutcomes;
+};
+
+/**
+ * One group of findings the reviewer dismissed.
+ */
+export type LearnedGroup = {
+  group: FindingGroup;
+  /**
+   * The group in a sentence: what it is, what became of it, and what it said.
+   */
+  text: string;
+  /**
+   * Whether co-review is told about it: it has the evidence it needs.
+   */
+  told: boolean;
+  /**
+   * Dismissed, other than as already handled; and of those, as wrong.
+   */
+  dismissed: number;
+  wrong: number;
+  /**
+   * Accepted, as written or edited.
+   */
+  accepted: number;
 };
 
 /**
@@ -788,6 +844,17 @@ export type ReadProgress = {
   viewed: number;
   lines: number;
   linesViewed: number;
+};
+
+/**
+ * What became of a repository's proposals of late: taken as written, edited, or dismissed, and
+ * of those, as wrong.
+ */
+export type RecentOutcomes = {
+  accepted: number;
+  edited: number;
+  dismissed: number;
+  wrong: number;
 };
 
 /**

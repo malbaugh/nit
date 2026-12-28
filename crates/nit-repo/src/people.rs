@@ -6,7 +6,9 @@
 //! shown ([`file_experts`]), and once for the whole review in a single `git log`
 //! ([`suggest`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+use ahash::AHashMap as HashMap;
 use std::path::Path;
 use std::time::Duration;
 

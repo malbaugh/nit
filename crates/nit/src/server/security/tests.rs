@@ -273,6 +273,43 @@ fn a_scanner_on_the_path_runs_one_that_isnt_is_missing_with_its_install_and_one_
     assert!(none.iter().all(|p| p.run.source != ScannerSource::Github));
 }
 
+#[tokio::test]
+async fn only_a_scanner_that_isnt_installed_is_told_how_to_install_it_scanning_done_or_failed() {
+    let mut security = Security::default();
+    security.grype.on = false;
+    let planned = plans(&security, &[], Path::new("/r"), only(&["trivy"]));
+    let said = |id: &str| {
+        let run = &planned.iter().find(|p| p.run.id == id).unwrap().run;
+        (run.state, run.link.is_some())
+    };
+    assert_eq!(said("trivy"), (ScannerState::Running, false));
+    assert_eq!(said("semgrep"), (ScannerState::Missing, true));
+    assert_eq!(said("grype"), (ScannerState::Off, false));
+
+    // Trivy's run as it ends, done or failed, starts from the one that ran.
+    let dir = tempfile::tempdir().unwrap();
+    let trivy = planned.iter().find(|p| p.run.id == "trivy").unwrap();
+    let ends: [(&str, &'static [i32], ScannerState); 2] = [
+        ("exit 0", &[0], ScannerState::Done),
+        ("exit 3", &[], ScannerState::Failed),
+    ];
+    for (script, nothing_to_scan, state) in ends {
+        let p = Plan {
+            run: trivy.run.clone(),
+            command: sh(script),
+            nothing_to_scan,
+            database: trivy.database,
+        };
+        let Outcome::Ran(runs) =
+            run_scanner(&p, dir.path(), &changed(&[]), (SecurityLevel::Low, false)).await
+        else {
+            panic!("a scanner of nit's ran");
+        };
+        let run = &runs[0].0;
+        assert_eq!((run.state, &run.link, &run.fix), (state, &None, &None));
+    }
+}
+
 #[test]
 fn a_plugins_scanner_runs_its_own_command_or_is_missing_saying_which_program() {
     let theirs = [

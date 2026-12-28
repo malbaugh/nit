@@ -38,6 +38,11 @@ pub struct Check {
 static CHECKS: LazyLock<moka::future::Cache<(PathBuf, String, String), Arc<Check>>> =
     LazyLock::new(|| moka::future::Cache::new(16));
 
+/// Drops the merge checks kept in memory, for memory pressure.
+pub fn clear_cache() {
+    CHECKS.invalidate_all();
+}
+
 /// How `base` stands against HEAD, whose merge base with it is `merge_base`.
 pub async fn check(root: &Path, base: &str, merge_base: &str) -> Arc<Check> {
     let commit = |name: &str| format!("{name}^{{commit}}");

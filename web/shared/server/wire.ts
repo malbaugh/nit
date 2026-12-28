@@ -232,6 +232,12 @@ export type Covered = {
   note: string;
 };
 
+/**
+ * Why the reviewer dismissed a finding. Only `Wrong` says co-review was mistaken; `Handled`
+ * says nothing about it at all.
+ */
+export type DismissReason = "wrong" | "noise" | "handled";
+
 export type Draft = {
   id: string;
   path: string;
@@ -783,6 +789,10 @@ export type Proposal = {
    * GitHub: never posted, and there to come back to.
    */
   dismissed?: boolean;
+  /**
+   * Why the reviewer dismissed it, when they said.
+   */
+  reason?: DismissReason;
 };
 
 /**

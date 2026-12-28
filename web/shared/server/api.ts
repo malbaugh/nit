@@ -32,12 +32,14 @@ import type {
   Definitions,
   FileOwners,
   FilePeople,
+  FindingGroup,
   Hover,
   IntelStatus,
   Introduced,
   KnownAgent,
   LanguageServers,
   Launchpad,
+  Learned,
   LicenseStatus,
   MergeCheck,
   Models,
@@ -358,9 +360,11 @@ export const api = {
   ask: (b: { path: string; side: Side; start: number; end: number; question: string; followUp?: string | null }) =>
     start("/api/ask", b, JobStarted),
   job: () => ask<{ job: Job | null }>("/api/agent/job"),
-  /** What co-review has learned from the proposals dismissed in this repository: a summary, and how many. */
-  learned: (review?: string | null) => request<{ lines: string[]; count: number }>("GET", `${at(review)}/api/learned`),
-  clearLearned: (review?: string | null) => request<{ ok: true }>("DELETE", `${at(review)}/api/learned`),
+  /** What co-review has learned from what you did with its proposals in this repository. */
+  learned: (review?: string | null) => request<Learned>("GET", `${at(review)}/api/learned`),
+  /** Forgets what co-review learned: the dismissals of one group of findings, or everything. */
+  forgetLearned: (review?: string | null, group: FindingGroup | null = null) =>
+    request<{ ok: true }>("DELETE", `${at(review)}/api/learned`, { group }),
   asks: () => ask<AskThread[]>("/api/asks"),
   deleteAsk: (id: string) => call<{ ok: true }>("DELETE", `/api/asks/${encodeURIComponent(id)}`),
   auth: () => call<AuthStatus>("GET", "/api/auth"),

@@ -4,6 +4,7 @@
 //! lines to change a few, and these are the few.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use imara_diff::{Algorithm, BasicLineDiffPrinter, Diff, InternedInput, UnifiedDiffConfig};
 use nit_app::types::Side;
@@ -14,6 +15,10 @@ use super::Navigator;
 
 /// The most lines of difference shown for one definition; past them, `cut` says how many more.
 const MOST_LINES: usize = 120;
+
+/// A unified diff's hunk header: `@@ -old,lines +new,lines @@`.
+static HUNK: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| regex::Regex::new(r"^@@ -(\d+),(\d+) \+(\d+),(\d+) @@").ok());
 
 /// A definition's lines, `first` and `last` 1-based.
 fn lines(source: &str, symbol: &Symbol) -> String {
@@ -37,11 +42,11 @@ fn unified(before: &str, after: &str, at: (u32, u32)) -> (String, usize) {
     let text = diff
         .unified_diff(&BasicLineDiffPrinter(&input.interner), config, &input)
         .to_string();
-    let header = regex::Regex::new(r"^@@ -(\d+),(\d+) \+(\d+),(\d+) @@").ok();
+    let header = HUNK.as_ref();
     let mut out = String::new();
     let all: Vec<&str> = text.lines().collect();
     for line in all.iter().take(MOST_LINES) {
-        let moved = header.as_ref().and_then(|h| h.captures(line)).map(|c| {
+        let moved = header.and_then(|h| h.captures(line)).map(|c| {
             let n = |i: usize| c[i].parse::<u32>().unwrap_or(0);
             format!(
                 "@@ -{},{} +{},{} @@",

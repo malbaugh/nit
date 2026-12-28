@@ -14,6 +14,7 @@ testing = ["dep:ts-rs", "nit-app/testing", "nit-repo/testing"]
 
 [dependencies]
 ts-rs = { workspace = true, optional = true }
+ahash.workspace = true
 xxhash-rust.workspace = true
 nit-app.workspace = true
 nit-core.workspace = true

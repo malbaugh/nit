@@ -9,7 +9,7 @@ import type { Kept } from "~/shared/lib/storage";
 import { basename, counted, roundFrom } from "~/shared/lib/words";
 import { reasonOf } from "~/shared/server/answers";
 import type { api } from "~/shared/server/api";
-import type { Draft } from "~/shared/server/wire";
+import type { DismissReason, Draft } from "~/shared/server/wire";
 import type { INotificationService } from "~/shared/services/notification-service";
 import { createServiceId, type IStore } from "~/shared/state/service";
 import { type State, threadOf } from "~/shared/state/state";
@@ -75,6 +75,8 @@ export interface IDraftsService {
    * thread: there to read again and to bring back, never posted.
    */
   dismissFinding(id: string): void;
+  /** Says why a finding was dismissed, or takes that back with null: co-review learns from it. */
+  sayWhyDismissed(id: string, reason: DismissReason | null): void;
   restoreFinding(id: string): void;
   /** The next or previous finding that waits for your answer, what matters most first. */
   focusAdjacentFinding(direction: 1 | -1): void;
@@ -321,10 +323,19 @@ export class DraftsService extends Disposable implements IDraftsService {
     this._notifications.info("Finding dismissed", () => this.restoreFinding(id));
   }
 
+  sayWhyDismissed(id: string, reason: DismissReason | null) {
+    const draft = this._find(id);
+    if (!draft?.proposal?.dismissed) return;
+    const { reason: _, ...proposal } = draft.proposal;
+    this.replaceDraft({ ...draft, proposal: reason ? { ...proposal, reason } : proposal });
+  }
+
   restoreFinding(id: string) {
     const draft = this._find(id);
     if (!draft?.proposal?.dismissed) return;
-    this.replaceDraft({ ...draft, proposal: { ...draft.proposal, dismissed: false } });
+    // Waiting again, it was dismissed for no reason.
+    const { reason: _, ...proposal } = draft.proposal;
+    this.replaceDraft({ ...draft, proposal: { ...proposal, dismissed: false } });
     this._show(draft);
   }
 

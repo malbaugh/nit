@@ -2,7 +2,9 @@
 //! the untracked files. git lists the files and pairs renames ([`crate::listing`]), nit writes
 //! each file's part from git's objects ([`crate::patch`]), and git writes what nit can't.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+use ahash::AHashMap as HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -307,7 +309,7 @@ impl LastRows {
 /// opened, and keeps the few used last.
 const LISTS_KEPT: usize = 8;
 /// And at most this much of them, about two lists of 13,000 files.
-const LISTS_BYTES: usize = 64 * 1024 * 1024;
+const LISTS_BYTES: usize = 16 * 1024 * 1024;
 
 /// Read and kept in whole: the lock is held to find or put an `Arc`, never to read or weigh one.
 static LAST: LazyLock<Mutex<Recent<PathBuf, Arc<LastRows>>>> =
@@ -328,6 +330,12 @@ static COMMITTED: LazyLock<moka::future::Cache<(PathBuf, String), Arc<Listings>>
             })
             .build()
     });
+
+/// Drops the lists and last-read rows kept in memory, for memory pressure.
+pub fn clear_cache() {
+    lock(&LAST).clear();
+    COMMITTED.invalidate_all();
+}
 
 /// The start of each file the last list of `root` read.
 pub(crate) fn starts(root: &Path) -> Option<Arc<Starts>> {

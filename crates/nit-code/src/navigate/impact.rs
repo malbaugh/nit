@@ -4,10 +4,12 @@
 //! What syntax can't tell apart stays in: two types' methods with one name share their uses,
 //! and the answer says so.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+use ahash::AHashMap as HashMap;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use futures_util::StreamExt;
 use nit_core::{is_member, Lang, Reference, Symbol, Words, Written};
@@ -31,13 +33,20 @@ const MOST_PLACES: usize = 12;
 /// The most of a base's changed files read for what a merge breaks.
 const MOST_FILES: usize = 300;
 
+/// The declaration pattern of each SQL object name asked about, kept so a name met again is not
+/// compiled again.
+static SQL_DECLARES: LazyLock<moka::sync::Cache<String, Option<regex::Regex>>> =
+    LazyLock::new(|| moka::sync::Cache::new(256));
+
 /// A line that declares, drops, alters or grants on the SQL object `name`, rather than using it.
 fn sql_declares(name: &str) -> Option<regex::Regex> {
-    let name = regex::escape(name);
-    regex::Regex::new(&format!(
-        r#"(?i)\b(create(\s+or\s+replace)?|drop|alter|comment\s+on|(grant|revoke)\s.*\son)\s+(materialized\s+)?(function|procedure|view|table|type|trigger|policy)\s+(if\s+(not\s+)?exists\s+)?([\w"]+\.)?"?{name}\b"#
-    ))
-    .ok()
+    SQL_DECLARES.get_with(name.to_owned(), || {
+        let name = regex::escape(name);
+        regex::Regex::new(&format!(
+            r#"(?i)\b(create(\s+or\s+replace)?|drop|alter|comment\s+on|(grant|revoke)\s.*\son)\s+(materialized\s+)?(function|procedure|view|table|type|trigger|policy)\s+(if\s+(not\s+)?exists\s+)?([\w"]+\.)?"?{name}\b"#
+        ))
+        .ok()
+    })
 }
 
 /// A declaration the change touches.

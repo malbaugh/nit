@@ -308,8 +308,18 @@ test("a dismissed finding is kept and folded, the next that waits takes the focu
   store.set({ focused: "mine" });
   drafts.focusAdjacentDraft(1);
   expect(store.get().focused).toBe("nit");
+  // Why it was dismissed, said after: kept on the fold, and gone once it waits again.
+  drafts.sayWhyDismissed("bug", "wrong");
+  expect(store.get().drafts.find((d) => d.id === "bug")?.proposal?.reason).toBe("wrong");
+  drafts.sayWhyDismissed("bug", null);
+  expect(store.get().drafts.find((d) => d.id === "bug")?.proposal).not.toHaveProperty("reason");
+  drafts.sayWhyDismissed("bug", "noise");
+  drafts.sayWhyDismissed("nit", "wrong");
+  expect(store.get().drafts.find((d) => d.id === "nit")?.proposal?.reason).toBeUndefined();
   drafts.restoreFinding("bug");
-  expect(store.get().drafts.find((d) => d.id === "bug")?.proposal?.dismissed).toBe(false);
+  const restored = store.get().drafts.find((d) => d.id === "bug")?.proposal;
+  expect(restored?.dismissed).toBe(false);
+  expect(restored).not.toHaveProperty("reason");
   expect(store.get().focused).toBe("bug");
   drafts.dispose();
 });

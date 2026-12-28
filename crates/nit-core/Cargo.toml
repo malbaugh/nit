@@ -38,6 +38,7 @@ ahash.workspace = true
 imara-diff.workspace = true
 regex.workspace = true
 moka = { workspace = true, features = ["sync"] }
+memmap2.workspace = true
 
 [build-dependencies]
 cc.workspace = true

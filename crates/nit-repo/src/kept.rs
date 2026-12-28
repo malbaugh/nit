@@ -19,15 +19,23 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
-use redb::{Database, ReadableDatabase, TableDefinition};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 
 const ROWS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("rows");
 /// Each repository's checkout, by its folder.
 const CHECKOUTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("checkouts");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
-/// The file starts again past this size: about eight lists of 13,000 files.
-const MOST_BYTES: u64 = 256 * 1024 * 1024;
+/// The file starts again past this size: about four lists of 13,000 files.
+const MOST_BYTES: u64 = 128 * 1024 * 1024;
+/// redb's page cache holds what it has read; the rows are a cache themselves.
+const CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+fn create(path: &Path) -> Result<Database, redb::DatabaseError> {
+    let mut builder = redb::Builder::new();
+    builder.set_cache_size(CACHE_BYTES);
+    builder.create(path)
+}
 
 /// What waits to be written.
 #[derive(Default)]
@@ -91,13 +99,16 @@ fn hashed(key: &str) -> [u8; 16] {
 fn written_by(db: &Database, build: &str) -> bool {
     let known = || {
         let table = db.begin_read().ok()?.open_table(META).ok()?;
-        Some(table.get("build").ok()??.value() == build)
+        let value = table.get("build").ok()??;
+        Some(value.value() == build)
     };
     known().unwrap_or(false)
 }
 
 fn write(db: &Database, pending: &Pending, build: Option<&str>) -> Option<()> {
     let mut txn = db.begin_write().ok()?;
+    // A cache, not a record: what a crash loses is listed again.
+    txn.set_durability(Durability::None).ok()?;
     // The server is stopped, not closed: with the allocator's state in each commit, opening the
     // file after that is instant, where without it redb reads the whole file to repair it.
     txn.set_quick_repair(true);
@@ -121,9 +132,15 @@ fn write(db: &Database, pending: &Pending, build: Option<&str>) -> Option<()> {
 /// made: nit lists as it did without one.
 fn open(path: &Path, build: &str) -> Option<Database> {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > MOST_BYTES) {
-        let _ = std::fs::remove_file(path);
+        // Compacting keeps what was listed; only a file still too big is started over.
+        if let Ok(mut db) = create(path) {
+            let _ = db.compact(redb::CompactionMode::Maximum);
+        }
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > MOST_BYTES) {
+            let _ = std::fs::remove_file(path);
+        }
     }
-    let mut db = match Database::create(path) {
+    let mut db = match create(path) {
         // Another nit has it: that one keeps the rows.
         Err(redb::DatabaseError::DatabaseAlreadyOpen) => return None,
         opened => opened.ok(),
@@ -132,7 +149,7 @@ fn open(path: &Path, build: &str) -> Option<Database> {
         // Another build's rows, or not a file redb reads: start again.
         drop(db.take());
         let _ = std::fs::remove_file(path);
-        db = Database::create(path).ok();
+        db = create(path).ok();
         write(db.as_ref()?, &Pending::default(), Some(build))?;
     }
     db
@@ -153,6 +170,7 @@ impl Kept {
 
 /// Writes each list's rows as they come, in one commit each, off the list's way.
 fn writer(woken: &Receiver<()>) {
+    nit_app::background::set_thread_background();
     while woken.recv().is_ok() {
         while woken.try_recv().is_ok() {}
         if let Some(kept) = KEPT.get() {

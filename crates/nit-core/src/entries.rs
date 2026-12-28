@@ -133,7 +133,7 @@ fn open<'t>(
     node: Node<'t>,
     path: &str,
     source: &str,
-    todo: &mut Vec<(Node<'t>, &'static str, String)>,
+    todo: &mut Vec<(Node<'t>, &'t str, String)>,
     out: &mut Vec<Entry>,
 ) {
     if node.kind() == "catalog" {

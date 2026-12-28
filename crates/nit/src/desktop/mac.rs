@@ -186,7 +186,7 @@ pub fn ensure(exe: &Path, build: &str) -> anyhow::Result<PathBuf> {
         next.join("Contents/Resources").join(LAUNCH),
         launch(exe, |k| std::env::var(k).ok()).to_string(),
     )?;
-    std::fs::copy(exe, next.join("Contents/MacOS/nit"))?;
+    nit_app::clone::copy(exe, &next.join("Contents/MacOS/nit"))?;
     // Before signing: a file added after breaks the app's seal, and macOS then trusts it with
     // nothing it remembers, notifications or the keychain.
     std::fs::write(next.join("Contents/Resources").join(MADE_FROM), build)?;

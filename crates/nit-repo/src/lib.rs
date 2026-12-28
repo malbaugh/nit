@@ -26,3 +26,12 @@ pub mod resolve;
 pub mod review_patch;
 pub mod snapshot;
 pub mod watched;
+
+/// Drops the big result caches kept in memory (lists, merges, file texts), for memory pressure.
+pub fn clear_caches() {
+    assemble::clear_cache();
+    resolve::clear_cache();
+    git::clear_cache();
+    merge::clear_cache();
+    proposals::clear_cache();
+}

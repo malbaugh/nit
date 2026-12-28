@@ -10,7 +10,7 @@
 //! all but 10 of 11,531 files, where a closing brace lands one line apart. git's own runs are
 //! asked for histogram too ([`crate::git::PATCH`]), so every patch nit shows reads alike.
 
-use std::collections::HashMap;
+use ahash::AHashMap as HashMap;
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};

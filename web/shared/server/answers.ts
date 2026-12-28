@@ -104,6 +104,7 @@ export const ScannerRun = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   /** The way out, as a command: the install, or the scope for GitHub. */
   fix: Schema.NullOr(Schema.String),
+  /** Where the way out is: the install guide of one that's missing, or GitHub's page for its alerts. */
   link: Schema.NullOr(Schema.String),
 });
 export type ScannerRun = typeof ScannerRun.Type;

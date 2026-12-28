@@ -1,6 +1,6 @@
 //! The page's outline, definitions, references and search.
 
-use std::collections::HashMap;
+use ahash::AHashMap as HashMap;
 use std::sync::{Arc, LazyLock};
 
 use nit_core::{GrepOptions, Lang, Symbol, Words};

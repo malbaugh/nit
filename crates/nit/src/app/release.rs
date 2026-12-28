@@ -536,7 +536,7 @@ async fn unpack_beside(
     let mut next = path.as_os_str().to_owned();
     next.push(".new");
     let next = PathBuf::from(next);
-    std::fs::copy(dir.join("nit"), &next)?;
+    nit_app::clone::copy(&dir.join("nit"), &next)?;
     let mut perms = std::fs::metadata(&next)?.permissions();
     perms.set_mode(perms.mode() | 0o111);
     std::fs::set_permissions(&next, perms)?;

@@ -393,8 +393,10 @@ fn save_shared(store: &Store, body: &Value) -> ApiResult {
     ok(json!({"ok": true}))
 }
 
-/// Checks the shared settings and config.toml once a second for a change made elsewhere (another
-/// review, another nit, your editor), until the review closes.
+/// Checks the shared settings and config.toml for a change made elsewhere (another review,
+/// another nit, your editor), until the review closes. A change to config.toml wakes the review
+/// at once through the OS's file watch; the database is checked once a second while a page is
+/// visible, and every ten seconds when hidden.
 pub fn watch_settings(s: Weak<AppState>) {
     tokio::spawn(async move {
         let Some(mut version) = s.upgrade().map(|s| s.store.data_version()) else {
@@ -402,10 +404,28 @@ pub fn watch_settings(s: Weak<AppState>) {
         };
         let file = ConfigFile::shared();
         let mut read = file.generation();
+        let (said, mut changed) = tokio::sync::mpsc::unbounded_channel();
+        // Kept alive even if the file watch could not start, so `changed.recv()` just waits.
+        let _keep = said.clone();
+        let _watching = watch_config(file.path(), said);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut hidden = 0u8;
         loop {
-            tick.tick().await;
+            let woke = tokio::select! {
+                _ = tick.tick() => false,
+                event = changed.recv() => event.is_some(),
+            };
             let Some(s) = s.upgrade() else { return };
+            // A review nobody is looking at checks for outside changes far less often, unless
+            // config.toml itself changed.
+            if !woke && s.watched.visible.load(Ordering::SeqCst) == 0 {
+                hidden = hidden.wrapping_add(1);
+                if hidden < 10 {
+                    continue;
+                }
+            }
+            hidden = 0;
             file.refresh();
             let (now, now_read) = (s.store.data_version(), file.generation());
             if now_read != read {
@@ -421,6 +441,30 @@ pub fn watch_settings(s: Weak<AppState>) {
             }
         }
     });
+}
+
+/// Watches the folder holding config.toml, so an editor or another nit saving it wakes the review
+/// at once. The folder is watched rather than the file because saving replaces the file.
+fn watch_config(
+    path: &Path,
+    said: tokio::sync::mpsc::UnboundedSender<()>,
+) -> Option<notify::RecommendedWatcher> {
+    use notify::{EventKind, RecursiveMode, Watcher};
+    let folder = path.parent()?;
+    let _ = std::fs::create_dir_all(folder);
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event {
+            if matches!(
+                event.kind,
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+            ) {
+                let _ = said.send(());
+            }
+        }
+    })
+    .ok()?;
+    watcher.watch(folder, RecursiveMode::NonRecursive).ok()?;
+    Some(watcher)
 }
 
 #[cfg(test)]

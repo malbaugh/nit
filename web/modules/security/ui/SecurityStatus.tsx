@@ -23,6 +23,7 @@ import {
   summaryOf,
   verdictOf,
   verdictsSaid,
+  wayOut,
 } from "../security-service";
 import { VerdictLine } from "./SecurityNote";
 
@@ -237,8 +238,7 @@ function Scanners({ runs }: { runs: readonly ScannerRun[] }) {
 
 function ScannerLine({ run }: { run: ScannerRun }) {
   const name = run.source === "github" ? `${run.name} on GitHub` : run.name;
-  // One that ran and failed is there: installing it again isn't the way out, its error says what is.
-  const link = run.state === "done" || run.state === "failed" ? null : run.link;
+  const way = wayOut(run);
   return (
     <li className="flex min-w-0 flex-col gap-0.5 px-3 py-1">
       <span className="flex min-w-0 items-baseline justify-between gap-2 text-caption">
@@ -250,10 +250,10 @@ function ScannerLine({ run }: { run: ScannerRun }) {
       {run.error ? (
         <span className="text-caption text-pretty wrap-anywhere whitespace-pre-line text-ink-2">{run.error}</span>
       ) : null}
-      {run.fix || link ? (
+      {run.fix || way ? (
         <span className="flex min-w-0 items-center gap-2">
           {run.fix ? <code className="min-w-0 truncate font-mono text-caption text-ink-2">{run.fix}</code> : null}
-          {link ? <Link href={link}>{linkWords(run)}</Link> : null}
+          {way ? <Link href={way.href}>{way.words}</Link> : null}
         </span>
       ) : null}
     </li>
@@ -282,9 +282,6 @@ function stateWords(run: ScannerRun) {
       return "Off";
   }
 }
-
-const linkWords = (run: ScannerRun) =>
-  run.state === "disabled" ? "Turn on" : run.state === "no_access" ? "Tokens" : "Install";
 
 const Link = ({ href, children }: { href: string; children: ReactNode }) => (
   <a href={href} target="_blank" rel="noreferrer" className={`${buttonLook("ghost", "sm")} -my-0.5`}>
