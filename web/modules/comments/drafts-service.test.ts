@@ -71,10 +71,20 @@ function setUp(saveDraft: (d: Draft) => Promise<unknown>, more: Partial<DraftsAp
 
 test("a comment on an individually expanded line keeps its composer in the open file", () => {
   const { drafts, store } = setUp(async () => ({}));
-  store.set({ files: [{ name: "a.ts", isPartial: false, hunks: [] } as unknown as FileDiffMetadata] });
+  const file = { name: "a.ts", isPartial: false, hunks: [], additionLines: ["one\n", "two\n", "three\n", "four"] };
+  store.set({ files: [file as unknown as FileDiffMetadata] });
   drafts.startComment();
   expect(store.get().fullFiles.has("a.ts")).toBe(true);
-  expect(store.get().drafts[0]).toMatchObject({ id: store.get().editing, start: 3, end: 3 });
+  expect(store.get().drafts[0]).toMatchObject({ id: store.get().editing, start: 3, end: 3, anchor: ["three"] });
+});
+
+test("a partial file keeps only the selected lines through an unterminated last line", async () => {
+  const { drafts, store, review } = setUp(async () => ({}));
+  review.getSelection = () => ({ side: "additions", start: 2, end: 3 });
+  review.getFileContents = async () => ({ old: null, new: "one\ntwo\nthree" });
+  drafts.startComment();
+  await wait(10);
+  expect(store.get().drafts[0].anchor).toEqual(["two", "three"]);
 });
 
 test("a comment's edits send one save after the pause, kept in storage until the server has it", async () => {

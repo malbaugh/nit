@@ -524,11 +524,18 @@ test("reading through 2,000 files keeps only the files around you filled in with
       new: "one\ntwo\nnew\nthree\nfour\nsix\n",
     });
   await review.loadReview();
-  for (let i = 0; i < n; i++) await review.openFile(i);
+  for (let i = 0; i < n; i++) {
+    await review.openFile(i);
+    if (i % 100 === 0) await review.showWholeFile(store.get().files[i].name, true);
+  }
   await new Promise((done) => setTimeout(done, 0));
   const files = store.get().files;
   expect(files[n - 1].isPartial).toBe(false);
   expect(files.filter((f) => !f.isPartial).length).toBeLessThanOrEqual(5);
+  expect(files[100].isPartial).toBe(true);
+  await review.openFile(100);
+  expect(store.get().fullFiles.has(files[100].name)).toBe(true);
+  expect(store.get().files[100].isPartial).toBe(false);
 });
 
 test("a file left before its text is in is folded back once you move on", async () => {

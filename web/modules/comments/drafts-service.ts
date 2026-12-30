@@ -196,11 +196,23 @@ export class DraftsService extends Disposable implements IDraftsService {
     );
     if (existing) return this._state.set({ editing: existing.id, focused: existing.id });
     const draft = this._newDraft({ path: file.name, ...selection });
+    if (!file.isPartial) {
+      const lines = selection.side === "additions" ? file.additionLines : file.deletionLines;
+      draft.anchor = lines.slice(selection.start - 1, selection.end).map((line) => line.replace(/\n$/, ""));
+    }
     this._state.set((st) => ({ drafts: [...st.drafts, draft], editing: draft.id, focused: draft.id, anchor: null }));
+    if (!file.isPartial) return;
     this._review.getFileContents(file).then(
       (text) => {
         const source = (selection.side === "additions" ? text.new : text.old) ?? "";
-        const anchor = source.split("\n").slice(selection.start - 1, selection.end);
+        const anchor: string[] = [];
+        let from = 0;
+        for (let line = 1; line <= selection.end; line++) {
+          const next = source.indexOf("\n", from);
+          if (line >= selection.start) anchor.push(source.slice(from, next === -1 ? undefined : next));
+          if (next === -1) break;
+          from = next + 1;
+        }
         this._state.set((st) => ({ drafts: st.drafts.map((d) => (d.id === draft.id ? { ...d, anchor } : d)) }));
         const filled = this._find(draft.id);
         if (filled && hasContent(filled)) this._saver.persist(filled);
