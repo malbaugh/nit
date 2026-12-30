@@ -24,7 +24,17 @@ import type { PlaceInReview } from "~/shared/state/address";
 import type { IStore } from "~/shared/state/service";
 import { createServiceId } from "~/shared/state/service";
 import type { Point, State } from "~/shared/state/state";
-import { changeStartsOf, HIGHLIGHT_AT_ONCE, inTreeOrder, linesUp, type Row, revertAt, rowIndexOf, rows } from "./lines";
+import {
+  changeStartsOf,
+  HIGHLIGHT_AT_ONCE,
+  inTreeOrder,
+  linesUp,
+  type Row,
+  revertAt,
+  rowIndexOf,
+  rows,
+  rowsBetween,
+} from "./lines";
 import { afterLoad, mergedDrafts, mergedViewed } from "./live";
 import { countsOf, fileAt, fileIndexOf, PatchParts } from "./patch-files";
 import { ratingOf } from "./rated";
@@ -488,12 +498,16 @@ export class ReviewService extends Disposable implements IReviewService {
   getSelection(s: ReviewSlice = this._state.get()): LineRange | null {
     if (!s.cursor) return null;
     if (!s.anchor) return { side: s.cursor.side, start: s.cursor.line, end: s.cursor.line };
-    const r = this._fileRows(s);
-    const [a, b] = [rowIndexOf(r, s.anchor), rowIndexOf(r, s.cursor)].sort((x, y) => x - y);
-    const picked = r.slice(a, b + 1);
+    const file = currentFileOf(s);
+    if (!file) return null;
+    // A separator can expose either endpoint without switching the file to whole-file mode.
+    const picked =
+      rowsBetween(file, s.fullFiles.has(file.name), s.anchor, s.cursor, "both") ??
+      rowsBetween(file, true, s.anchor, s.cursor, "both");
+    if (!picked) return null;
     const side: Side = picked.some((x) => x.side === "additions") ? "additions" : "deletions";
     const lines = picked.filter((x) => x.side === side).map((x) => x.line);
-    return { side, start: Math.min(...lines), end: Math.max(...lines) };
+    return { side, start: lines[0], end: lines[lines.length - 1] };
   }
 
   async refreshFromCode({ quiet = false }: { quiet?: boolean } = {}) {

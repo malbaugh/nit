@@ -36,7 +36,8 @@ function setUp(saveDraft: (d: Draft) => Promise<unknown>, more: Partial<DraftsAp
     cursor: { side: "additions", line: 3 },
     anchor: null,
     peek: null,
-    files: [{ name: "a.ts" } as FileDiffMetadata],
+    fullFiles: new Set(),
+    files: [{ name: "a.ts", isPartial: true } as FileDiffMetadata],
     current: 0,
     settingsOpen: false,
     beside: null,
@@ -67,6 +68,14 @@ function setUp(saveDraft: (d: Draft) => Promise<unknown>, more: Partial<DraftsAp
   const drafts = new DraftsService(store, api, review, new NotificationService(manager), inFlight, backups);
   return { drafts, store, sent, inFlight, items, review, toasts };
 }
+
+test("a comment on an individually expanded line keeps its composer in the open file", () => {
+  const { drafts, store } = setUp(async () => ({}));
+  store.set({ files: [{ name: "a.ts", isPartial: false, hunks: [] } as unknown as FileDiffMetadata] });
+  drafts.startComment();
+  expect(store.get().fullFiles.has("a.ts")).toBe(true);
+  expect(store.get().drafts[0]).toMatchObject({ id: store.get().editing, start: 3, end: 3 });
+});
 
 test("a comment's edits send one save after the pause, kept in storage until the server has it", async () => {
   const { drafts, store, sent, inFlight, items } = setUp(async () => ({}));

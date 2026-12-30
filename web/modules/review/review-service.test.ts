@@ -499,6 +499,9 @@ test("a file whose sides line up around its hunks is filled in from its text", a
   await review.loadReview();
   await review.hydrateFile(0);
   expect([store.get().files[0].isPartial, linesUp(store.get().files[0])]).toEqual([false, true]);
+  // Expanding a separator leaves the whole-file toggle off.
+  review.setSelection({ side: "additions", line: 5 }, { side: "additions", line: 4 });
+  expect(review.getSelection()).toEqual({ side: "additions", start: 4, end: 5 });
 });
 
 test("reading through 2,000 files keeps only the files around you filled in with their text", async () => {

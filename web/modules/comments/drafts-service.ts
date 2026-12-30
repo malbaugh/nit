@@ -1,6 +1,7 @@
 import { Data } from "effect";
 import { nanoid } from "nanoid";
 import { isCommentPosting } from "~/modules/pull-request/review-post-machine";
+import { diffLineAt } from "~/modules/review/lines";
 import { uncovering } from "~/modules/review/navigation-service";
 import { fileIndexOf } from "~/modules/review/patch-files";
 import { currentFileOf, type DraftsInFlight, type IReviewService } from "~/modules/review/review-service";
@@ -30,6 +31,7 @@ export type DraftsSlice = Pick<
   | "cursor"
   | "anchor"
   | "peek"
+  | "fullFiles"
   | "files"
   | "current"
   | "settingsOpen"
@@ -181,6 +183,13 @@ export class DraftsService extends Disposable implements IDraftsService {
     const file = currentFileOf(s);
     const selection = this._review.getSelection();
     if (!file || !selection) return;
+    // A separator expands only in the diff viewer. Keep the line visible when the draft redraws it.
+    if (
+      !file.isPartial &&
+      !s.fullFiles.has(file.name) &&
+      !diffLineAt(file, { side: selection.side, line: selection.end })
+    )
+      this._state.set({ fullFiles: new Set([...s.fullFiles, file.name]) });
     const existing = s.drafts.find(
       (d) =>
         d.path === file.name && d.side === selection.side && d.start === selection.start && d.end === selection.end,
